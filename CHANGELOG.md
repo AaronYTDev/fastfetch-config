@@ -4,11 +4,14 @@ Not the world's most organized changelog, but here's roughly what changed.
 
 ## V1.7.1
 
-- Flicker-free double-buffered TUI with full arrow-key movement (`↑`/`↓`/`←`/`→`, `j`/`k`, `Home`/`End`, `PgUp`/`PgDn`, `Enter`) across the main menu, submenus, and Logo Gallery (all classic hotkeys still work).
-- Much faster Logo Gallery & `ff` startup: pure-bash zero-fork ANSI padding, versioned built-in logo cache (`~/.config/fastfetch/.logos_cache`), cached terminal width measurement, and non-blocking background update checks.
-- Gallery upgrades: press `Tab` to switch between built-in and custom logos, flip between logo previews using `←`/`→` without returning to the list, press `a` to apply directly, or `x` to jump to a random logo.
-- New TUI editors & features: Visual Module Reorder Editor (`[`/`]` or `Shift+↑`/`Shift+↓`), Interactive Backup Picker with live Diff viewer, 10 Color Themes with 24-bit ANSI color swatches, 6 Module Presets (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`), named Config Profiles (`ff profile`), Display controls (`ff display separator|color|compact`), Logo Padding & Position, `ff undo`, `ff edit`, `ff preview`, and `ff doctor --fix`.
-- Bug fixes: real JSONC comment support (`//` and `/* */` without breaking URLs), Fish shell `PATH` syntax fix, atomic `jq_apply` writes with empty-file protection, `~/` tilde & drag-and-drop quote expansion, typed booleans/numbers in `ff module set`, `set -e` gallery bounds crash, macOS Bash 3.2 `diff` subscript error, `ff reset os` on custom OS names, and piped installer `read` EOF exit.
+Got tired of hammering number keys and watching the terminal flicker, so this update mostly makes the TUI actually nice to use and fixes a pile of dumb bugs.
+
+- Arrow keys work in the TUI now (`↑`/`↓`/`←`/`→`, vim keys if you're into that, `Enter` to pick). Old number/letter hotkeys still work because muscle memory is real.
+- Rewrote the TUI drawing loop to buffer frames instead of clearing and redrawing line by line. Way less flicker, way fewer subshells.
+- Logo gallery isn't painfully slow anymore — built-in logos get cached once per fastfetch version, you can press `Tab` to peek at your custom logos, `←`/`→` to flip through previews without getting kicked back to the list, `a` to slap a logo on immediately, or `x` to gamble on a random one.
+- `ff` itself starts faster now too (caches terminal width math and checks for updates in the background instead of making you wait on curl).
+- Added a bunch of extra stuff while I was in there: visual module reorder editor, interactive backup picker with diff, 10 color themes with actual color swatches, a `server` preset, named config profiles (`ff profile`), display tweaks (`ff display`), logo padding/position, `ff undo` (or `Z` in the TUI) for when you mess something up, `ff edit`, and `ff doctor --fix` to patch things automatically.
+- Fixed a bunch of bugs: real JSONC comment stripping (without mangling `https://` URLs), Fish shell PATH actually using fish syntax instead of bash `export`, atomic config writes so a crash won't wipe your config, `~/` paths working properly, booleans/numbers not getting turned into strings in `ff module set`, gallery crashing at page 1/last under `set -e`, macOS bash 3.2 blowing up on `diff`, and `ff reset os` ignoring custom OS names.
 
 ## V1.7.0
 
