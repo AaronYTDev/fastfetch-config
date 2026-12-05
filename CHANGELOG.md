@@ -4,14 +4,14 @@ Not the world's most organized changelog, but here's roughly what changed.
 
 ## V1.7.1
 
-Got tired of hammering number keys and watching the terminal flicker, so this update mostly makes the TUI actually nice to use and fixes a pile of dumb bugs.
+Got tired of hammering number keys and watching the terminal flicker, so this update mostly makes the TUI nicer to use and fixes a pile of bugs.
 
-- Arrow keys work in the TUI now (`↑`/`↓`/`←`/`→`, vim keys if you're into that, `Enter` to pick). Old number/letter hotkeys still work because muscle memory is real.
+- Arrow keys work in the TUI now (`↑`/`↓`/`←`/`→`, vim keys too, `Enter` to pick). Old number/letter hotkeys still work.
 - Rewrote the TUI drawing loop to buffer frames instead of clearing and redrawing line by line. Way less flicker, way fewer subshells.
-- Logo gallery isn't painfully slow anymore — built-in logos get cached once per fastfetch version, you can press `Tab` to peek at your custom logos, `←`/`→` to flip through previews without getting kicked back to the list, `a` to slap a logo on immediately, or `x` to gamble on a random one.
-- `ff` itself starts faster now too (caches terminal width math and checks for updates in the background instead of making you wait on curl).
-- Added a bunch of extra stuff while I was in there: visual module reorder editor, interactive backup picker with diff, 10 color themes with actual color swatches, a `server` preset, named config profiles (`ff profile`), display tweaks (`ff display`), logo padding/position, `ff undo` (or `Z` in the TUI) for when you mess something up, `ff edit`, and `ff doctor --fix` to patch things automatically.
-- Fixed a bunch of bugs: real JSONC comment stripping (without mangling `https://` URLs), Fish shell PATH actually using fish syntax instead of bash `export`, atomic config writes so a crash won't wipe your config, `~/` paths working properly, booleans/numbers not getting turned into strings in `ff module set`, gallery crashing at page 1/last under `set -e`, macOS bash 3.2 blowing up on `diff`, and `ff reset os` ignoring custom OS names.
+- Logo gallery is actually fast now. Built-in logos get cached once per fastfetch version, `Tab` swaps to your custom logos, `←`/`→` flips through previews without kicking you back to the list, `a` applies immediately, and `x` jumps to a random one.
+- `ff` starts faster too (caches terminal width math and checks for updates in the background instead of making you wait on curl).
+- Added a bunch of extra stuff: visual module reorder editor, interactive backup picker with diff, 10 color themes with color swatches, a `server` preset, named config profiles (`ff profile`), display tweaks (`ff display`), logo padding/position, `ff undo` (or `Z` in the TUI), `ff edit`, and `ff doctor --fix`.
+- Bug fixes: real JSONC comment stripping (without breaking `https://` URLs), Fish shell PATH actually using fish syntax instead of bash `export`, atomic config writes, `~/` path expansion, booleans/numbers not turning into strings in `ff module set`, gallery crashing at page 1/last under `set -e`, macOS bash 3.2 `diff` error, and `ff reset os` ignoring custom OS names.
 
 ## V1.7.0
 
