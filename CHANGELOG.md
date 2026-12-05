@@ -4,10 +4,11 @@ Not the world's most organized changelog, but here's roughly what changed.
 
 ## V1.7.1
 
-- Arrow key movement (`↑`/`↓`/`←`/`→` + `Enter`) across the main TUI menu, submenus, and the logo gallery (all original number/letter hotkeys still work).
-- Faster TUI and logo gallery: pure-bash box padding (no `sed`/`awk` forks per line), single-pass logo list caching in `~/.config/fastfetch/.logos_cache`, and instant case-insensitive search.
-- Module presets (`default`, `minimal`, `neofetch`, `hardware`, `full`), random built-in logo (`ff logo random`), color themes (`nord`, `catppuccin`, `matrix`, `sunset`, `ocean`), and shell completions (`bash`, `zsh`, `fish`).
-- Fixed `set -e` crash on first/last page in the gallery, Bash 3.2 `diff` negative subscript error on macOS, `ff reset os` after setting a custom OS name, and `read` EOF exit code when piping the installer to `bash`.
+- Flicker-free double-buffered TUI with full arrow-key movement (`↑`/`↓`/`←`/`→`, `j`/`k`, `Home`/`End`, `PgUp`/`PgDn`, `Enter`) across the main menu, submenus, and Logo Gallery (all classic hotkeys still work).
+- Much faster Logo Gallery & `ff` startup: pure-bash zero-fork ANSI padding, versioned built-in logo cache (`~/.config/fastfetch/.logos_cache`), cached terminal width measurement, and non-blocking background update checks.
+- Gallery upgrades: press `Tab` to switch between built-in and custom logos, flip between logo previews using `←`/`→` without returning to the list, press `a` to apply directly, or `x` to jump to a random logo.
+- New TUI editors & features: Visual Module Reorder Editor (`[`/`]` or `Shift+↑`/`Shift+↓`), Interactive Backup Picker with live Diff viewer, 10 Color Themes with 24-bit ANSI color swatches, 6 Module Presets (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`), named Config Profiles (`ff profile`), Display controls (`ff display separator|color|compact`), Logo Padding & Position, `ff undo`, `ff edit`, `ff preview`, and `ff doctor --fix`.
+- Bug fixes: real JSONC comment support (`//` and `/* */` without breaking URLs), Fish shell `PATH` syntax fix, atomic `jq_apply` writes with empty-file protection, `~/` tilde & drag-and-drop quote expansion, typed booleans/numbers in `ff module set`, `set -e` gallery bounds crash, macOS Bash 3.2 `diff` subscript error, `ff reset os` on custom OS names, and piped installer `read` EOF exit.
 
 ## V1.7.0
 
