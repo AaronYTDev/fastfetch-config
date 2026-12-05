@@ -6,15 +6,15 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 
 ## What it can do
 
-- Set the logo to a built-in ASCII art, a custom text file, or an image.
+- Set the logo to a built-in ASCII art, a custom text file, or an image (or roll a random one).
 - Render images with chafa, or with the Kitty graphics protocol if you're in Kitty. In auto mode it picks whichever one fits.
 - Resize the logo to your terminal on every run, so nothing wraps.
-- Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name).
-- Add, remove, reorder, and tweak modules.
-- Recolor the logo by slot, with 150+ named colors (plus hex and ANSI codes).
+- Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
+- Add, remove, toggle, reorder, and tweak modules — or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `full`).
+- Recolor the logo by slot, with 170+ named colors (plus hex, ANSI codes, and color themes like `nord` or `catppuccin`).
 - Back up, diff, export, import, and reset the config.
-- Browse fastfetch's built-in logos in a gallery and apply one.
-- A TUI menu for all of the above.
+- Browse fastfetch's built-in logos in a cached gallery and apply one.
+- A TUI menu for all of the above, with arrow key navigation and number/letter hotkeys.
 
 ## Support (or lack of it)
 
@@ -55,16 +55,19 @@ Open a new shell (or `source ~/.bashrc`) and you're good.
 Run `ff` on its own and you just get fastfetch. Any arguments you hand it go straight to fastfetch, so `ff --logo none` does what you'd expect.
 
 ```
-ff tui                 # open the menu and press keys
+ff tui                 # open the menu (arrow keys or number/letter keys)
 ff logo arch           # use a built-in logo
+ff logo random         # roll a random built-in logo
 ff logo ~/pic.png      # use your own image
 ff logo fit            # re-fit the logo to this terminal
 ff osname "MyOS 1.0"   # change what the OS line says
 ff color 1 cyan        # recolor a logo slot
+ff color theme nord    # apply a logo color theme
 ff module add memory   # add a module
+ff preset minimal      # swap the module list for a preset
 ff backup              # save the current config
 ff restore <name>      # go back to a backup
-ff gallery             # browse built-in logos
+ff gallery             # browse built-in logos (arrow keys + search)
 ```
 
 `ff help` prints the whole list. A few handy ones:
@@ -72,6 +75,7 @@ ff gallery             # browse built-in logos
 - `ff status` / `ff stats`: what's going on right now.
 - `ff doctor`: check for missing pieces.
 - `ff diff [backup]`: see what changed since a backup.
+- `ff completions <bash|zsh|fish>`: print shell completions.
 - `ff update`: get the latest stable. `ff update testing` switches to testing, and `ff update check` just looks without installing.
 
 ## Where things live

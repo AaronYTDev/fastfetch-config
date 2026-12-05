@@ -2,6 +2,13 @@
 
 Not the world's most organized changelog, but here's roughly what changed.
 
+## V1.7.1
+
+- Arrow key movement (`↑`/`↓`/`←`/`→` + `Enter`) across the main TUI menu, submenus, and the logo gallery (all original number/letter hotkeys still work).
+- Faster TUI and logo gallery: pure-bash box padding (no `sed`/`awk` forks per line), single-pass logo list caching in `~/.config/fastfetch/.logos_cache`, and instant case-insensitive search.
+- Module presets (`default`, `minimal`, `neofetch`, `hardware`, `full`), random built-in logo (`ff logo random`), color themes (`nord`, `catppuccin`, `matrix`, `sunset`, `ocean`), and shell completions (`bash`, `zsh`, `fish`).
+- Fixed `set -e` crash on first/last page in the gallery, Bash 3.2 `diff` negative subscript error on macOS, `ff reset os` after setting a custom OS name, and `read` EOF exit code when piping the installer to `bash`.
+
 ## V1.7.0
 
 The testing build got promoted to stable, so all of that is now the normal build. The big stuff:
