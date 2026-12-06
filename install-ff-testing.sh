@@ -88,6 +88,7 @@ _nixos_collect_missing() {
   if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
     NIX_MISSING+=(imagemagick)
   fi
+  command -v ffmpeg &>/dev/null || NIX_MISSING+=(ffmpeg)
 }
 
 install_deps_nixos() {
@@ -179,6 +180,7 @@ install_deps() {
       *) pkgs="$pkgs imagemagick" ;;
     esac
   fi
+  command -v ffmpeg &>/dev/null || pkgs="$pkgs ffmpeg"
   [ -z "$pkgs" ] && { ok "Dependencies ready"; return 0; }
 
   case "${DISTRO:-}" in
@@ -201,6 +203,7 @@ install_deps() {
       if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
         pkgs="$pkgs media-gfx/imagemagick"
       fi
+      command -v ffmpeg &>/dev/null || pkgs="$pkgs media-video/ffmpeg"
       [ -n "$pkgs" ] && sudo emerge $pkgs ;;
     macos|darwin)
       if command -v brew &>/dev/null; then
@@ -886,9 +889,24 @@ is_image_ext() {
     *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
   esac
   case "$ext" in
-    png|jpg|jpeg|gif|apng|bmp|webp|tiff|tif|svg|ico) return 0 ;;
+    png|jpg|jpeg|jpe|jfif|gif|apng|webp|bmp|dib|tiff|tif|svg|svgz|ico|avif|heic|heif|jxl|tga|ppm|pgm|pbm|pam|qoi|psd|dds|pcx|xbm|xpm) return 0 ;;
   esac
   return 1
+}
+
+is_video_ext() {
+  local ext="" f="$1"
+  case "$f" in
+    *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
+  esac
+  case "$ext" in
+    mp4|webm|mkv|mov|avi|m4v|flv|wmv|ogv|ogg|ts|mts|m2ts|3gp|mpg|mpeg|vob|gifv) return 0 ;;
+  esac
+  return 1
+}
+
+is_media_ext() {
+  is_image_ext "$1" || is_video_ext "$1"
 }
 
 is_gif_ext() {
@@ -902,12 +920,133 @@ is_gif_ext() {
   return 1
 }
 
+is_webp_ext() {
+  local ext="" f="$1"
+  case "$f" in
+    *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
+  esac
+  [ "$ext" = "webp" ]
+}
+
 is_png_ext() {
   local ext="" f="$1"
   case "$f" in
     *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
   esac
   [ "$ext" = "png" ]
+}
+
+is_exotic_image_ext() {
+  local ext="" f="$1"
+  case "$f" in
+    *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
+  esac
+  case "$ext" in
+    avif|heic|heif|jxl|tga|ppm|pgm|pbm|pam|qoi|psd|dds|pcx|xbm|xpm|ico|svg|svgz) return 0 ;;
+  esac
+  return 1
+}
+
+# True if file is a video, GIF, APNG, or multi-frame animated WebP
+_is_animated_media() {
+  local f="$1"
+  [ -f "$f" ] || return 1
+  is_video_ext "$f" && return 0
+  is_gif_ext "$f" && return 0
+  if is_webp_ext "$f"; then
+    local frames=""
+    if command -v webpinfo &>/dev/null; then
+      webpinfo "$f" 2>/dev/null | grep -qi "Animation" && return 0
+    elif command -v magick &>/dev/null; then
+      frames=$(magick identify -format '%n\n' "$f" 2>/dev/null | head -n 1 || true)
+      is_numeric "${frames:-}" && [ "$frames" -gt 1 ] && return 0
+    elif command -v identify &>/dev/null; then
+      frames=$(identify -format '%n\n' "$f" 2>/dev/null | head -n 1 || true)
+      is_numeric "${frames:-}" && [ "$frames" -gt 1 ] && return 0
+    elif command -v ffprobe &>/dev/null; then
+      frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "$f" 2>/dev/null | head -n 1 || true)
+      is_numeric "${frames:-}" && [ "$frames" -gt 1 ] && return 0
+    fi
+  fi
+  return 1
+}
+
+# Convert videos (to cached palette-optimized GIF) or exotic images/WebP (to cached PNG/GIF)
+# so every format works cleanly with Fastfetch & Kitty icat / chafa.
+_prepare_media_for_fastfetch() {
+  local src="$1" target="${2:-chafa}" mode="${3:-auto}"
+  [ -f "$src" ] || { echo "$src"; return 0; }
+
+  local cache_root="$CONFIG_DIR/.media_cache"
+  local mtime="" fsize="" safe_base="" out=""
+  mtime=$(stat_mtime "$src")
+  fsize=$(wc -c < "$src" 2>/dev/null | tr -d '[:space:]' || echo 0)
+  safe_base=$(basename "$src" | tr -cd 'a-zA-Z0-9._-')
+
+  # Prune oldest cached media if > 12 files
+  _prune_media_cache() {
+    local old_f=""
+    old_f=$(ls -1t "$cache_root"/* 2>/dev/null | tail -n +13 || true)
+    if [ -n "$old_f" ]; then
+      while IFS= read -r of; do [ -n "$of" ] && rm -f "$of" 2>/dev/null || true; done <<< "$old_f"
+    fi
+  }
+
+  # 1. Video files -> animated GIF (for Kitty icat) or static PNG poster (for --static / chafa)
+  if is_video_ext "$src"; then
+    command -v ffmpeg &>/dev/null || { echo "$src"; return 1; }
+    mkdir -p "$cache_root"
+    if [ "$mode" = "static" ] || [ "$target" != "kitty-icat" ]; then
+      out="$cache_root/${safe_base}_${mtime}_${fsize}_poster.png"
+      if [ ! -s "$out" ]; then
+        _prune_media_cache
+        ffmpeg -v error -y -i "$src" -vframes 1 -vf "scale='min(640,iw)':-1:flags=lanczos" "$out" 2>/dev/null || { rm -f "$out"; echo "$src"; return 1; }
+      fi
+      echo "$out"
+      return 0
+    else
+      out="$cache_root/${safe_base}_${mtime}_${fsize}_anim.gif"
+      if [ ! -s "$out" ]; then
+        _prune_media_cache
+        echo -e "${C_DIM}Preparing video logo for Kitty (cached after first run)...${C_RST}" >&2
+        ffmpeg -v error -y -t 10 -i "$src" \
+          -vf "fps=15,scale='min(480,iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+          -loop 0 "$out" 2>/dev/null || { rm -f "$out"; echo "$src"; return 1; }
+      fi
+      echo "$out"
+      return 0
+    fi
+  fi
+
+  # 2. Exotic image formats (AVIF, HEIC, JXL, SVG, ICO, TGA, PSD, QOI, etc.) or WebP when not using kitty-icat
+  local need_convert=0
+  if is_exotic_image_ext "$src"; then
+    need_convert=1
+  elif is_webp_ext "$src" && [ "$target" != "kitty-icat" ]; then
+    need_convert=1
+  fi
+
+  if [ "$need_convert" -eq 1 ]; then
+    mkdir -p "$cache_root"
+    out="$cache_root/${safe_base}_${mtime}_${fsize}.png"
+    if [ ! -s "$out" ]; then
+      _prune_media_cache
+      if command -v magick &>/dev/null; then
+        magick "${src}[0]" "$out" 2>/dev/null || rm -f "$out"
+      elif command -v convert &>/dev/null; then
+        convert "${src}[0]" "$out" 2>/dev/null || rm -f "$out"
+      fi
+      if [ ! -s "$out" ] && command -v ffmpeg &>/dev/null; then
+        ffmpeg -v error -y -i "$src" -vframes 1 "$out" 2>/dev/null || rm -f "$out"
+      fi
+    fi
+    if [ -s "$out" ]; then
+      echo "$out"
+      return 0
+    fi
+  fi
+
+  echo "$src"
 }
 
 in_kitty_native() {
@@ -934,13 +1073,13 @@ has_kitten() {
   command -v kitten &>/dev/null || command -v kitty &>/dev/null
 }
 
-# Pick the most reliable Kitty protocol for this terminal & image file
+# Pick the most reliable Kitty protocol for this terminal & media file
 _best_kitty_type() {
   local src="${1:-}"
   if in_kitty_native && has_kitten; then
-    # kitty-icat delegates to kitten icat: handles PNG/JPG/WEBP/SVG + animated GIFs natively
+    # kitty-icat delegates to kitten icat: handles PNG/JPG/WEBP/SVG + animated GIFs/WebPs/videos natively
     echo "kitty-icat"
-  elif [ -n "$src" ] && is_gif_ext "$src" && has_kitten; then
+  elif [ -n "$src" ] && { is_gif_ext "$src" || is_video_ext "$src" || is_webp_ext "$src"; } && has_kitten; then
     echo "kitty-icat"
   elif [ -n "$src" ] && is_png_ext "$src"; then
     # kitty-direct needs zero ImageMagick linking for PNGs (works in Ghostty/WezTerm/Konsole too)
@@ -1053,15 +1192,15 @@ _set_image_type() {
     fi
     echo "$t image rendering enabled"
     _set_logo_type "$t"
-    if [ -z "$cur_src" ] || ! is_image_ext "$cur_src"; then
-      info "Tip: point it at an image or GIF with: ff logo /path/to/pic.png (or ff gif /path/to/anim.gif)"
+    if [ -z "$cur_src" ] || ! is_media_ext "$cur_src"; then
+      info "Tip: point it at an image, GIF, or video with: ff logo /path/to/file"
     fi
   fi
 }
 
 set_logo_type_by_ext() {
   local path="$1" label="$2" preferred="${3:-}"
-  if is_image_ext "$path"; then
+  if is_media_ext "$path"; then
     if [ -z "$preferred" ]; then
       if in_kitty; then
         preferred=$(_best_kitty_type "$path")
@@ -1069,16 +1208,23 @@ set_logo_type_by_ext() {
         preferred="chafa"
       fi
     elif [ "$preferred" = "kitty" ] || [ "$preferred" = "kitty-direct" ]; then
-      if is_gif_ext "$path" && has_kitten; then
+      if { is_gif_ext "$path" || is_video_ext "$path" || is_webp_ext "$path"; } && has_kitten; then
         preferred="kitty-icat"
       elif [ "$preferred" = "kitty-direct" ] && ! is_png_ext "$path"; then
         preferred=$(_best_kitty_type "$path")
       fi
     fi
     jq_apply --arg s "$path" --arg t "$preferred" '.logo.type = $t | .logo.source = $s | del(.logo.preserveAspectRatio)'
-    if is_gif_ext "$path"; then
-      echo "Animated GIF logo set ($preferred): $label"
-      info "Run 'ff' to display the animated GIF in the logo area (or 'ff --static' for a single frame)."
+    if is_video_ext "$path"; then
+      echo "Video logo set ($preferred): $label"
+      if ! command -v ffmpeg &>/dev/null; then
+        warn "ffmpeg is needed to play video logos (run 'ff doctor --fix' on NixOS or install ffmpeg)"
+      else
+        info "Run 'ff' to play the video right in the logo area (or 'ff --static' for a single frame)."
+      fi
+    elif _is_animated_media "$path"; then
+      echo "Animated logo set ($preferred): $label"
+      info "Run 'ff' to display the animation right in the logo area (or 'ff --static' for a single frame)."
     else
       echo "Logo set to image ($preferred): $label"
     fi
@@ -1177,10 +1323,19 @@ _measure_info_width() {
 _image_pixel_dims() {
   local f="$1" dims="" pw="" ph=""
   [ -f "$f" ] || return 1
-  if command -v magick &>/dev/null; then
-    dims=$(magick identify -format '%w %h' "${f}[0]" 2>/dev/null || true)
-  elif command -v identify &>/dev/null; then
-    dims=$(identify -format '%w %h' "${f}[0]" 2>/dev/null || true)
+  if is_video_ext "$f"; then
+    if command -v ffprobe &>/dev/null; then
+      dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=' ' "$f" 2>/dev/null | head -n 1 || true)
+    fi
+  else
+    if command -v magick &>/dev/null; then
+      dims=$(magick identify -format '%w %h' "${f}[0]" 2>/dev/null || true)
+    elif command -v identify &>/dev/null; then
+      dims=$(identify -format '%w %h' "${f}[0]" 2>/dev/null || true)
+    fi
+    if [ -z "$dims" ] && command -v ffprobe &>/dev/null; then
+      dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=' ' "$f" 2>/dev/null | head -n 1 || true)
+    fi
   fi
   if [ -n "$dims" ]; then
     read -r pw ph <<< "$dims"
@@ -1248,6 +1403,14 @@ logo_fit_dims() {
   [ "$cw" -gt 64 ] && cw=64
   ch=$(( lines - 5 ))
   [ "$ch" -lt 8 ] && ch=8; [ "$ch" -gt 36 ] && ch=36
+
+  # Keep chafa slightly more compact (~82%) so block-art sits neatly next to system info
+  if [ "$t" = "chafa" ] || [ "$t" = "chafaRaw" ]; then
+    cw=$(( cw * 82 / 100 ))
+    ch=$(( ch * 82 / 100 ))
+    [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 46 ] && cw=46
+    [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 26 ] && ch=26
+  fi
 
   # Fastfetch's kitty-icat passes --place WxH@XxY to kitten icat and requires BOTH
   # width and height. Compute an exact aspect-matched box so it never stretches or hangs.
@@ -1427,13 +1590,14 @@ set_logo_fit() {
 
 # Fast single-jq hot-path launcher for `ff`
 auto_fit_and_run() {
-  local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled=""
-  local force_static=0 has_logo_override=0
+  local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled="" play_src=""
+  local force_static=0 force_chafa=0 has_logo_override=0
   local -a pass_args=()
   local arg=""
   for arg in "$@"; do
     case "$arg" in
       --static) force_static=1 ;;
+      --chafa)  force_chafa=1 ;;
       --logo|--logo-type|--logo-type=*|--logo=*|-l)
         has_logo_override=1
         pass_args+=("$arg") ;;
@@ -1443,6 +1607,7 @@ auto_fit_and_run() {
 
   IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
   eff_t="${FF_RUNTIME_LOGO_TYPE:-$t}"
+  [ "$force_chafa" -eq 1 ] && is_image_type "$eff_t" && eff_t="chafa"
   if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
     src="$LOGOS_DIR/$(basename "$src")"
   fi
@@ -1450,20 +1615,24 @@ auto_fit_and_run() {
   local -a extra=()
   if [ -t 1 ] && [ "$has_logo_override" -eq 0 ]; then
     if is_image_type "$eff_t" && [ -n "$src" ] && [ -f "$src" ]; then
-      # If the logo is an animated GIF in a non-Kitty terminal, render it animated
-      # right inside Fastfetch's logo area next to your system info!
-      if is_gif_ext "$src" && [ "$eff_t" != "kitty-icat" ] && [ "$force_static" -eq 0 ] && [ -t 0 ]; then
+      # If the logo is animated (GIF, animated WebP, APNG, or video) in a non-Kitty terminal,
+      # render it animated right inside Fastfetch's logo area next to your system info!
+      if [ "$eff_t" != "kitty-icat" ] && [ "$force_static" -eq 0 ] && [ -t 0 ] && _is_animated_media "$src"; then
         if _render_gif_in_logo_area "$src" "${pass_args[@]}"; then
           return 0
         fi
       fi
+      local prep_mode="auto"
+      [ "$force_static" -eq 1 ] && prep_mode="static"
+      play_src=$(_prepare_media_for_fastfetch "$src" "$eff_t" "$prep_mode" 2>/dev/null || echo "$src")
+
       dims=$(logo_fit_dims "$eff_t" "$src" 2>/dev/null || true)
       if [ -n "$dims" ]; then
         read -r axis val val2 <<< "$dims"
         apply_fit_dims "$axis" "$val" "$val2"
       fi
-      if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
-        extra+=(--logo-type "$eff_t" --logo "$src")
+      if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ] || [ "$force_chafa" -eq 1 ] || [ "$play_src" != "$src" ] || [ "$eff_t" = "kitty-icat" ]; then
+        extra+=(--logo-type "$eff_t" --logo "$play_src")
         if [ "$axis" = "both" ] && [ -n "$val" ] && [ -n "$val2" ]; then
           extra+=(--logo-width "$val" --logo-height "$val2")
         fi
@@ -1677,25 +1846,26 @@ set_gif() {
   set_logo "$path" "$preferred"
 }
 
-# Render an animated GIF right inside Fastfetch's logo area (side-by-side with system info)
-# for non-Kitty terminals using cached chafa frames + DEC synchronized output.
+# Render an animated GIF, animated WebP, APNG, or video right inside Fastfetch's logo area
+# (side-by-side with system info) for non-Kitty terminals using cached chafa frames + DEC sync.
 # Returns 0 if rendered animated, or 1 to let caller fall back to static fastfetch.
 _render_gif_in_logo_area() {
   local src="$1"
   shift
   command -v chafa &>/dev/null || return 1
-  local im_cmd="" id_cmd=""
+  local im_cmd="" id_cmd="" has_ffmpeg=0
+  command -v ffmpeg &>/dev/null && has_ffmpeg=1
   if command -v magick &>/dev/null; then
     im_cmd="magick"
+    id_cmd="magick identify"
   elif command -v convert &>/dev/null; then
     im_cmd="convert"
-  else
-    return 1
+    command -v identify &>/dev/null && id_cmd="identify"
   fi
-  if command -v magick &>/dev/null; then
-    id_cmd="magick identify"
-  elif command -v identify &>/dev/null; then
-    id_cmd="identify"
+  if is_video_ext "$src"; then
+    [ "$has_ffmpeg" -eq 1 ] || return 1
+  else
+    [ -n "$im_cmd" ] || [ "$has_ffmpeg" -eq 1 ] || return 1
   fi
 
   local cols="" lines="" info_w="" cw="" ch="" bw="" bh=""
@@ -1724,19 +1894,17 @@ _render_gif_in_logo_area() {
   is_numeric "$pad_left" || pad_left=0
   is_numeric "$pad_right" || pad_right=4
 
+  # Keep chafa animated box slightly compact (~82%) so it sits neatly next to system info
   if [ "$pos" = "top" ]; then
-    cw=$(( cols - pad_left - 2 ))
-    [ "$cw" -gt 64 ] && cw=64
-    ch=$(( lines - n_info - 5 ))
-    [ "$ch" -lt 6 ] && ch=6
-    [ "$ch" -gt 24 ] && ch=24
+    cw=$(( (cols - pad_left - 2) * 82 / 100 ))
+    [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 48 ] && cw=48
+    ch=$(( (lines - n_info - 5) * 82 / 100 ))
+    [ "$ch" -lt 6 ] && ch=6;   [ "$ch" -gt 20 ] && ch=20
   else
-    cw=$(( cols - info_w - pad_left - pad_right - 2 ))
-    [ "$cw" -lt 16 ] && cw=16
-    [ "$cw" -gt 56 ] && cw=56
-    ch=$(( lines - pad_top - 4 ))
-    [ "$ch" -lt 8 ] && ch=8
-    [ "$ch" -gt 32 ] && ch=32
+    cw=$(( (cols - info_w - pad_left - pad_right - 2) * 82 / 100 ))
+    [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 44 ] && cw=44
+    ch=$(( (lines - pad_top - 4) * 82 / 100 ))
+    [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 24 ] && ch=24
   fi
   if is_numeric "$cfg_w" && [ "$cfg_w" -lt "$cw" ]; then cw="$cfg_w"; fi
   if is_numeric "$cfg_h" && [ "$cfg_h" -lt "$ch" ]; then ch="$cfg_h"; fi
@@ -1752,7 +1920,6 @@ _render_gif_in_logo_area() {
 
   if [ ! -f "$cache_dir/.ready" ]; then
     mkdir -p "$gif_cache_root"
-    # Prune oldest cache entries if more than 6 exist
     local old_dirs=""
     old_dirs=$(ls -1dt "$gif_cache_root"/*/ 2>/dev/null | tail -n +7 || true)
     if [ -n "$old_dirs" ]; then
@@ -1761,25 +1928,48 @@ _render_gif_in_logo_area() {
     rm -rf "$cache_dir"
     mkdir -p "$cache_dir"
 
-    # Extract coalesced frames (capped at 60 frames to keep startup fast)
-    if ! "$im_cmd" "${src}[0-59]" -coalesce "$cache_dir/raw_%04d.png" 2>/dev/null; then
-      rm -rf "$cache_dir"
-      return 1
+    if is_video_ext "$src"; then
+      # Extract up to 10s @ 12fps from video
+      if ! ffmpeg -v error -y -t 10 -i "$src" -vf "fps=12,scale='min(320,iw)':-1:flags=lanczos" "$cache_dir/raw_%04d.png" 2>/dev/null; then
+        rm -rf "$cache_dir"
+        return 1
+      fi
+      # 12fps ~= 8 centiseconds per frame
+      : > "$cache_dir/delays.txt"
+      local vf=""
+      for vf in "$cache_dir"/raw_*.png; do
+        [ -f "$vf" ] && echo "8" >> "$cache_dir/delays.txt"
+      done
+    else
+      local extracted=0
+      if [ -n "$im_cmd" ]; then
+        if "$im_cmd" "${src}[0-59]" -coalesce "$cache_dir/raw_%04d.png" 2>/dev/null; then
+          extracted=1
+          if [ -n "$id_cmd" ]; then
+            $id_cmd -format '%T\n' "${src}[0-59]" 2>/dev/null > "$cache_dir/delays.txt" || true
+          fi
+        fi
+      fi
+      if [ "$extracted" -eq 0 ] && [ "$has_ffmpeg" -eq 1 ]; then
+        if ffmpeg -v error -y -t 10 -i "$src" -vf "fps=12" "$cache_dir/raw_%04d.png" 2>/dev/null; then
+          extracted=1
+        fi
+      fi
+      if [ "$extracted" -eq 0 ]; then
+        rm -rf "$cache_dir"
+        return 1
+      fi
     fi
+
     local -a raw_frames=()
     local rf=""
     for rf in "$cache_dir"/raw_*.png; do
       [ -f "$rf" ] && raw_frames+=("$rf")
     done
-    # Single-frame GIF: no animation needed, fall back to normal fastfetch
+    # Single-frame file: no animation needed, fall back to normal fastfetch
     if [ "${#raw_frames[@]}" -le 1 ]; then
       rm -rf "$cache_dir"
       return 1
-    fi
-
-    # Read per-frame delays (in centiseconds, e.g. 10 = 0.10s)
-    if [ -n "$id_cmd" ]; then
-      $id_cmd -format '%T\n' "${src}[0-59]" 2>/dev/null > "$cache_dir/delays.txt" || true
     fi
 
     local idx=0 fnum=""
@@ -1810,7 +2000,6 @@ _render_gif_in_logo_area() {
     done < "$cache_dir/delays.txt"
   fi
 
-  # Measure actual rendered frame height
   local actual_h=""
   actual_h=$(wc -l < "${frame_files[0]}" 2>/dev/null | tr -d '[:space:]' || echo "$bh")
   [ "${actual_h:-0}" -lt 1 ] && actual_h="$bh"
@@ -1826,7 +2015,6 @@ _render_gif_in_logo_area() {
     total_h=$(( logo_h > n_info ? logo_h : n_info ))
   fi
 
-  # Pre-allocate lines so terminal scrolls smoothly once before animation starts
   local i=0
   for ((i = 0; i <= total_h; i++)); do printf '\n'; done
   printf '\033[%dA\r' $(( total_h + 1 ))
@@ -1865,7 +2053,7 @@ _render_gif_in_logo_area() {
         buf+=$'\033[K\n'
       done
     fi
-    buf+=$'\033[2m  (playing GIF in logo area - press any key to stop)\033[0m\033[K'
+    buf+=$'\033[2m  (playing in logo area - press any key to stop)\033[0m\033[K'
     buf+=$'\033[?2026l'
     printf '%s' "$buf"
 
@@ -1877,7 +2065,6 @@ _render_gif_in_logo_area() {
     if [ "$rrc" -eq 0 ]; then
       break
     elif [ "$rrc" -eq 2 ]; then
-      # Older bash without fractional read timeout
       sleep "$delay_sec" 2>/dev/null || sleep 1
     fi
 
@@ -1886,7 +2073,6 @@ _render_gif_in_logo_area() {
     fidx=$(( (fidx + 1) % n_frames ))
   done
 
-  # Clear only the footer hint line and leave final frame + Fastfetch info on screen
   printf '\r\033[K\033[?25h'
   trap - INT TERM
   return 0
@@ -1901,33 +2087,35 @@ play_gif_fetch() {
     src="$LOGOS_DIR/$(basename "$src")"
   fi
   if [ -z "$src" ] || [ ! -f "$src" ]; then
-    echo "No GIF logo set yet. Set one first with: ff logo /path/to/anim.gif (or ff gif /path/to/anim.gif)"
+    echo "No GIF or video logo set yet. Set one first with: ff logo /path/to/file.gif (or .mp4/.webp)"
     return 1
   fi
   if in_kitty_native && has_kitten; then
-    local dims="" axis="" bw="" bh=""
+    local play_src="" dims="" axis="" bw="" bh=""
+    play_src=$(_prepare_media_for_fastfetch "$src" "kitty-icat" "auto" 2>/dev/null || echo "$src")
     dims=$(logo_fit_dims kitty-icat "$src" 2>/dev/null || true)
     if [ -n "$dims" ]; then
       read -r axis bw bh <<< "$dims"
     fi
     [ -z "$bw" ] && bw=36
     [ -z "$bh" ] && bh=18
-    fastfetch --config "$CONFIG_FILE" --logo-type kitty-icat --logo "$src" --logo-width "$bw" --logo-height "$bh" --pipe false 2>&1 || true
+    fastfetch --config "$CONFIG_FILE" --logo-type kitty-icat --logo "$play_src" --logo-width "$bw" --logo-height "$bh" --pipe false 2>&1 || true
     return 0
   fi
   if _render_gif_in_logo_area "$src"; then
     return 0
   fi
   if command -v chafa &>/dev/null; then
-    local cols="" lines="" bw="" bh=""
+    local cols="" lines="" bw="" bh="" play_src=""
+    play_src=$(_prepare_media_for_fastfetch "$src" "chafa" "static" 2>/dev/null || echo "$src")
     cols=$(tput cols 2>/dev/null || echo 80)
     lines=$(tput lines 2>/dev/null || echo 24)
-    read -r bw bh < <(_calc_image_box "$src" $(( cols / 2 )) $(( lines - 6 )))
-    echo -e "${C_DIM}Playing animated GIF via chafa (press Ctrl+C to stop)...${C_RST}"
-    chafa --animate=on --size="${bw}x${bh}" "$src" || true
+    read -r bw bh < <(_calc_image_box "$src" $(( cols * 4 / 10 )) $(( lines * 6 / 10 )))
+    echo -e "${C_DIM}Playing animated media via chafa (press Ctrl+C to stop)...${C_RST}"
+    chafa --animate=on --size="${bw}x${bh}" "$play_src" || true
     return 0
   fi
-  warn "Animated GIF playback requires Kitty (kitten icat) or chafa + imagemagick."
+  warn "Animated media playback requires Kitty (kitten icat) or chafa + imagemagick/ffmpeg."
   return 1
 }
 
@@ -1941,31 +2129,32 @@ auto_logo_mode() {
   if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
     src="$LOGOS_DIR/$(basename "$src")"
   fi
-  if [ -n "$src" ] && [ -f "$src" ] && is_image_ext "$src"; then
+  if [ -n "$src" ] && [ -f "$src" ] && is_media_ext "$src"; then
     FF_IS_IMAGE=1
     if in_kitty; then
       case "$t" in
-        chafa|chafaRaw|iterm|sixel)
-          # User explicitly picked chafa/iterm/sixel: respect it
+        chafaRaw|iterm|sixel)
+          # User explicitly picked chafaRaw/iterm/sixel: respect it
           return 0 ;;
         kitty-icat)
           has_kitten || FF_RUNTIME_LOGO_TYPE=$(_best_kitty_type "$src")
           return 0 ;;
         kitty-direct)
-          if is_gif_ext "$src" && has_kitten; then
+          if { is_gif_ext "$src" || is_video_ext "$src" || is_webp_ext "$src"; } && has_kitten; then
             FF_RUNTIME_LOGO_TYPE="kitty-icat"
           elif ! is_png_ext "$src"; then
             FF_RUNTIME_LOGO_TYPE=$(_best_kitty_type "$src")
           fi
           return 0 ;;
         kitty)
-          if is_gif_ext "$src" && has_kitten; then
+          if { is_gif_ext "$src" || is_video_ext "$src" || is_webp_ext "$src"; } && has_kitten; then
             FF_RUNTIME_LOGO_TYPE="kitty-icat"
           elif in_kitty_native && has_kitten; then
             FF_RUNTIME_LOGO_TYPE="kitty-icat"
           fi
           return 0 ;;
         *)
+          # In Kitty-capable terminals, ALWAYS upgrade chafa/auto to native Kitty graphics!
           FF_RUNTIME_LOGO_TYPE=$(_best_kitty_type "$src")
           return 0 ;;
       esac
@@ -1977,7 +2166,7 @@ auto_logo_mode() {
       esac
     fi
   else
-    # Not an image file (or no image set yet): fall back to auto at runtime without losing saved preference
+    # Not a media file (or no image set yet): fall back to auto at runtime without losing saved preference
     if is_image_type "$t"; then
       FF_RUNTIME_LOGO_TYPE="auto"
     fi
@@ -2778,6 +2967,7 @@ doctor() {
     if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
       nix_missing+=(imagemagick)
     fi
+    command -v ffmpeg &>/dev/null || nix_missing+=(ffmpeg)
     if [ ${#nix_missing[@]} -gt 0 ]; then
       if _doctor_nix_install "${nix_missing[@]}"; then
         echo "  [FIXED] Installed NixOS deps: ${nix_missing[*]}"
@@ -2795,23 +2985,25 @@ doctor() {
   command -v chafa &>/dev/null && echo "  [OK] chafa found (image rendering ready)" \
     || { echo "  [WARN] chafa not found (optional, needed for non-Kitty image logos)"; nix_missing+=(chafa); }
   if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
-    echo "  [WARN] imagemagick not found (optional, used for image logo conversion)"
+    echo "  [WARN] imagemagick not found (optional, used for image/WebP/GIF conversion)"
     nix_missing+=(imagemagick)
   else
     echo "  [OK] imagemagick found"
   fi
+  command -v ffmpeg &>/dev/null && echo "  [OK] ffmpeg found (video & extra format logos ready)" \
+    || { echo "  [WARN] ffmpeg not found (optional, needed for mp4/webm/mkv video logos)"; nix_missing+=(ffmpeg); }
   if [ -f /etc/NIXOS ] && [ ${#nix_missing[@]} -gt 0 ]; then
     echo "  [HINT] On NixOS: run 'ff doctor --fix' to install via nix profile, or add to configuration.nix:"
     echo "         environment.systemPackages = with pkgs; [ ${nix_missing[*]} ];"
   fi
   if in_kitty; then
     local kextra=""
-    has_kitten && kextra=", kitten icat available for animated GIFs"
+    has_kitten && kextra=", kitten icat available for animated GIFs/WebPs/videos"
     echo "  [OK] Terminal graphics: Kitty protocol detected (native images supported${kextra})"
   elif [ "${TERM_PROGRAM:-}" = "iTerm.app" ]; then
     echo "  [OK] Terminal graphics: iTerm2 detected"
   else
-    echo "  [INFO] Terminal: ${TERM:-unknown} (use chafa for images & 'ff gif play' for animated GIFs)"
+    echo "  [INFO] Terminal: ${TERM:-unknown} (chafa handles static & animated logos side-by-side)"
   fi
   case ":${PATH}:" in
     *":${HOME}/.local/bin:"*) echo "  [OK] ~/.local/bin is in PATH" ;;
@@ -2968,7 +3160,7 @@ _ff_complete() {
     display)   COMPREPLY=( $(compgen -W "show separator color compact reset" -- "$cur") ); return ;;
     chafa)     COMPREPLY=( $(compgen -W "on off raw fit size" -- "$cur") ); return ;;
     kitty)     COMPREPLY=( $(compgen -W "on icat direct protocol off size" -- "$cur") ); return ;;
-    gif)       COMPREPLY=( $(compgen -W "play" -- "$cur") ); return ;;
+    gif|video) COMPREPLY=( $(compgen -W "play" -- "$cur") ); return ;;
     image)     COMPREPLY=( $(compgen -W "on raw off" -- "$cur") ); return ;;
     module|var|variable) COMPREPLY=( $(compgen -W "list add remove move set eset reset show toggle" -- "$cur") ); return ;;
     preset)    COMPREPLY=( $(compgen -W "default minimal neofetch hardware server full" -- "$cur") ); return ;;
@@ -2977,7 +3169,7 @@ _ff_complete() {
     update)    COMPREPLY=( $(compgen -W "check testing" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "logo os osname osname-logo list-logos color display chafa kitty gif image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "logo os osname osname-logo list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fastfetch-config
@@ -2990,7 +3182,7 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(logo os osname osname-logo list-logos color display chafa kitty gif image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(logo os osname osname-logo list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -3001,7 +3193,7 @@ _ff() {
     display)   _values 'display' show separator color compact reset ;;
     chafa)     _values 'chafa' on off raw fit size ;;
     kitty)     _values 'kitty' on icat direct protocol off size ;;
-    gif)       _values 'gif' play ;;
+    gif|video) _values 'gif' play ;;
     image)     _values 'image' on raw off ;;
     module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
     preset)    _values 'preset' default minimal neofetch hardware server full ;;
@@ -3143,7 +3335,7 @@ Logo:
   random|shuffle        Roll a random logo + color theme combo and preview it
   bench [runs]          Benchmark fastfetch startup time (default: 5 runs)
   list-logos            List available built-in and custom logos
-  gif <file|play [f]>   Set an animated GIF logo or play it live (Kitty icat / chafa)
+  gif|video <file|play> Set an animated GIF/WebP/video logo (mp4/webm/mkv/mov/...)
   kitty [on|icat|direct|off|size] [file]  Show/set native Kitty image rendering
   chafa [on|off|raw|fit|size] [file]      Show/set chafa image rendering mode
   image [on|raw|off]    Alias for "chafa" image rendering
@@ -3807,17 +3999,17 @@ tui_chafa() {
     fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Images & Animated GIFs${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Images, GIFs & Videos${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add "  ${C_DIM}Mode: ${cur_img}  |  File: ${cur_src}${C_RST}"
     _frame_add "  ${C_DIM}Term: ${term_lbl}${C_RST}"
     _frame_add ""
-    _f_item 0 "$sel" "1" "Set image or GIF logo (auto-picks best renderer)" 3
-    _f_item 1 "$sel" "2" "Use Kitty native graphics (high-res & animated GIFs)"
+    _f_item 0 "$sel" "1" "Set image, GIF, WebP, or video logo (auto-picks best)" 3
+    _f_item 1 "$sel" "2" "Use Kitty native graphics (high-res, GIFs & videos)"
     _f_item 2 "$sel" "3" "Use Chafa (works in any terminal)"
-    _f_item 3 "$sel" "4" "Preview animated GIF in logo area" 3
-    _f_item 4 "$sel" "5" "Resize / auto-fit image (keeps aspect ratio)"
-    _f_item 5 "$sel" "6" "Disable image rendering (back to ASCII)" 2
+    _f_item 3 "$sel" "4" "Preview animated GIF/video in logo area" 3
+    _f_item 4 "$sel" "5" "Resize / auto-fit media (keeps aspect ratio)"
+    _f_item 5 "$sel" "6" "Disable image/video rendering (back to ASCII)" 2
     _f_item 6 "$sel" "7" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
@@ -3846,7 +4038,7 @@ tui_chafa() {
       1)
         _cursor_show
         local img=""
-        read -r -p "Image or GIF path (drag & drop works): " img </dev/tty
+        read -r -p "Image, GIF, WebP, or video path (drag & drop works): " img </dev/tty
         img=$(_expand_path "$img")
         if [ -n "$img" ] && [ -f "$img" ]; then
           set_logo "$img"
@@ -3861,9 +4053,9 @@ tui_chafa() {
         _cursor_show
         local existing=""
         existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-        if [ -z "$existing" ] || ! is_image_ext "$existing"; then
+        if [ -z "$existing" ] || ! is_media_ext "$existing"; then
           local img=""
-          read -r -p "Image or GIF path for Kitty (or Enter to just switch mode): " img </dev/tty
+          read -r -p "Image, GIF, or video path for Kitty (or Enter to just switch mode): " img </dev/tty
           img=$(_expand_path "$img")
           if [ -n "$img" ] && [ -f "$img" ]; then
             set_kitty on "$img"
@@ -3880,9 +4072,9 @@ tui_chafa() {
         _cursor_show
         local existing=""
         existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-        if [ -z "$existing" ] || ! is_image_ext "$existing"; then
+        if [ -z "$existing" ] || ! is_media_ext "$existing"; then
           local img=""
-          read -r -p "Image or GIF path for Chafa (or Enter to just switch mode): " img </dev/tty
+          read -r -p "Image, GIF, or video path for Chafa (or Enter to just switch mode): " img </dev/tty
           img=$(_expand_path "$img")
           if [ -n "$img" ] && [ -f "$img" ]; then
             set_chafa on "$img"
@@ -4238,18 +4430,19 @@ tui_live_preview() {
     echo ""
     if command -v fastfetch &>/dev/null; then
       auto_logo_mode
-      local pv_t="" pv_src="" pv_eff="" pv_dims="" pv_ax="" pv_v1="" pv_v2=""
+      local pv_t="" pv_src="" pv_eff="" pv_play="" pv_dims="" pv_ax="" pv_v1="" pv_v2=""
       IFS=$'\t' read -r pv_t pv_src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t')
       pv_eff="${FF_RUNTIME_LOGO_TYPE:-$pv_t}"
       local -a pv_extra=()
       if is_image_type "$pv_eff" && [ -n "$pv_src" ] && [ -f "$pv_src" ]; then
+        pv_play=$(_prepare_media_for_fastfetch "$pv_src" "$pv_eff" "auto" 2>/dev/null || echo "$pv_src")
         pv_dims=$(logo_fit_dims "$pv_eff" "$pv_src" 2>/dev/null || true)
         if [ -n "$pv_dims" ]; then
           read -r pv_ax pv_v1 pv_v2 <<< "$pv_dims"
           apply_fit_dims "$pv_ax" "$pv_v1" "$pv_v2"
         fi
-        if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
-          pv_extra+=(--logo-type "$pv_eff" --logo "$pv_src")
+        if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ] || [ "$pv_play" != "$pv_src" ] || [ "$pv_eff" = "kitty-icat" ]; then
+          pv_extra+=(--logo-type "$pv_eff" --logo "$pv_play")
           [ "$pv_ax" = "both" ] && [ -n "$pv_v1" ] && [ -n "$pv_v2" ] && pv_extra+=(--logo-width "$pv_v1" --logo-height "$pv_v2")
         fi
       elif [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
@@ -4772,11 +4965,12 @@ gallery() {
             _tui_sep "═"
             if [ "$mode" = "custom" ]; then
               local gp_file="$LOGOS_DIR/${logos[$idx]}"
-              if is_image_ext "$gp_file"; then
-                local gp_type="chafa" gp_dims="" gp_ax="" gp_v1="" gp_v2=""
+              if is_media_ext "$gp_file"; then
+                local gp_type="chafa" gp_play="" gp_dims="" gp_ax="" gp_v1="" gp_v2=""
                 in_kitty && gp_type=$(_best_kitty_type "$gp_file")
+                gp_play=$(_prepare_media_for_fastfetch "$gp_file" "$gp_type" "auto" 2>/dev/null || echo "$gp_file")
                 gp_dims=$(logo_fit_dims "$gp_type" "$gp_file" 2>/dev/null || true)
-                local -a gp_args=(--logo-type "$gp_type" --logo "$gp_file")
+                local -a gp_args=(--logo-type "$gp_type" --logo "$gp_play")
                 if [ -n "$gp_dims" ]; then
                   read -r gp_ax gp_v1 gp_v2 <<< "$gp_dims"
                   if [ "$gp_ax" = "both" ] && [ -n "$gp_v1" ] && [ -n "$gp_v2" ]; then
@@ -4936,7 +5130,7 @@ main() {
             echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [image-file]"
           fi ;;
       esac ;;
-    gif)
+    gif|video)
       case "${2:-}" in
         play|preview) play_gif_fetch "${3:-}" ;;
         "")           play_gif_fetch ;;

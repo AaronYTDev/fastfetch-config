@@ -6,8 +6,8 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 
 ## What it can do
 
-- Set the logo to a built-in ASCII art, a custom text file, a static image, or an animated GIF (or roll a random one, adjust padding/position).
-- Render images with chafa, or native Kitty graphics (`kitty-icat`, `kitty-direct`, `kitty`) in Kitty, Ghostty, WezTerm, Konsole, and Warp. Animated GIFs play right inside the Fastfetch logo area (natively in Kitty via `kitty-icat`, or side-by-side in other terminals using cached `chafa` frames).
+- Set the logo to a built-in ASCII art, a custom text file, an image (PNG, JPG, WebP, AVIF, HEIC, JXL, SVG, BMP, TIFF, ICO, etc.), an animated GIF/WebP/APNG, or a video (MP4, WebM, MKV, MOV, AVI, etc.).
+- Render media with native Kitty graphics (`kitty-icat`, `kitty-direct`, `kitty`) automatically whenever you run `ff` in Kitty, Ghostty, WezTerm, Konsole, or Warp, or with `chafa` in any other terminal. Animated GIFs, animated WebPs, and videos play right inside the Fastfetch logo area on plain `ff`.
 - Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
 - Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
 - Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
@@ -26,7 +26,7 @@ Works best on Arch Linux and Arch-based distros (CachyOS, EndeavourOS, and frien
 - bash
 - fastfetch
 - jq
-- for image logos: chafa and, if you want the installer to convert images, ImageMagick
+- for image/GIF/video logos: chafa, ImageMagick, and ffmpeg (for mp4/webm/mkv videos)
 
 The installer tries to grab whatever's missing with your package manager (including Nix on NixOS). If it can't tell what distro you're on, it tells you what to install by hand.
 
@@ -64,9 +64,10 @@ Run `ff` on its own and you just get fastfetch. Any arguments you hand it go str
 ff tui                   # open the menu (arrow keys or number/letter keys)
 ff logo arch             # use a built-in logo
 ff logo random           # roll a random built-in logo
-ff logo ~/pic.png        # use your own image
-ff logo ~/anim.gif       # put an animated GIF in the logo area (or: ff gif ~/anim.gif)
-ff --static              # render a GIF logo as a single static frame
+ff logo ~/pic.webp       # use any image (png/jpg/webp/avif/heic/svg/...)
+ff logo ~/anim.gif       # put an animated GIF in the logo area (just run `ff`)
+ff video ~/clip.mp4      # put a looping video in the logo area (mp4/webm/mkv/mov)
+ff --static              # render a GIF/video logo as a single static frame
 ff kitty on              # enable native Kitty image rendering
 ff logo fit              # re-fit the logo to this terminal
 ff logo position top     # move logo to left, top, or right
