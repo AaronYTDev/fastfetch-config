@@ -247,8 +247,10 @@ JSONCFG
 # ── Embed fastfetch-config script ────────────────────────────
 install_scripts() {
   mkdir -p "$BIN_DIR"
+  local tmp_cfg="$BIN_DIR/.fastfetch-config.tmp.$$"
+  local tmp_ff="$BIN_DIR/.ff.tmp.$$"
 
-  cat > "$BIN_DIR/fastfetch-config" << 'FFSCRIPT'
+  cat > "$tmp_cfg" << 'FFSCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -864,7 +866,7 @@ _read_key() {
 
 is_numeric() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
 
-IMAGE_TYPES=(chafa chafaRaw kitty kitty-direct iterm sixel)
+IMAGE_TYPES=(chafa chafaRaw kitty kitty-direct kitty-icat iterm sixel)
 is_image_type() {
   local t="$1" i=""
   for i in "${IMAGE_TYPES[@]}"; do
@@ -879,16 +881,68 @@ is_image_ext() {
     *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
   esac
   case "$ext" in
-    png|jpg|jpeg|gif|bmp|webp|tiff|tif|svg|ico) return 0 ;;
+    png|jpg|jpeg|gif|apng|bmp|webp|tiff|tif|svg|ico) return 0 ;;
   esac
   return 1
 }
 
-in_kitty() {
+is_gif_ext() {
+  local ext="" f="$1"
+  case "$f" in
+    *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
+  esac
+  case "$ext" in
+    gif|apng) return 0 ;;
+  esac
+  return 1
+}
+
+is_png_ext() {
+  local ext="" f="$1"
+  case "$f" in
+    *.*) ext="${f##*.}"; ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]') ;;
+  esac
+  [ "$ext" = "png" ]
+}
+
+in_kitty_native() {
   [ "${TERM_PROGRAM:-}" = "kitty" ] && return 0
   case "${TERM:-}" in *kitty*) return 0 ;; esac
   [ -n "${KITTY_WINDOW_ID:-${KITTY_PID:-}}" ] && return 0
   return 1
+}
+
+# True for any terminal implementing the Kitty graphics protocol (Kitty, Ghostty, WezTerm, Konsole, Warp)
+in_kitty() {
+  in_kitty_native && return 0
+  case "${TERM_PROGRAM:-}" in
+    ghostty|Ghostty|WezTerm|WarpTerminal) return 0 ;;
+  esac
+  case "${TERM:-}" in
+    *ghostty*|*wezterm*) return 0 ;;
+  esac
+  [ -n "${GHOSTTY_RESOURCES_DIR:-${WEZTERM_EXECUTABLE:-${KONSOLE_VERSION:-}}}" ] && return 0
+  return 1
+}
+
+has_kitten() {
+  command -v kitten &>/dev/null || command -v kitty &>/dev/null
+}
+
+# Pick the most reliable Kitty protocol for this terminal & image file
+_best_kitty_type() {
+  local src="${1:-}"
+  if in_kitty_native && has_kitten; then
+    # kitty-icat delegates to kitten icat: handles PNG/JPG/WEBP/SVG + animated GIFs natively
+    echo "kitty-icat"
+  elif [ -n "$src" ] && is_gif_ext "$src" && has_kitten; then
+    echo "kitty-icat"
+  elif [ -n "$src" ] && is_png_ext "$src"; then
+    # kitty-direct needs zero ImageMagick linking for PNGs (works in Ghostty/WezTerm/Konsole too)
+    echo "kitty-direct"
+  else
+    echo "kitty"
+  fi
 }
 
 # ── Version comparison ───────────────────────────────────────
@@ -973,26 +1027,58 @@ copy_logo_into_dir() {
 
 _set_image_type() {
   local t="$1" name="${2:-}"
-  if [ "$t" = "kitty" ] || [ "$t" = "kitty-direct" ]; then
-    in_kitty || warn "Kitty protocol needs a Kitty terminal - it will fall back elsewhere"
-  fi
+  case "$t" in
+    kitty|kitty-direct|kitty-icat)
+      in_kitty || warn "Kitty graphics protocol works in Kitty, Ghostty, WezTerm, Konsole, or Warp (will fall back to chafa elsewhere)" ;;
+  esac
   if [ -n "$name" ]; then
-    local logo_path
+    local logo_path=""
     logo_path=$(copy_logo_into_dir "$name") || return 1
-    echo "$t image rendering enabled with image: $name"
+    if [ "$t" = "kitty-direct" ] && ! is_png_ext "$logo_path"; then
+      t=$(_best_kitty_type "$logo_path")
+      info "Non-PNG image detected - using '$t' instead of 'kitty-direct'"
+    fi
+    echo "$t image rendering enabled with: $name"
     _set_logo_type "$t" "$logo_path"
   else
+    local cur_src=""
+    cur_src=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+    if [ "$t" = "kitty-direct" ] && [ -n "$cur_src" ] && ! is_png_ext "$cur_src"; then
+      t=$(_best_kitty_type "$cur_src")
+    fi
     echo "$t image rendering enabled"
     _set_logo_type "$t"
+    if [ -z "$cur_src" ] || ! is_image_ext "$cur_src"; then
+      info "Tip: point it at an image or GIF with: ff logo /path/to/pic.png (or ff gif /path/to/anim.gif)"
+    fi
   fi
 }
 
 set_logo_type_by_ext() {
   local path="$1" label="$2" preferred="${3:-}"
   if is_image_ext "$path"; then
-    [ -n "$preferred" ] || preferred="chafa"
-    jq_apply --arg s "$path" --arg t "$preferred" '.logo.type = $t | .logo.source = $s | .logo.preserveAspectRatio = true'
-    echo "Logo set to image ($preferred): $label"
+    if [ -z "$preferred" ]; then
+      if in_kitty; then
+        preferred=$(_best_kitty_type "$path")
+      else
+        preferred="chafa"
+      fi
+    elif [ "$preferred" = "kitty" ] || [ "$preferred" = "kitty-direct" ]; then
+      if is_gif_ext "$path" && has_kitten; then
+        preferred="kitty-icat"
+      elif [ "$preferred" = "kitty-direct" ] && ! is_png_ext "$path"; then
+        preferred=$(_best_kitty_type "$path")
+      fi
+    fi
+    jq_apply --arg s "$path" --arg t "$preferred" '.logo.type = $t | .logo.source = $s | del(.logo.preserveAspectRatio)'
+    if is_gif_ext "$path"; then
+      echo "Animated GIF logo set ($preferred): $label"
+      if ! in_kitty_native || ! has_kitten; then
+        info "Tip: run 'ff gif play' anytime to play the GIF animated in this terminal"
+      fi
+    else
+      echo "Logo set to image ($preferred): $label"
+    fi
   else
     jq_apply --arg s "$path" '.logo.type = "file" | .logo.source = $s | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to custom file: $label"
@@ -1003,9 +1089,6 @@ set_logo() {
   local name; name=$(_expand_path "${1:-}")
   local preferred="${2:-}"
   [ -z "$name" ] && { echo "Canceled (no logo specified)"; return 0; }
-  if [ -z "$preferred" ]; then
-    if in_kitty; then preferred="kitty"; else preferred="chafa"; fi
-  fi
 
   if [ "$name" = "auto" ]; then
     jq_apply '.logo.type = "auto" | .logo.source = "" | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
@@ -1088,39 +1171,87 @@ _measure_info_width() {
   echo "$w"
 }
 
+_image_pixel_dims() {
+  local f="$1" dims="" pw="" ph=""
+  [ -f "$f" ] || return 1
+  if command -v magick &>/dev/null; then
+    dims=$(magick identify -format '%w %h' "${f}[0]" 2>/dev/null || true)
+  elif command -v identify &>/dev/null; then
+    dims=$(identify -format '%w %h' "${f}[0]" 2>/dev/null || true)
+  fi
+  if [ -n "$dims" ]; then
+    read -r pw ph <<< "$dims"
+    if is_numeric "${pw:-}" && is_numeric "${ph:-}" && [ "$pw" -gt 0 ] && [ "$ph" -gt 0 ]; then
+      echo "$pw $ph"
+      return 0
+    fi
+  fi
+  return 1
+}
+
 logo_fit_dims() {
-  local lines="" cols="" t="${1:-}" info_width="" cw="" ch=""
+  local lines="" cols="" t="${1:-}" src="${2:-}" info_width="" cw="" ch=""
   lines=$(tput lines 2>/dev/null) || return 1
   cols=$(tput cols 2>/dev/null) || return 1
-  [ -z "$t" ] && t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
+  if [ -z "$t" ] || [ -z "$src" ]; then
+    local ct="" cs=""
+    IFS=$'\t' read -r ct cs < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
+    [ -z "$t" ] && t="$ct"
+    [ -z "$src" ] && src="$cs"
+  fi
   is_image_type "$t" || return 1
 
   info_width=$(_measure_info_width "$cols")
 
   cw=$(( cols - info_width - 4 ))
-  [ "$cw" -lt 20 ] && cw=20
+  [ "$cw" -lt 16 ] && cw=16
   if [ "$info_width" -lt $(( cols * 36 / 100 )) ]; then
     local cap=$(( cols * 6 / 10 ))
     [ "$cw" -gt "$cap" ] && cw=$cap
   fi
-  [ "$cw" -gt 80 ] && cw=80
+  [ "$cw" -gt 64 ] && cw=64
   ch=$(( lines - 5 ))
-  [ "$ch" -lt 8 ] && ch=8; [ "$ch" -gt 40 ] && ch=40
-  echo "$cw $ch"
+  [ "$ch" -lt 8 ] && ch=8; [ "$ch" -gt 36 ] && ch=36
+
+  # Pick ONE constraining axis (width OR height) so Kitty & Chafa preserve native aspect ratio
+  local px="" pw="" ph=""
+  if [ -n "$src" ] && [ -f "$src" ]; then
+    px=$(_image_pixel_dims "$src" 2>/dev/null || true)
+  fi
+  if [ -n "$px" ]; then
+    read -r pw ph <<< "$px"
+    # Terminal cells are roughly 1:2 (width:height).
+    if [ $(( cw * ph )) -le $(( ch * pw * 2 )) ]; then
+      echo "width $cw"
+    else
+      echo "height $ch"
+    fi
+  else
+    local safe_w=$(( ch * 2 ))
+    [ "$cw" -lt "$safe_w" ] && safe_w="$cw"
+    echo "width $safe_w"
+  fi
 }
 
 apply_fit_dims() {
-  local w="$1" h="$2" cur_dims=""
-  cur_dims=$(jq_read -r '"\(.logo.width // "") \(.logo.height // "") \(.logo.preserveAspectRatio // false)"' "$CONFIG_FILE")
-  [ "$cur_dims" = "$w $h true" ] && return 0
-  _SKIP_UNDO=1
-  jq_apply --argjson w "$w" --argjson h "$h" \
-    '.logo.width = $w | .logo.height = $h | .logo.preserveAspectRatio = true'
-  _SKIP_UNDO=0
+  local axis="$1" val="$2" cur_dims=""
+  if [ "$axis" = "height" ]; then
+    cur_dims=$(jq_read -r '"\(.logo.width // "")|\(.logo.height // "")|\(.logo.preserveAspectRatio // "")"' "$CONFIG_FILE")
+    [ "$cur_dims" = "|${val}|" ] && return 0
+    _SKIP_UNDO=1
+    jq_apply --argjson h "$val" '.logo.height = $h | del(.logo.width, .logo.preserveAspectRatio)'
+    _SKIP_UNDO=0
+  else
+    cur_dims=$(jq_read -r '"\(.logo.width // "")|\(.logo.height // "")|\(.logo.preserveAspectRatio // "")"' "$CONFIG_FILE")
+    [ "$cur_dims" = "${val}||" ] && return 0
+    _SKIP_UNDO=1
+    jq_apply --argjson w "$val" '.logo.width = $w | del(.logo.height, .logo.preserveAspectRatio)'
+    _SKIP_UNDO=0
+  fi
 }
 
 logo_art_text() {
-  local t="${1:-}" src="${2:-}" wi="${3:-0}"
+  local t="${1:-}" src="${2:-}"
   if [ -z "$t" ]; then
     IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
   fi
@@ -1132,39 +1263,20 @@ logo_art_text() {
     awk '{ sub(/\r$/, ""); lines[NR] = $0; if ($0 ~ /[^ \t]/) last = NR } END { for (i = 1; i <= last; i++) print lines[i] }' "$src" || return 1
     return 0
   fi
-  # Prefer printing only the builtin logo (no modules) so dimensions are exact
+  # Print ONLY the builtin logo using a dedicated empty-modules config so
+  # system info text can never bleed into the captured logo art.
+  mkdir -p "$CONFIG_DIR"
+  local logo_only_cfg="$CONFIG_DIR/.logo_only.jsonc"
+  if [ ! -f "$logo_only_cfg" ]; then
+    printf '{"logo":{"printRemaining":true},"modules":[]}\n' > "$logo_only_cfg" 2>/dev/null || return 1
+  fi
+  local -a cmd=(fastfetch --config "$logo_only_cfg" --logo-type builtin --logo-padding 0 --pipe)
+  [ -n "$src" ] && cmd+=(--logo "$src")
   local direct=""
-  if [ -n "$src" ]; then
-    direct=$(fastfetch --logo "$src" --structure "" --pipe 2>/dev/null \
-      | awk '{ gsub(/\033\[[0-9;]*[a-zA-Z]/, ""); sub(/[ \t\r]+$/, ""); lines[NR] = $0; if (length($0) > 0) last = NR } END { for (i = 1; i <= last; i++) print lines[i] }') || true
-  fi
-  if [ -n "$direct" ]; then
-    printf '%s\n' "$direct"
-    return 0
-  fi
-  if [ "$wi" -le 0 ]; then
-    wi=$(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe 2>/dev/null \
-      | awk '{ gsub(/\033\[[0-9;]*[a-zA-Z]/, ""); if (length($0) > m) m = length($0) } END { print m+0 }') || return 1
-  fi
-  fastfetch --config "$CONFIG_FILE" --pipe 2>/dev/null | awk -v wi="$wi" '
-    {
-      gsub(/\033\[[0-9;]*[a-zA-Z]/, "")
-      lines[NR] = $0
-      if (length($0) > wt) wt = length($0)
-    }
-    END {
-      if (NR < 1) exit 1
-      wl = wt - wi
-      if (wl < 2) wl = 2
-      last = 0
-      for (i = 1; i <= NR; i++) {
-        s = substr(lines[i], 1, wl)
-        sub(/[ \t\r]+$/, "", s)
-        out[i] = s
-        if (length(s) > 0) last = i
-      }
-      for (i = 1; i <= last; i++) print out[i]
-    }'
+  direct=$("${cmd[@]}" 2>/dev/null \
+    | awk '{ gsub(/\033\[[0-9;]*[a-zA-Z]/, ""); sub(/[ \t\r]+$/, ""); lines[NR] = $0; if (length($0) > 0) last = NR } END { for (i = 1; i <= last; i++) print lines[i] }') || return 1
+  [ -n "$direct" ] || return 1
+  printf '%s\n' "$direct"
 }
 
 scaled_logo_for_terminal() {
@@ -1180,7 +1292,7 @@ scaled_logo_for_terminal() {
   mtime=$(stat_mtime "$CONFIG_FILE")
   [ -n "$src" ] && [ -f "$src" ] && src_mtime=$(stat_mtime "$src")
   info_width=$(_measure_info_width "$cols")
-  cache_key="v2|${t}|${src}|${pos}|${mtime}|${src_mtime}|${cols}x${lines}|${info_width}"
+  cache_key="v3|${t}|${src}|${pos}|${mtime}|${src_mtime}|${cols}x${lines}|${info_width}"
 
   if [ -f "$SCALED_META" ]; then
     IFS=$'\t' read -r cached_key cached_status < "$SCALED_META" 2>/dev/null || true
@@ -1245,14 +1357,14 @@ scaled_logo_for_terminal() {
 }
 
 set_logo_fit() {
-  local t="" dims="" cw="" ch=""
-  t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
+  local t="" src="" dims="" axis="" val=""
+  IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
   if is_image_type "$t"; then
-    dims=$(logo_fit_dims "$t" 2>/dev/null || true)
+    dims=$(logo_fit_dims "$t" "$src" 2>/dev/null || true)
     [ -z "$dims" ] && return 0
-    read -r cw ch <<< "$dims"
-    apply_fit_dims "$cw" "$ch"
-    echo "  Fit: ${t} ${cw}x${ch} @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
+    read -r axis val <<< "$dims"
+    apply_fit_dims "$axis" "$val"
+    echo "  Fit: ${t} ${axis}=${val} (aspect ratio kept) @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
   else
     echo "  Text logos auto-resize (keeping aspect ratio) only if the terminal is too small."
   fi
@@ -1260,23 +1372,36 @@ set_logo_fit() {
 
 # Fast single-jq hot-path launcher for `ff`
 auto_fit_and_run() {
-  local t="" src="" pos="" dims="" cw="" ch="" scaled=""
+  local t="" src="" pos="" eff_t="" dims="" axis="" val="" scaled=""
   IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
+  eff_t="${FF_RUNTIME_LOGO_TYPE:-$t}"
+  if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
+    src="$LOGOS_DIR/$(basename "$src")"
+  fi
 
+  local -a extra=()
   if [ -t 1 ]; then
-    if is_image_type "$t"; then
-      dims=$(logo_fit_dims "$t" 2>/dev/null || true)
+    if is_image_type "$eff_t" && [ -n "$src" ] && [ -f "$src" ]; then
+      dims=$(logo_fit_dims "$eff_t" "$src" 2>/dev/null || true)
       if [ -n "$dims" ]; then
-        read -r cw ch <<< "$dims"
-        apply_fit_dims "$cw" "$ch"
+        read -r axis val <<< "$dims"
+        apply_fit_dims "$axis" "$val"
       fi
-    elif [ "$t" = file ] || [ "$t" = builtin ]; then
-      scaled=$(scaled_logo_for_terminal "$t" "$src" "$pos" 2>/dev/null || true)
+      if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
+        extra+=(--logo-type "$eff_t" --logo "$src")
+      fi
+    elif [ "$eff_t" = "auto" ] && [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
+      extra+=(--logo-type auto)
+    elif [ "$eff_t" = file ] || [ "$eff_t" = builtin ]; then
+      scaled=$(scaled_logo_for_terminal "$eff_t" "$src" "$pos" 2>/dev/null || true)
     fi
   fi
 
   if [ -n "$scaled" ] && [ -f "$scaled" ]; then
     exec fastfetch --logo-type file --logo "$scaled" "$@"
+  fi
+  if [ "${#extra[@]}" -gt 0 ]; then
+    exec fastfetch "${extra[@]}" "$@"
   fi
   exec fastfetch "$@"
 }
@@ -1292,12 +1417,12 @@ logo_width() {
       echo "Current logo width: $(jq_read -r '.logo.width // "auto"' "$CONFIG_FILE")"
       return 0 ;;
     auto|reset|clear)
-      jq_apply 'del(.logo.width)'
+      jq_apply 'del(.logo.width, .logo.preserveAspectRatio)'
       echo "Logo width set to auto" ;;
     *)
       is_numeric "$1" || { echo "Error: width must be a positive integer or 'auto'"; return 1; }
       if is_current_image_type; then
-        jq_apply --argjson w "$1" '.logo.width = $w | del(.logo.height) | .logo.preserveAspectRatio = true'
+        jq_apply --argjson w "$1" '.logo.width = $w | del(.logo.height, .logo.preserveAspectRatio)'
       else
         jq_apply --argjson w "$1" '.logo.width = $w'
       fi
@@ -1311,12 +1436,12 @@ logo_height() {
       echo "Current logo height: $(jq_read -r '.logo.height // "auto"' "$CONFIG_FILE")"
       return 0 ;;
     auto|reset|clear)
-      jq_apply 'del(.logo.height)'
+      jq_apply 'del(.logo.height, .logo.preserveAspectRatio)'
       echo "Logo height set to auto" ;;
     *)
       is_numeric "$1" || { echo "Error: height must be a positive integer or 'auto'"; return 1; }
       if is_current_image_type; then
-        jq_apply --argjson h "$1" '.logo.height = $h | del(.logo.width) | .logo.preserveAspectRatio = true'
+        jq_apply --argjson h "$1" '.logo.height = $h | del(.logo.width, .logo.preserveAspectRatio)'
       else
         jq_apply --argjson h "$1" '.logo.height = $h'
       fi
@@ -1339,8 +1464,8 @@ set_logo_size() {
       w="$1"; h="${2:-}" ;;
   esac
   if is_numeric "$w" && is_numeric "$h"; then
-    jq_apply --argjson w "$w" --argjson h "$h" '.logo.width = $w | .logo.height = $h | .logo.preserveAspectRatio = true'
-    echo "Logo size set to ${w}x${h} cells"
+    jq_apply --argjson w "$w" --argjson h "$h" '.logo.width = $w | .logo.height = $h | del(.logo.preserveAspectRatio)'
+    echo "Logo size set to ${w}x${h} cells (tip: use 'ff logo width <n>' to keep aspect ratio)"
   else
     echo "Error: expected <width>x<height> (e.g. 40x16) or 'auto'"
     return 1
@@ -1392,11 +1517,11 @@ manage_display() {
   esac
 }
 
-# ── Image rendering (chafa / kitty) ─────────────────────────
+# ── Image & Animated GIF rendering (Kitty / Chafa) ───────────
 get_kitty() {
   local t; t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
   case "$t" in
-    kitty|kitty-direct) echo "enabled ($t)";;
+    kitty|kitty-direct|kitty-icat) echo "enabled ($t)";;
     *) echo "disabled";;
   esac
 }
@@ -1412,7 +1537,7 @@ set_chafa() {
     on|enable|chafa)    _set_image_type chafa "$name" ;;
     raw|chafaRaw)       _set_image_type chafaRaw "$name" ;;
     off|disable|auto)
-      jq_apply '.logo.type = "auto" | .logo.source = "" | del(.logo.width) | del(.logo.chafa) | del(.logo.height)'
+      jq_apply '.logo.type = "auto" | .logo.source = "" | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
       echo "Image rendering disabled (logo type set to auto)" ;;
     *)
       echo "Unknown mode: $mode" ;;
@@ -1421,34 +1546,129 @@ set_chafa() {
 
 set_kitty() {
   local mode="$1" name="${2:-}"
+  local src_hint="$name"
+  if [ -z "$src_hint" ]; then
+    src_hint=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+  fi
   case "$mode" in
-    on|enable|kitty)      _set_image_type kitty "$name" ;;
-    direct|kitty-direct)  _set_image_type kitty-direct "$name" ;;
-    off|disable|auto)     set_chafa off ;;
+    on|enable|auto-kitty)
+      local best; best=$(_best_kitty_type "$src_hint")
+      _set_image_type "$best" "$name" ;;
+    icat|kitty-icat)
+      _set_image_type kitty-icat "$name" ;;
+    direct|kitty-direct)
+      _set_image_type kitty-direct "$name" ;;
+    protocol|kitty)
+      _set_image_type kitty "$name" ;;
+    off|disable|auto)
+      set_chafa off ;;
     *)
       echo "Unknown mode: $mode" ;;
   esac
 }
 
+set_gif() {
+  local path; path=$(_expand_path "${1:-}")
+  [ -z "$path" ] && { echo "Usage: fastfetch-config gif <file.gif|play [file.gif]>"; return 1; }
+  if [ ! -f "$path" ] && [ -f "$LOGOS_DIR/$path" ]; then
+    path="$LOGOS_DIR/$path"
+  fi
+  [ -f "$path" ] || { echo "File not found: $path"; return 1; }
+  local preferred=""
+  if in_kitty; then
+    preferred=$(_best_kitty_type "$path")
+  else
+    preferred="chafa"
+  fi
+  set_logo "$path" "$preferred"
+}
+
+play_gif_fetch() {
+  local src; src=$(_expand_path "${1:-}")
+  if [ -z "$src" ]; then
+    src=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+  fi
+  if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
+    src="$LOGOS_DIR/$(basename "$src")"
+  fi
+  if [ -z "$src" ] || [ ! -f "$src" ]; then
+    echo "No GIF logo set yet. Set one first with: ff gif /path/to/anim.gif"
+    return 1
+  fi
+  if in_kitty_native && has_kitten; then
+    local w="" cols="" info_w=""
+    cols=$(tput cols 2>/dev/null || echo 100)
+    info_w=$(_measure_info_width "$cols" 2>/dev/null || echo 45)
+    w=$(( cols - info_w - 6 ))
+    [ "$w" -lt 18 ] && w=18
+    [ "$w" -gt 48 ] && w=48
+    fastfetch --config "$CONFIG_FILE" --logo-type kitty-icat --logo "$src" --logo-width "$w" --pipe false 2>&1 || true
+    return 0
+  fi
+  if command -v chafa &>/dev/null; then
+    local cols="" lines="" w="" h=""
+    cols=$(tput cols 2>/dev/null || echo 80)
+    lines=$(tput lines 2>/dev/null || echo 24)
+    w=$(( cols / 2 )); [ "$w" -lt 20 ] && w=20; [ "$w" -gt 52 ] && w=52
+    h=$(( lines - 6 )); [ "$h" -lt 10 ] && h=10; [ "$h" -gt 28 ] && h=28
+    echo -e "${C_DIM}Playing animated GIF via chafa (press Ctrl+C to stop)...${C_RST}"
+    chafa --animate=on --size="${w}x${h}" "$src" || true
+    return 0
+  fi
+  warn "Animated GIF playback requires Kitty (kitten icat) or chafa."
+  return 1
+}
+
 FF_IS_IMAGE=0
+FF_RUNTIME_LOGO_TYPE=""
 auto_logo_mode() {
   local src="" t=""
   IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
   FF_IS_IMAGE=0
+  FF_RUNTIME_LOGO_TYPE=""
   if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
     src="$LOGOS_DIR/$(basename "$src")"
   fi
   if [ -n "$src" ] && [ -f "$src" ] && is_image_ext "$src"; then
     FF_IS_IMAGE=1
     if in_kitty; then
-      case "$t" in kitty|kitty-direct) return 0 ;; esac
-      _SKIP_UNDO=1; jq_apply '.logo.type = "kitty"'; _SKIP_UNDO=0
+      case "$t" in
+        chafa|chafaRaw|iterm|sixel)
+          # User explicitly picked chafa/iterm/sixel: respect it
+          return 0 ;;
+        kitty-icat)
+          has_kitten || FF_RUNTIME_LOGO_TYPE=$(_best_kitty_type "$src")
+          return 0 ;;
+        kitty-direct)
+          if is_gif_ext "$src" && has_kitten; then
+            FF_RUNTIME_LOGO_TYPE="kitty-icat"
+          elif ! is_png_ext "$src"; then
+            FF_RUNTIME_LOGO_TYPE=$(_best_kitty_type "$src")
+          fi
+          return 0 ;;
+        kitty)
+          if is_gif_ext "$src" && has_kitten; then
+            FF_RUNTIME_LOGO_TYPE="kitty-icat"
+          elif in_kitty_native && has_kitten; then
+            FF_RUNTIME_LOGO_TYPE="kitty-icat"
+          fi
+          return 0 ;;
+        *)
+          FF_RUNTIME_LOGO_TYPE=$(_best_kitty_type "$src")
+          return 0 ;;
+      esac
     else
-      case "$t" in chafa|chafaRaw) return 0 ;; esac
-      _SKIP_UNDO=1; jq_apply '.logo.type = "chafa"'; _SKIP_UNDO=0
+      # Non-Kitty terminal: gracefully fall back to chafa at runtime WITHOUT clobbering saved Kitty config
+      case "$t" in
+        chafa|chafaRaw|iterm|sixel) return 0 ;;
+        *) FF_RUNTIME_LOGO_TYPE="chafa"; return 0 ;;
+      esac
     fi
   else
-    is_image_type "$t" && { _SKIP_UNDO=1; jq_apply '.logo.type = "auto" | del(.logo.width) | del(.logo.chafa)'; _SKIP_UNDO=0; } || true
+    # Not an image file (or no image set yet): fall back to auto at runtime without losing saved preference
+    if is_image_type "$t"; then
+      FF_RUNTIME_LOGO_TYPE="auto"
+    fi
   fi
 }
 
@@ -2017,8 +2237,21 @@ self_update() {
   local VERSION_FILE="$URL_BASE/autoupdate_latestversion"
 
   do_install() {
-    local url="$1"
-    bash <(curl -sL "$url") -nodelete
+    local url="$1" tmp_inst="" rc=0
+    tmp_inst=$(mktemp "${TMPDIR:-/tmp}/ff-update.XXXXXX") || return 1
+    if ! curl -fsSL --connect-timeout 10 --max-time 60 "$url" -o "$tmp_inst"; then
+      rm -f "$tmp_inst"
+      err "Failed to download installer from $url"
+      return 1
+    fi
+    if ! head -n 1 "$tmp_inst" | grep -q '^#!'; then
+      rm -f "$tmp_inst"
+      err "Downloaded file does not look like a valid installer script."
+      return 1
+    fi
+    bash "$tmp_inst" -nodelete || rc=$?
+    rm -f "$tmp_inst"
+    return "$rc"
   }
 
   if [ "$target" = "testing" ]; then
@@ -2029,7 +2262,7 @@ self_update() {
     fi
     echo "Installing the latest testing build..."
     do_install "$TESTING_SCRIPT"
-    return 0
+    exit $?
   fi
 
   if [ "$VERSION" = "git-testing" ]; then
@@ -2040,7 +2273,7 @@ self_update() {
     fi
     echo "Installing the latest stable build..."
     do_install "$STABLE_SCRIPT"
-    return 0
+    exit $?
   fi
 
   echo "Checking for updates..."
@@ -2065,8 +2298,11 @@ self_update() {
   read -r -p "Continue with update? (Y/n): " ans </dev/tty 2>/dev/null || ans="y"
   case "$ans" in n|N|no) echo "Update canceled."; return 0 ;; esac
   echo; echo "Downloading update..."
-  do_install "$STABLE_SCRIPT"
-  ok "fastfetch-config updated to $remote_version"
+  if do_install "$STABLE_SCRIPT"; then
+    ok "fastfetch-config updated to $remote_version"
+    exit 0
+  fi
+  exit 1
 }
 
 check_update_quiet() {
@@ -2096,7 +2332,7 @@ check_update_quiet() {
 preview_logo() {
   auto_logo_mode
   local t; t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
-  echo "Logo type: $t"
+  echo "Logo type: $t${FF_RUNTIME_LOGO_TYPE:+ (runtime: $FF_RUNTIME_LOGO_TYPE)}"
   echo "Source: $(get_logo)"
   echo "Position: $(jq_read -r '.logo.position // "left"' "$CONFIG_FILE")"
   echo "Logo dir: $LOGOS_DIR"
@@ -2105,9 +2341,14 @@ preview_logo() {
     w=$(jq_read -r '.logo.width // "auto"' "$CONFIG_FILE")
     h=$(jq_read -r '.logo.height // "auto"' "$CONFIG_FILE")
     echo "Dimensions: ${w}x${h}"
-    if [ "$t" = "kitty" ] || [ "$t" = "kitty-direct" ]; then
-      in_kitty && echo "Terminal: runs natively in Kitty" || echo "Terminal: not Kitty - image may not display"
-    fi
+    case "$t" in
+      kitty|kitty-direct|kitty-icat)
+        if in_kitty; then
+          echo "Terminal: Kitty graphics protocol supported$(has_kitten && echo ' (kitten available, animated GIFs supported)' || echo '')"
+        else
+          echo "Terminal: not Kitty-compatible (will fall back to chafa at runtime)"
+        fi ;;
+    esac
   fi
 }
 
@@ -2252,11 +2493,13 @@ doctor() {
     echo "         environment.systemPackages = with pkgs; [ ${nix_missing[*]} ];"
   fi
   if in_kitty; then
-    echo "  [OK] Terminal graphics: Kitty protocol detected (native images supported)"
-  elif [ "${TERM_PROGRAM:-}" = "WezTerm" ] || [ "${TERM_PROGRAM:-}" = "ghostty" ] || [ "${TERM_PROGRAM:-}" = "iTerm.app" ]; then
-    echo "  [OK] Terminal graphics: ${TERM_PROGRAM} detected"
+    local kextra=""
+    has_kitten && kextra=", kitten icat available for animated GIFs"
+    echo "  [OK] Terminal graphics: Kitty protocol detected (native images supported${kextra})"
+  elif [ "${TERM_PROGRAM:-}" = "iTerm.app" ]; then
+    echo "  [OK] Terminal graphics: iTerm2 detected"
   else
-    echo "  [INFO] Terminal: ${TERM:-unknown} (use chafa for image logos)"
+    echo "  [INFO] Terminal: ${TERM:-unknown} (use chafa for images & 'ff gif play' for animated GIFs)"
   fi
   case ":${PATH}:" in
     *":${HOME}/.local/bin:"*) echo "  [OK] ~/.local/bin is in PATH" ;;
@@ -2412,7 +2655,8 @@ _ff_complete() {
     theme)     COMPREPLY=( $(compgen -W "nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa random" -- "$cur") ); return ;;
     display)   COMPREPLY=( $(compgen -W "show separator color compact reset" -- "$cur") ); return ;;
     chafa)     COMPREPLY=( $(compgen -W "on off raw fit size" -- "$cur") ); return ;;
-    kitty)     COMPREPLY=( $(compgen -W "on direct off size" -- "$cur") ); return ;;
+    kitty)     COMPREPLY=( $(compgen -W "on icat direct protocol off size" -- "$cur") ); return ;;
+    gif)       COMPREPLY=( $(compgen -W "play" -- "$cur") ); return ;;
     image)     COMPREPLY=( $(compgen -W "on raw off" -- "$cur") ); return ;;
     module|var|variable) COMPREPLY=( $(compgen -W "list add remove move set eset reset show toggle" -- "$cur") ); return ;;
     preset)    COMPREPLY=( $(compgen -W "default minimal neofetch hardware server full" -- "$cur") ); return ;;
@@ -2421,7 +2665,7 @@ _ff_complete() {
     update)    COMPREPLY=( $(compgen -W "check testing" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "logo os osname osname-logo list-logos color display chafa kitty image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "logo os osname osname-logo list-logos color display chafa kitty gif image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fastfetch-config
@@ -2434,7 +2678,7 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(logo os osname osname-logo list-logos color display chafa kitty image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(logo os osname osname-logo list-logos color display chafa kitty gif image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -2444,7 +2688,8 @@ _ff() {
     color)     _values 'color' list names search theme reset ;;
     display)   _values 'display' show separator color compact reset ;;
     chafa)     _values 'chafa' on off raw fit size ;;
-    kitty)     _values 'kitty' on direct off size ;;
+    kitty)     _values 'kitty' on icat direct protocol off size ;;
+    gif)       _values 'gif' play ;;
     image)     _values 'image' on raw off ;;
     module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
     preset)    _values 'preset' default minimal neofetch hardware server full ;;
@@ -2471,6 +2716,7 @@ complete -c ff -n '__fish_use_subcommand' -a color -d 'Logo colors & themes'
 complete -c ff -n '__fish_use_subcommand' -a display -d 'Separator, key colors, compact mode'
 complete -c ff -n '__fish_use_subcommand' -a chafa -d 'chafa image mode'
 complete -c ff -n '__fish_use_subcommand' -a kitty -d 'Kitty image mode'
+complete -c ff -n '__fish_use_subcommand' -a gif -d 'Set or play an animated GIF logo'
 complete -c ff -n '__fish_use_subcommand' -a image -d 'Image rendering'
 complete -c ff -n '__fish_use_subcommand' -a status -d 'Show current settings'
 complete -c ff -n '__fish_use_subcommand' -a stats -d 'Quick system info'
@@ -2503,7 +2749,8 @@ complete -c ff -n '__fish_seen_subcommand_from logo' -a 'fit preview install ran
 complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme reset'
 complete -c ff -n '__fish_seen_subcommand_from display' -a 'show separator color compact reset'
 complete -c ff -n '__fish_seen_subcommand_from chafa' -a 'on off raw fit size'
-complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on direct off size'
+complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on icat direct protocol off size'
+complete -c ff -n '__fish_seen_subcommand_from gif' -a 'play'
 complete -c ff -n '__fish_seen_subcommand_from image' -a 'on raw off'
 complete -c ff -n '__fish_seen_subcommand_from module' -a 'list add remove move set eset reset show toggle'
 complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal neofetch hardware server full'
@@ -2584,8 +2831,9 @@ Logo:
   random|shuffle        Roll a random logo + color theme combo and preview it
   bench [runs]          Benchmark fastfetch startup time (default: 5 runs)
   list-logos            List available built-in and custom logos
-  chafa [on|off|raw|fit|size <w>x<h>] [file]  Show/set chafa image rendering mode
-  kitty [on|direct|off|size <w>x<h>] [file]   Show/set native Kitty image rendering
+  gif <file|play [f]>   Set an animated GIF logo or play it live (Kitty icat / chafa)
+  kitty [on|icat|direct|off|size] [file]  Show/set native Kitty image rendering
+  chafa [on|off|raw|fit|size] [file]      Show/set chafa image rendering mode
   image [on|raw|off]    Alias for "chafa" image rendering
 
 Display & OS:
@@ -3227,37 +3475,44 @@ tui_logo() {
   done
 }
 
-# ── TUI Image Rendering Menu ────────────────────────────────
+# ── TUI Image & GIF Rendering Menu (Simplified, Zero Confusion) ─
 tui_chafa() {
-  local sel=0 count=9 dirty=1 cur_img="" toast=""
+  local sel=0 count=7 dirty=1 cur_img="" cur_src="" term_lbl="" toast=""
+  if in_kitty; then
+    term_lbl="Kitty protocol$(has_kitten && echo ' + kitten icat (GIFs ready)' || echo ' (Ghostty/WezTerm/Konsole)')"
+  else
+    term_lbl="Standard terminal (chafa)"
+  fi
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
-      cur_img=$(get_image 2>/dev/null || echo "off")
+      cur_img=$(get_image 2>/dev/null || echo "disabled")
+      cur_src=$(get_logo 2>/dev/null || echo "auto")
+      cur_src="${cur_src##*/}"
+      [ "${#cur_src}" -gt 24 ] && cur_src="${cur_src:0:21}..."
       dirty=0
     fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Image rendering${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Images & Animated GIFs${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Current: ${cur_img}${C_RST}"
+    _frame_add "  ${C_DIM}Mode: ${cur_img}  |  File: ${cur_src}${C_RST}"
+    _frame_add "  ${C_DIM}Term: ${term_lbl}${C_RST}"
     _frame_add ""
-    _f_item 0 "$sel" "1" "Enable chafa"
-    _f_item 1 "$sel" "2" "Enable chafa with image"
-    _f_item 2 "$sel" "3" "Enable chafa raw"
-    _f_item 3 "$sel" "4" "Enable kitty (native image)"
-    _f_item 4 "$sel" "5" "Enable kitty-direct"
-    _f_item 5 "$sel" "6" "Enable kitty with image"
-    _f_item 6 "$sel" "7" "Disable image rendering"
-    _f_item 7 "$sel" "8" "Re-fit / set manual box size"
-    _f_item 8 "$sel" "9" "Back" 1
+    _f_item 0 "$sel" "1" "Set image or GIF logo (auto-picks best renderer)" 3
+    _f_item 1 "$sel" "2" "Use Kitty native graphics (high-res & animated GIFs)"
+    _f_item 2 "$sel" "3" "Use Chafa (works in any terminal)"
+    _f_item 3 "$sel" "4" "Play animated GIF preview" 3
+    _f_item 4 "$sel" "5" "Resize / auto-fit image (keeps aspect ratio)"
+    _f_item 5 "$sel" "6" "Disable image rendering (back to ASCII)" 2
+    _f_item 6 "$sel" "7" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-9/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-7/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -3271,21 +3526,89 @@ tui_chafa() {
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|9|v|V|q|Q|b|B) act="$_KEY" ;;
+      1|2|3|4|5|6|7|v|V|q|Q|b|B) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
-      1) _cursor_show; set_chafa on; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
-      2) _cursor_show; local img=""; read -r -p "Image file path: " img </dev/tty; img=$(_expand_path "$img"); [ -f "$img" ] && { set_chafa on "$img"; dirty=1; } || echo -e "${C_RED}File not found: $img${C_RST}"; _tui_pause; printf '\033[2J\033[H' ;;
-      3) _cursor_show; set_chafa raw; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
-      4) _cursor_show; set_kitty on; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
-      5) _cursor_show; set_kitty direct; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
-      6) _cursor_show; local img=""; read -r -p "Image file path: " img </dev/tty; img=$(_expand_path "$img"); [ -f "$img" ] && { set_kitty on "$img"; dirty=1; } || echo -e "${C_RED}File not found: $img${C_RST}"; _tui_pause; printf '\033[2J\033[H' ;;
-      7) set_chafa off >/dev/null 2>&1 || true; toast="Image rendering disabled"; dirty=1 ;;
-      8) _cursor_show; local sz=""; read -r -p "Size (e.g. 40x16, or leave blank to auto-fit): " sz </dev/tty; [ -n "$sz" ] && set_logo_size "$sz" || set_logo_fit; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      1)
+        _cursor_show
+        local img=""
+        read -r -p "Image or GIF path (drag & drop works): " img </dev/tty
+        img=$(_expand_path "$img")
+        if [ -n "$img" ] && [ -f "$img" ]; then
+          set_logo "$img"
+          dirty=1
+          _tui_pause
+        elif [ -n "$img" ]; then
+          echo -e "${C_RED}File not found: $img${C_RST}"
+          _tui_pause
+        fi
+        printf '\033[2J\033[H' ;;
+      2)
+        _cursor_show
+        local existing=""
+        existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+        if [ -z "$existing" ] || ! is_image_ext "$existing"; then
+          local img=""
+          read -r -p "Image or GIF path for Kitty (or Enter to just switch mode): " img </dev/tty
+          img=$(_expand_path "$img")
+          if [ -n "$img" ] && [ -f "$img" ]; then
+            set_kitty on "$img"
+          else
+            set_kitty on
+          fi
+        else
+          set_kitty on
+        fi
+        dirty=1
+        _tui_pause
+        printf '\033[2J\033[H' ;;
+      3)
+        _cursor_show
+        local existing=""
+        existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+        if [ -z "$existing" ] || ! is_image_ext "$existing"; then
+          local img=""
+          read -r -p "Image or GIF path for Chafa (or Enter to just switch mode): " img </dev/tty
+          img=$(_expand_path "$img")
+          if [ -n "$img" ] && [ -f "$img" ]; then
+            set_chafa on "$img"
+          else
+            set_chafa on
+          fi
+        else
+          set_chafa on
+        fi
+        dirty=1
+        _tui_pause
+        printf '\033[2J\033[H' ;;
+      4)
+        _cursor_show; printf '\033[2J\033[H'
+        play_gif_fetch || true
+        echo ""
+        _tui_pause
+        printf '\033[2J\033[H' ;;
+      5)
+        _cursor_show
+        local sz=""
+        read -r -p "Width in cols (e.g. 32), WxH box (e.g. 36x18), or Enter to auto-fit: " sz </dev/tty
+        if [ -z "$sz" ]; then
+          set_logo_fit
+        elif is_numeric "$sz"; then
+          logo_width "$sz"
+        else
+          set_logo_size "$sz"
+        fi
+        dirty=1
+        _tui_pause
+        printf '\033[2J\033[H' ;;
+      6)
+        set_chafa off >/dev/null 2>&1 || true
+        toast="Image rendering disabled (back to ASCII)"
+        dirty=1 ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      9|q|Q|b|B) _cursor_show; break ;;
+      7|q|Q|b|B) _cursor_show; break ;;
     esac
   done
 }
@@ -3602,7 +3925,12 @@ tui_live_preview() {
     _tui_bot
     echo ""
     if command -v fastfetch &>/dev/null; then
-      fastfetch --config "$CONFIG_FILE" --pipe false 2>&1 || true
+      auto_logo_mode
+      if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
+        fastfetch --config "$CONFIG_FILE" --logo-type "$FF_RUNTIME_LOGO_TYPE" --pipe false 2>&1 || true
+      else
+        fastfetch --config "$CONFIG_FILE" --pipe false 2>&1 || true
+      fi
     else
       warn "fastfetch is not installed"
     fi
@@ -4248,13 +4576,27 @@ main() {
     kitty)
       case "${2:-}" in
         on|enable)           set_kitty on "${3:-}" ;;
+        icat|kitty-icat)     set_kitty icat "${3:-}" ;;
         direct|kitty-direct) set_kitty direct "${3:-}" ;;
+        protocol)            set_kitty protocol "${3:-}" ;;
         size)                set_logo_size "${3:-}" "${4:-}" ;;
         off|disable|auto)    set_kitty off ;;
         "")
           echo "Kitty: $(get_kitty)"
-          echo "Usage: fastfetch-config kitty [on|direct|off|size] [image-file]" ;;
-        *) echo "Unknown option: $2"; echo "Usage: fastfetch-config kitty [on|direct|off|size] [image-file]" ;;
+          echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [image-file]" ;;
+        *)
+          if [ -f "$(_expand_path "$2")" ] || [ -f "$LOGOS_DIR/$2" ]; then
+            set_kitty on "$2"
+          else
+            echo "Unknown option: $2"
+            echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [image-file]"
+          fi ;;
+      esac ;;
+    gif)
+      case "${2:-}" in
+        play|preview) play_gif_fetch "${3:-}" ;;
+        "")           play_gif_fetch ;;
+        *)            set_gif "$2" ;;
       esac ;;
     image)
       case "${2:-}" in
@@ -4262,7 +4604,12 @@ main() {
         raw)              set_chafa raw "${3:-}" ;;
         off|disable|auto) set_chafa off ;;
         status|"")        echo "Image rendering: $(get_image)" ;;
-        *) echo "Unknown option: $2"; echo "Usage: fastfetch-config image [on|raw|off] [image-file]" ;;
+        *)
+          if [ -f "$(_expand_path "$2")" ] || [ -f "$LOGOS_DIR/$2" ]; then
+            set_logo "$2"
+          else
+            echo "Unknown option: $2"; echo "Usage: fastfetch-config image [on|raw|off|<file>]"
+          fi ;;
       esac ;;
     status)
       echo "Fastfetch config: $CONFIG_FILE"
@@ -4372,27 +4719,33 @@ main() {
     *)
       auto_logo_mode
       check_update_quiet
-      [ "$FF_IS_IMAGE" -eq 1 ] && set -- "$@" --pipe false
+      [ "$FF_IS_IMAGE" -eq 1 ] && [ -t 1 ] && set -- "$@" --pipe false
       auto_fit_and_run "$@" ;;
   esac
 }
-main "$@"
+{
+  main "$@"
+  exit $?
+}
 
 FFSCRIPT
-  chmod +x "$BIN_DIR/fastfetch-config"
+  chmod +x "$tmp_cfg"
+  mv -f "$tmp_cfg" "$BIN_DIR/fastfetch-config"
   ok "Installed fastfetch-config -> $BIN_DIR/fastfetch-config"
 
-  cat > "$BIN_DIR/ff" << 'FFALIAS'
+  cat > "$tmp_ff" << 'FFALIAS'
 #!/usr/bin/env bash
 exec "$(dirname "$0")/fastfetch-config" "$@"
 FFALIAS
-  chmod +x "$BIN_DIR/ff"
+  chmod +x "$tmp_ff"
+  mv -f "$tmp_ff" "$BIN_DIR/ff"
   ok "Installed ff alias -> $BIN_DIR/ff"
 }
 
 # ── Config setup ────────────────────────────────────────────
 setup_config() {
   mkdir -p "$CONFIG_DIR" "$LOGOS_DIR" "$CONFIG_DIR/backups"
+  rm -f "$CONFIG_DIR/.scaled_logo_cache" "$CONFIG_DIR/.scaled_logo_meta" 2>/dev/null || true
 
   if [ -f "$CONFIG_DIR/config.jsonc" ] && [[ " $* " == *" -nodelete "* ]]; then
     info "Config already exists at $CONFIG_DIR/config.jsonc - Preserving it as -nodelete was used"
@@ -4574,7 +4927,8 @@ echo -e "    ff                      Run fastfetch with your config"
 echo -e "    ff tui                  Open interactive TUI menu (arrow keys + hotkeys)"
 echo -e "    ff gallery              Browse built-in & custom logos (cached + arrow keys)"
 echo -e "    ff chafa [on|off|raw|fit]   Toggle chafa image rendering"
-echo -e "    ff kitty [on|direct]    Toggle native Kitty image rendering"
+echo -e "    ff kitty [on|icat|direct]   Toggle native Kitty image rendering"
+echo -e "    ff gif <file.gif|play>      Set or play an animated GIF logo"
 echo -e "    ff logo [name|random|padding|position|size]"
 echo -e "    ff display [separator|color|compact]"
 echo -e "    ff preset <name>        default/minimal/neofetch/hardware/server/full"
