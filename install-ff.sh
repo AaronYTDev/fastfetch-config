@@ -272,6 +272,7 @@ SCALED_META="$CONFIG_DIR/.scaled_logo_meta"
 FAST_META="$CONFIG_DIR/.fast_meta"
 UNDO_FILE="$CONFIG_DIR/.undo_snapshot.jsonc"
 ACTIVE_FX_FILE="$CONFIG_DIR/.active_effect"
+LAST_FX_FILE="$CONFIG_DIR/.last_effect"
 
 # ── Color Map (175+ named colors) ───────────────────────────
 # Feel free to add your own!
@@ -1880,7 +1881,8 @@ auto_fit_and_run() {
       continue
     fi
     case "$arg" in
-      --static) force_static=1 ;;
+      --static|--no-fx|--fx-off) force_static=1 ;;
+      --fx-toggle|--toggle-fx) run_ff_fx toggle; return $? ;;
       --chafa)  force_chafa=1 ;;
       --audio)  play_audio=1 ;;
       --once|--no-loop) FF_VIDEO_LOOP=0 ;;
@@ -7820,6 +7822,8 @@ def save_fx_prefs():
 
 fx_prefs = load_fx_prefs()
 
+last_fx_file = os.path.join(os.path.dirname(active_fx_file), ".last_effect") if active_fx_file else ""
+
 def read_active_fx():
     try:
         if active_fx_file and os.path.isfile(active_fx_file):
@@ -7831,6 +7835,17 @@ def read_active_fx():
         pass
     return "none"
 
+def read_last_fx():
+    try:
+        if last_fx_file and os.path.isfile(last_fx_file):
+            with open(last_fx_file, "r", encoding="utf-8", errors="replace") as f:
+                v = f.read().strip().lower()
+                if v and v not in ("off", "none"):
+                    return v
+    except Exception:
+        pass
+    return "rainbow"
+
 def save_active_fx(fx_name):
     if not active_fx_file:
         return
@@ -7841,12 +7856,20 @@ def save_active_fx(fx_name):
             os.remove(fast_meta)
         val = (fx_name or "").strip().lower()
         if not val or val in ("off", "none", "clear", "reset"):
+            prev = read_active_fx()
+            if prev != "none" and last_fx_file:
+                os.makedirs(os.path.dirname(last_fx_file), exist_ok=True)
+                with open(last_fx_file, "w", encoding="utf-8") as lf:
+                    lf.write(prev + "\n")
             if os.path.exists(active_fx_file):
                 os.remove(active_fx_file)
         else:
             os.makedirs(os.path.dirname(active_fx_file), exist_ok=True)
             with open(active_fx_file, "w", encoding="utf-8") as f:
                 f.write(val + "\n")
+            if last_fx_file:
+                with open(last_fx_file, "w", encoding="utf-8") as lf:
+                    lf.write(val + "\n")
     except Exception:
         pass
 
@@ -10562,7 +10585,7 @@ def run_interact_sandbox():
     ov_idx = overlays.index(cur_active) if cur_active in overlays else 0
     if (not clean_mode) and cur_active not in overlays and cur_active != "none":
         save_active_fx("none")
-    toast = "Unified Canvas: Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [o/t]Rand [Tab]FX - all changes apply to `ff`!"
+    toast = "Unified Canvas: Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [a]Toggle ffFX [Tab]FX"
     drops = [random.randint(-15, 30) for _ in range(250)]
     glyphs = "0123456789ABCDEF@#$%&*+"
     sparks = []
@@ -10621,6 +10644,18 @@ def run_interact_sandbox():
                     elif k in ("DOWN", "j", "J"):
                         sel = (sel + 1) % max(1, len(info_lines))
                         fx_prefs["canvas_sel"] = sel; save_fx_prefs()
+                    elif k in ("a", "A"):
+                        cur_fx_now = read_active_fx()
+                        if cur_fx_now != "none":
+                            save_active_fx("none")
+                            toast = f"Normal 'ff' FX: OFF (instant fastfetch; [a] restores '{cur_fx_now}')"
+                        else:
+                            ov_cur = overlays[ov_idx]
+                            tgt_fx = ov_cur if ov_cur != "none" else read_last_fx()
+                            save_active_fx(tgt_fx)
+                            if tgt_fx in overlays:
+                                ov_idx = overlays.index(tgt_fx)
+                            toast = f"Normal 'ff' FX: ON ({tgt_fx} on `ff`)"
                     elif k in ("s", "S"):
                         ov_idx = (ov_idx + 1) % len(overlays)
                         ov_name = overlays[ov_idx]
@@ -10748,7 +10783,9 @@ def run_interact_sandbox():
         out = ["\x1b[?2026h\x1b[H"]
         if not clean_mode:
             ov_tag = f"  \x1b[1;35m[Shader: {ov.upper()}]\x1b[0m" if ov != "none" else ""
-            out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}  \x1b[2m(All changes auto-save to `ff`)\x1b[0m\x1b[K\r\n")
+            ff_cur = read_active_fx()
+            ff_tag = f"  \x1b[1;32m[ff FX: {ff_cur.upper()}]\x1b[0m" if ff_cur != "none" else "  \x1b[2m[ff FX: OFF]\x1b[0m"
+            out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}{ff_tag}\x1b[K\r\n")
             out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
 
         for r in range(max_h):
@@ -10829,7 +10866,7 @@ def run_interact_sandbox():
             for r in range(3 + max_h, rows - 1):
                 out.append(f"\x1b[{r};1H\x1b[K")
             out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
-            out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[+/x]\x1b[0m\x1b[48;5;235mAdd/Del \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
+            out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[+/x]\x1b[0m\x1b[48;5;235mAdd/Del \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;32m[a]\x1b[0m\x1b[48;5;235mffFX \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.028)
 
@@ -10958,20 +10995,75 @@ run_ff_fx() {
       echo "  canvas     Clean Fastfetch display canvas (use --clean on any mode to hide controls)"
       local cur_fx="off"
       [ -s "$ACTIVE_FX_FILE" ] && cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
-      echo "Startup default effect: $cur_fx (change with 'ff fx set <name|off>')"
+      echo "Startup default effect: $cur_fx (toggle with 'ff fx toggle' or 'ff fx set <name|off>')"
+      return 0 ;;
+    toggle)
+      local cur_fx=""
+      [ -s "$ACTIVE_FX_FILE" ] && IFS= read -r cur_fx < "$ACTIVE_FX_FILE" 2>/dev/null || cur_fx=""
+      if [ -n "$cur_fx" ] && [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ]; then
+        mkdir -p "$CONFIG_DIR"
+        printf '%s\n' "$cur_fx" > "$LAST_FX_FILE"
+        rm -f "$ACTIVE_FX_FILE" "$FAST_META" 2>/dev/null || true
+        echo "Interactive FX on normal 'ff': OFF (saved '$cur_fx'; run 'ff fx toggle' to re-enable)"
+      else
+        local target_fx="${arg2:-}"
+        if [ -z "$target_fx" ] && [ -s "$LAST_FX_FILE" ]; then
+          IFS= read -r target_fx < "$LAST_FX_FILE" 2>/dev/null || target_fx=""
+        fi
+        case "$target_fx" in
+          ""|off|none|clear|reset) target_fx="rainbow" ;;
+        esac
+        mkdir -p "$CONFIG_DIR"
+        printf '%s\n' "$target_fx" > "$ACTIVE_FX_FILE"
+        printf '%s\n' "$target_fx" > "$LAST_FX_FILE"
+        rm -f "$FAST_META" 2>/dev/null || true
+        echo "Interactive FX on normal 'ff': ON ($target_fx)"
+      fi
+      return 0 ;;
+    on|enable)
+      local target_fx="${arg2:-}"
+      if [ -z "$target_fx" ] && [ -s "$LAST_FX_FILE" ]; then
+        IFS= read -r target_fx < "$LAST_FX_FILE" 2>/dev/null || target_fx=""
+      fi
+      case "$target_fx" in
+        ""|off|none|clear|reset) target_fx="rainbow" ;;
+      esac
+      mkdir -p "$CONFIG_DIR"
+      printf '%s\n' "$target_fx" > "$ACTIVE_FX_FILE"
+      printf '%s\n' "$target_fx" > "$LAST_FX_FILE"
+      rm -f "$FAST_META" 2>/dev/null || true
+      echo "Interactive FX on normal 'ff': ON ($target_fx)"
+      return 0 ;;
+    status|state)
+      local cur_fx=""
+      [ -s "$ACTIVE_FX_FILE" ] && IFS= read -r cur_fx < "$ACTIVE_FX_FILE" 2>/dev/null || cur_fx=""
+      if [ -n "$cur_fx" ] && [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ]; then
+        echo "Interactive FX on normal 'ff': ON ($cur_fx)"
+      else
+        local prev_fx=""
+        [ -s "$LAST_FX_FILE" ] && IFS= read -r prev_fx < "$LAST_FX_FILE" 2>/dev/null || prev_fx=""
+        echo "Interactive FX on normal 'ff': OFF${prev_fx:+ (last: $prev_fx)}"
+      fi
       return 0 ;;
     set|default|startup)
       if [ -z "$arg2" ] || [ "$arg2" = "off" ] || [ "$arg2" = "none" ] || [ "$arg2" = "clear" ] || [ "$arg2" = "reset" ]; then
+        local cur_fx=""
+        [ -s "$ACTIVE_FX_FILE" ] && IFS= read -r cur_fx < "$ACTIVE_FX_FILE" 2>/dev/null || cur_fx=""
+        [ -n "$cur_fx" ] && [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ] && { mkdir -p "$CONFIG_DIR"; printf '%s\n' "$cur_fx" > "$LAST_FX_FILE"; }
         rm -f "$ACTIVE_FX_FILE" "$FAST_META" 2>/dev/null || true
         echo "Default startup effect disabled (standard instant fastfetch)"
       else
         mkdir -p "$CONFIG_DIR"
         printf '%s\n' "$arg2" > "$ACTIVE_FX_FILE"
+        printf '%s\n' "$arg2" > "$LAST_FX_FILE"
         rm -f "$FAST_META" 2>/dev/null || true
-        echo "Default startup effect set to '$arg2' (running 'ff' will now launch '$arg2'; use 'ff fx off' to reset)"
+        echo "Default startup effect set to '$arg2' (running 'ff' will now launch '$arg2'; use 'ff fx off' or 'ff fx toggle' to reset)"
       fi
       return 0 ;;
     off|none|clear|reset|disable)
+      local cur_fx=""
+      [ -s "$ACTIVE_FX_FILE" ] && IFS= read -r cur_fx < "$ACTIVE_FX_FILE" 2>/dev/null || cur_fx=""
+      [ -n "$cur_fx" ] && [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ] && { mkdir -p "$CONFIG_DIR"; printf '%s\n' "$cur_fx" > "$LAST_FX_FILE"; }
       rm -f "$ACTIVE_FX_FILE" "$FAST_META" 2>/dev/null || true
       echo "Default startup effect disabled"
       return 0 ;;
@@ -11338,7 +11430,7 @@ _ff_complete() {
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
-    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks matrix glitch wave rainbow fire random set off" -- "$cur") ); return ;;
+    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
     game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
   COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --static --chafa --fps --fx --3d --hand --vortex --fireworks --matrix --rainbow --glitch --gravity --game --doom --snake --tetris --invaders --pong --2048 --interact logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
@@ -11375,7 +11467,7 @@ _ff() {
     module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
     preset)    _values 'preset' default minimal logo-only player pfetch neofetch hardware server full ;;
     profile)   _values 'profile' list save load delete ;;
-    fx|effect|effects) _values 'fx' tui list hand grab 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire random set off ;;
+    fx|effect|effects) _values 'fx' tui list toggle on off set status canvas hand grab 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire random ;;
     game|games|play|arcade) _values 'game' tui list doom snake breakout tetris invaders pong 2048 flappy life random ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
     update)    _values 'update' check testing --force ;;
@@ -11439,6 +11531,9 @@ complete -c ff -n '__fish_use_subcommand' -a version -d 'Show the version'
 complete -c ff -n '__fish_use_subcommand' -a update -d 'Check for updates'
 complete -c ff -n '__fish_use_subcommand' -a tui -d 'Open the interactive TUI'
 complete -c ff -n '__fish_use_subcommand' -a gallery -d 'Browse built-in & custom logos'
+complete -c ff -n '__fish_use_subcommand' -a fx -d 'Interactive FX studio or startup effect'
+complete -c ff -n '__fish_use_subcommand' -a toggle-fx -d 'Toggle interactive FX on normal ff'
+complete -c ff -n '__fish_use_subcommand' -a interact -d 'Open Unified Interactive Canvas'
 complete -c ff -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c ff -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
 complete -c ff -n '__fish_use_subcommand' -l audio -d 'Play audio along with video logo'
@@ -11447,7 +11542,10 @@ complete -c ff -n '__fish_use_subcommand' -l no-loop -d 'Play video logo once an
 complete -c ff -n '__fish_use_subcommand' -l volume -d 'Audio playback volume (0-100)'
 complete -c ff -n '__fish_use_subcommand' -l fps -d 'Target FPS for video playback (up to 60)'
 complete -c ff -n '__fish_use_subcommand' -l static -d 'Render animated/video logo as a static frame'
+complete -c ff -n '__fish_use_subcommand' -l no-fx -d 'Run normal fastfetch without startup FX'
+complete -c ff -n '__fish_use_subcommand' -l toggle-fx -d 'Toggle startup FX on normal ff'
 complete -c ff -n '__fish_use_subcommand' -l chafa -d 'Force chafa rendering for this run'
+complete -c ff -n '__fish_seen_subcommand_from fx' -a 'toggle on off set status list hand 3d gravity vortex laser chomp fireworks matrix rainbow glitch fire wave canvas'
 complete -c ff -n '__fish_seen_subcommand_from logo' -a 'fit preview install remove random width height size padding position auto none'
 complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme reset'
 complete -c ff -n '__fish_seen_subcommand_from display' -a 'tui show separator color compact reset auto off on'
@@ -11590,6 +11688,7 @@ Interactive Logo FX, 3D Extrusion, Arcade Games & Live Sandbox:
                         chomp (Pac-Man eats specs), fireworks (24-bit logo fireworks),
                         matrix, rainbow, glitch, fire, wave (press [m] to cycle shaders), random
   fx set <name|off>     Set a persistent startup effect for 'ff' (or 'ff fx off' to reset)
+  fx toggle | toggle-fx Toggle interactive FX on normal 'ff' ON/OFF (remembers your last FX)
   grab|3d|gravity|vortex|laser|chomp|fireworks|matrix|rainbow|glitch|fire|wave
                         Direct terminal shortcuts for every interactive logo effect
   game|play|arcade [n]  Play a working 60fps game right inside your Fastfetch logo area:
@@ -12441,8 +12540,8 @@ tui_reset()  { tui_system_hub 3; }
 
 # ── TUI Interactive Display Settings Menu ────────────────────
 tui_display() {
-  local sel=0 count=8 dirty=1 toast=""
-  local cur_sep="(default)" cur_kcol="(default)" cur_tcol="(default)" cur_comp="off" cur_csym="block"
+  local sel=0 count=9 dirty=1 toast=""
+  local cur_sep="(default)" cur_kcol="(default)" cur_tcol="(default)" cur_comp="off" cur_csym="block" cur_fx_disp="off"
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
@@ -12454,6 +12553,9 @@ tui_display() {
         (if .display.compact == true then "on" else "off" end),
         (([.modules[]? | select((type == "object") and .type == "colors") | .symbol][0]) // "block")
       ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '(default)\t(default)\t(default)\toff\tblock')
+      cur_fx_disp="off"
+      [ -s "$ACTIVE_FX_FILE" ] && cur_fx_disp=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
+      [ -z "$cur_fx_disp" ] && cur_fx_disp="off"
       dirty=0
     fi
     _frame_begin
@@ -12469,8 +12571,9 @@ tui_display() {
     _f_item 3 "$sel" "4" "Toggle Compact Output Mode (currently: ${cur_comp})"
     _f_item 4 "$sel" "5" "Cycle Color Palette Symbol (block / circle / diamond / star)"
     _f_item 5 "$sel" "6" "Set Divider Line Character (===, ---, ───, auto)"
-    _f_item 6 "$sel" "7" "Reset All Display Overrides to Default"
-    _f_item 7 "$sel" "0" "Back" 1
+    _f_item 6 "$sel" "7" "Toggle Interactive FX on 'ff' (currently: ${cur_fx_disp})" 3
+    _f_item 7 "$sel" "8" "Reset All Display Overrides to Default"
+    _f_item 8 "$sel" "0" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
@@ -12494,16 +12597,16 @@ tui_display() {
           case "$_HIT_MATCH" in
             item:*)
               sel="${_HIT_MATCH#item:}"
-              if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
+              if [ "$sel" -eq 8 ]; then act="0"; else act=$((sel + 1)); fi ;;
           esac
         else
           continue
         fi ;;
       ENTER)
-        if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
+        if [ "$sel" -eq 8 ]; then act="0"; else act=$((sel + 1)); fi ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
       z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
-      1|2|3|4|5|6|7|0|q|Q) act="$_KEY" ;;
+      1|2|3|4|5|6|7|8|0|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *) continue ;;
     esac
@@ -12572,6 +12675,9 @@ tui_display() {
         fi
         printf '\033[2J\033[H' ;;
       7)
+        toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled interactive FX")
+        dirty=1 ;;
+      8)
         manage_display reset >/dev/null 2>&1 || true
         toast="Display overrides reset to default"
         dirty=1 ;;
@@ -13252,7 +13358,11 @@ tui_fx_studio() {
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_center "${C_MAGENTA_B}${C_BOLD}Fastfetch Interactive FX & Arcade Studio${C_RST}"
-    _f_center "${C_DIM}Startup FX: ${C_YELLOW_B}${cur_fx}${C_DIM}  |  [Tab] Switch Tab${C_RST}"
+    if [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ]; then
+      _f_center "${C_DIM}FX on 'ff': ${C_GREEN_B}ON (${cur_fx})${C_DIM}  |  [t] Toggle  [Tab] Tab${C_RST}"
+    else
+      _f_center "${C_DIM}FX on 'ff': ${C_YELLOW_B}OFF${C_DIM}  |  [t] Toggle  [Tab] Tab${C_RST}"
+    fi
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     local tab_row="$_FRAME_ROW"
     _hit_add "$tab_row" 2  19 "tab:1"
@@ -13283,8 +13393,8 @@ tui_fx_studio() {
         "Launch Live Output Sandbox (ff interact)"
         "Launch Random Interactive Effect"
         "Launch Random Logo Arcade Game"
-        "Set Startup Effect (runs on 'ff')"
-        "Disable Startup Effect (instant 'ff')"
+        "Toggle Startup FX on 'ff' (now: ${cur_fx})"
+        "Pick Startup FX Name / Clear Off"
         "Back to Main Menu"
       )
       local -a s_cols=("$C_CYAN_B" "$C_YELLOW_B" "$C_YELLOW_B" "$C_GREEN_B" "$C_GREEN_B" "$C_RED_B")
@@ -13303,11 +13413,11 @@ tui_fx_studio() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     elif [ "$tab" -eq 1 ]; then
-      _frame_add "  ${C_DIM}[Enter/Click] Launch  [Tab] Arcade  [s] Set Startup  [x] Clear  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Enter] Launch  [t] Toggle ff  [s] Set highlighted  [x] Off  [q] Back${C_RST}"
     elif [ "$tab" -eq 2 ]; then
       _frame_add "  ${C_DIM}[Enter/Click] Play Game  [Tab] Sandbox  [r] Random Game  [q] Back${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Enter/Click] Select  [Tab] Interactive FX  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Enter/Click] Select  [t] Toggle ff FX  [Tab] Interactive FX  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -13367,10 +13477,17 @@ tui_fx_studio() {
         else
           continue
         fi ;;
+      t|T)
+        if [ "$tab" -eq 1 ] && [ "$sel" -lt 12 ] && [ ! -s "$ACTIVE_FX_FILE" ] && [ ! -s "$LAST_FX_FILE" ]; then
+          toast=$(run_ff_fx toggle "${fx_names[$sel]}" 2>/dev/null | head -n 1 || echo "Toggled FX")
+        else
+          toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled FX")
+        fi
+        continue ;;
       s|S)
         if [ "$tab" -eq 1 ] && [ "$sel" -lt 12 ]; then
           run_ff_fx set "${fx_names[$sel]}" >/dev/null 2>&1 || true
-          toast="Startup FX set to '${fx_names[$sel]}' (use [x] to clear)"
+          toast="Startup FX set to '${fx_names[$sel]}' (use [t] to toggle)"
         else
           toast="Switch to Interactive FX tab and highlight an effect, then press [s]"
         fi
@@ -13425,13 +13542,13 @@ tui_fx_studio() {
         0) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter ;;
         1) run_ff_fx random; _alt_enter ;;
         2) run_ff_game random; _alt_enter ;;
-        3)
+        3) toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled Startup FX") ;;
+        4)
           _cursor_show
           local chosen_fx=""
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Startup FX (hand/3d/gravity/vortex/laser/chomp/fireworks/matrix/rainbow/off): ")" chosen_fx </dev/tty
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Startup FX (hand/3d/gravity/vortex/laser/chomp/fireworks/matrix/rainbow/canvas/off): ")" chosen_fx </dev/tty
           [ -n "$chosen_fx" ] && { run_ff_fx set "$chosen_fx" >/dev/null 2>&1 || true; toast="Startup FX updated to '$chosen_fx'"; }
           printf '\033[2J\033[H' ;;
-        4) run_ff_fx off >/dev/null 2>&1 || true; toast="Startup FX disabled" ;;
         5) break ;;
       esac
     fi
@@ -13447,7 +13564,7 @@ tui_menu() {
   local ver="$VERSION"
   # 2 columns x 7 rows (0..6 left column, 7..13 right column)
   local sel=0 dirty=1 toast="" respects=0
-  local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto"
+  local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto" cur_ff_fx="off"
   local actions=("1" "2" "3" "4" "5" "d" "0" "l" "y" "g" "i" "n" "a" "f")
 
   _alt_enter
@@ -13456,16 +13573,25 @@ tui_menu() {
     if [ "$dirty" -eq 1 ]; then
       IFS=$'\t' read -r cur_logo cur_ltype cur_mods < <(jq_read -r '[((.logo.source // "") | if . == "" then "auto" else . end), (.logo.type // "auto"), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tauto\t0')
       cur_logo="${cur_logo##*/}"
-      [ "${#cur_logo}" -gt 20 ] && cur_logo="${cur_logo:0:17}..."
+      [ "${#cur_logo}" -gt 16 ] && cur_logo="${cur_logo:0:13}..."
       cur_os=$(get_osname 2>/dev/null || echo "auto")
       [ "${#cur_os}" -gt 38 ] && cur_os="${cur_os:0:35}..."
+      cur_ff_fx="off"
+      [ -s "$ACTIVE_FX_FILE" ] && IFS= read -r cur_ff_fx < "$ACTIVE_FX_FILE" 2>/dev/null || cur_ff_fx="off"
+      [ -z "$cur_ff_fx" ] && cur_ff_fx="off"
       dirty=0
+    fi
+    local fx_hdr="${C_DIM}fx:off${C_RST}" fx_btn="OFF" fx_bcol="$C_DIM"
+    if [ "$cur_ff_fx" != "off" ] && [ "$cur_ff_fx" != "none" ]; then
+      fx_hdr="${C_GREEN_B}fx:${cur_ff_fx}${C_RST}"
+      fx_btn="ON "
+      fx_bcol="$C_GREEN_B"
     fi
 
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_center "${C_CYAN_B}${C_BOLD}fastfetch-config TUI  ${C_DIM}${ver}${C_RST}"
-    _f_center "${C_DIM}logo: ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype})  |  mods: ${cur_mods}${C_RST}"
+    _f_center "${C_DIM}logo: ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype}) | mods: ${cur_mods} | ${fx_hdr}"
     _f_center "${C_DIM}os: ${cur_os}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
     _f_2col_box "$sel" 0 "1" "Modules & Presets"  7  "L" "Logo Gallery"       "$C_CYAN_B"    "$C_GREEN_B"
@@ -13476,12 +13602,13 @@ tui_menu() {
     _f_2col_box "$sel" 5 "D" "Display & Layout"   12 "A" "Help & CLI Docs"    "$C_CYAN_B"    "$C_GREEN_B"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     local qb_row="$_FRAME_ROW"
-    _hit_add "$qb_row" 3  14 "act:v"
-    _hit_add "$qb_row" 15 26 "act:x"
-    _hit_add "$qb_row" 27 35 "act:e"
-    _hit_add "$qb_row" 36 44 "act:z"
-    _hit_add "$qb_row" 45 57 "act:u"
-    _f_row "  ${C_CYAN_B}[V]${C_RST}Preview  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[E]${C_RST}Edit  ${C_GREEN_B}[Z]${C_RST}Undo  ${C_YELLOW_B}[U]${C_RST}Update"
+    _hit_add "$qb_row" 2  9  "act:v"
+    _hit_add "$qb_row" 10 17 "act:x"
+    _hit_add "$qb_row" 18 25 "act:e"
+    _hit_add "$qb_row" 26 33 "act:z"
+    _hit_add "$qb_row" 34 44 "act:t"
+    _hit_add "$qb_row" 45 55 "act:u"
+    _f_row " ${C_CYAN_B}[V]${C_RST}View ${C_MAGENTA_B}[X]${C_RST}Rand ${C_GREEN_B}[E]${C_RST}Edit ${C_GREEN_B}[Z]${C_RST}Undo ${fx_bcol}[T]FX:${fx_btn}${C_RST} ${C_YELLOW_B}[U]${C_RST}Upd"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _f_2col_box "$sel" 6 "0" "Exit (Run ff)"      13 "F" "Pay Respects"       "$C_MAGENTA_B" "$C_RED_B"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
@@ -13574,6 +13701,9 @@ tui_menu() {
         else
           toast="Nothing to undo yet"
         fi ;;
+      t|T)
+        toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled Interactive FX")
+        dirty=1 ;;
       a|A|'?') _cursor_show; printf '\033[2J\033[H'; usage; echo; _tui_pause; printf '\033[2J\033[H' ;;
       f|F)
         sel=13
@@ -14313,6 +14443,8 @@ main() {
     tui|interactive|menu) tui_menu ;;
     studio) tui_fx_studio 1 ;;
     arcade) tui_fx_studio 2 ;;
+    toggle-fx|fx-toggle)
+      run_ff_fx toggle "${2:-}" ;;
     fx|effect|effects)
       shift; run_ff_fx "$@" ;;
     grab|hand|snatch)
