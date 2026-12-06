@@ -1942,7 +1942,7 @@ auto_fit_and_run() {
       local saved_fx=""
       IFS= read -r saved_fx < "$ACTIVE_FX_FILE" 2>/dev/null || saved_fx=""
       if [ -n "$saved_fx" ] && [ "$saved_fx" != "off" ] && [ "$saved_fx" != "none" ]; then
-        run_ff_fx "$saved_fx"
+        FF_FROM_ACTIVE_FX=1 run_ff_fx "$saved_fx"
         return $?
       fi
     fi
@@ -7583,7 +7583,7 @@ _ff_run_interactive_engine() {
   [ -x "$HOME/.local/bin/fastfetch-config" ] && self_bin="$HOME/.local/bin/fastfetch-config"
 
   python3 - "$category" "$mode" "$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods" "$CONFIG_FILE" "$self_bin" "$ACTIVE_FX_FILE" "$_init_cols" << 'PYFXENGINE'
-import math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty
+import json, math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty
 
 category = sys.argv[1]
 mode = sys.argv[2].lower()
@@ -7693,10 +7693,10 @@ def format_info_line(txt, max_w, is_sel=False, ptr=""):
     hl = "\x1b[48;5;236m" if is_sel else ""
     if ":" in txt:
         k_p, v_p = txt.split(":", 1)
-        return f"{ptr}{hl}\x1b[1;36m{k_p}:\x1b[0m{hl}\x1b[1;37m{v_p}\x1b[0m"
+        return f"{ptr}{hl}{key_c_ansi}{k_p}:\x1b[0m{hl}\x1b[1;37m{v_p}\x1b[0m"
     if txt.startswith("-") or txt.startswith("─") or txt.startswith("="):
         return f"{ptr}{hl}\x1b[2;36m{txt}\x1b[0m"
-    return f"{ptr}{hl}\x1b[1;32m{txt}\x1b[0m"
+    return f"{ptr}{hl}{title_c_ansi}{txt}\x1b[0m"
 
 def finish_frame(out, drawn_body_rows, rows, footer_str, toast_str=None):
     # Explicitly clear every remaining row down to rows-1 so old text never bleeds through
@@ -7781,6 +7781,33 @@ _col_parts = (init_cols_raw.split("|") + ["", "", ""])[:3]
 logo_c1_ansi = parse_color_ansi(_col_parts[0], "\x1b[1;36m")
 key_c_ansi = parse_color_ansi(_col_parts[1], logo_c1_ansi)
 title_c_ansi = parse_color_ansi(_col_parts[2], "\x1b[1;32m")
+
+persist_fx_route = (category == "interact") or (os.environ.get("FF_FROM_ACTIVE_FX") == "1")
+fx_prefs_file = os.path.join(os.path.dirname(cfg_file), ".fx_prefs.json")
+
+def load_fx_prefs():
+    try:
+        if os.path.isfile(fx_prefs_file):
+            with open(fx_prefs_file, "r", encoding="utf-8", errors="replace") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+def save_fx_prefs():
+    try:
+        d = os.path.dirname(fx_prefs_file)
+        os.makedirs(d, exist_ok=True)
+        tmp = fx_prefs_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(fx_prefs, f, separators=(",", ":"))
+        os.replace(tmp, fx_prefs_file)
+    except Exception:
+        pass
+
+fx_prefs = load_fx_prefs()
 
 def read_active_fx():
     try:
@@ -7873,8 +7900,8 @@ def prompt_inline_text(prompt_label, default_val=""):
 def run_hand_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
-    target_row = min(2, max(0, len(info_lines) - 1))
-    auto_mode = True
+    target_row = min(max(0, len(info_lines) - 1), max(0, int(fx_prefs.get("hand_target_row", min(2, max(0, len(info_lines) - 1))))))
+    auto_mode = bool(fx_prefs.get("hand_auto", True))
     hand_state = "IDLE"
     hand_x = logo_w + 1
     grabbed_idx = -1
@@ -7885,6 +7912,11 @@ def run_hand_fx():
     auto_timer = time.monotonic() + 0.6
     info_col = logo_w + 6
 
+    def persist_hand():
+        fx_prefs["hand_auto"] = auto_mode
+        fx_prefs["hand_target_row"] = target_row
+        save_fx_prefs()
+
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
@@ -7894,17 +7926,22 @@ def run_hand_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
+                    persist_hand()
                     return None
                 elif k == "TAB":
+                    persist_hand()
                     return "__NEXT__"
                 elif k in ("i", "I"):
+                    persist_hand()
                     return "__SANDBOX__"
                 elif k in ("UP", "k", "K", "w", "W"):
                     target_row = (target_row - 1) % max(1, len(info_lines))
                     auto_mode = False
+                    persist_hand()
                 elif k in ("DOWN", "j", "J", "s", "S"):
                     target_row = (target_row + 1) % max(1, len(info_lines))
                     auto_mode = False
+                    persist_hand()
                 elif k in (" ", "ENTER", "g", "G"):
                     if hand_state == "IDLE" and target_row not in stolen_lines:
                         hand_state = "REACHING"
@@ -7920,10 +7957,13 @@ def run_hand_fx():
                 elif k in ("a", "A"):
                     auto_mode = not auto_mode
                     auto_timer = t0 + 0.4
+                    persist_hand()
                 elif k in ("r", "R"):
                     stolen_lines.clear()
                     hand_state = "IDLE"
                     crunch_particles.clear()
+                    auto_mode = True
+                    persist_hand()
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 line_idx = mr - 3
@@ -7940,6 +7980,7 @@ def run_hand_fx():
                         grabbed_idx = target_row
                         hand_x = logo_w
                         auto_mode = False
+                        persist_hand()
                 elif st == "M" and (btn & 3) == 2 and stolen_lines:
                     restore_i = sorted(stolen_lines.keys())[-1]
                     grabbed_idx = restore_i
@@ -7995,7 +8036,7 @@ def run_hand_fx():
         max_h = min(rows - 4, max(logo_h, len(info_lines)) + 2)
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            l_col = "\x1b[1;31m" if hand_state == "CRUNCHING" else "\x1b[1;36m"
+            l_col = "\x1b[1;31m" if hand_state == "CRUNCHING" else logo_c1_ansi
             line_buf = f"  {l_col}{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
                 is_sel = (r == target_row)
@@ -8056,16 +8097,26 @@ def run_3d_fx():
             if ch != " ":
                 pts_2d.append(((c - cx) * 0.55, (r - cy), ch))
 
-    yaw = 0.0
-    pitch = 0.15
-    auto_spin = True
-    zoom = 1.05
-    depth_layers = 5
-    shader_mode = 0
     shader_names = ["Voxel Depth (█▓▒░)", "Rainbow 3D Chrome", "Cyber Hologram", "Extruded ASCII"]
+    yaw = float(fx_prefs.get("3d_yaw", 0.0))
+    pitch = float(fx_prefs.get("3d_pitch", 0.15))
+    auto_spin = bool(fx_prefs.get("3d_auto_spin", True))
+    zoom = max(0.45, min(2.2, float(fx_prefs.get("3d_zoom", 1.05))))
+    depth_layers = max(2, min(9, int(fx_prefs.get("3d_depth", 5))))
+    shader_mode = int(fx_prefs.get("3d_shader", 0)) % len(shader_names)
     drag_last = None
 
-    while not stop_flag:
+    def persist_3d():
+        fx_prefs["3d_yaw"] = round(yaw, 4)
+        fx_prefs["3d_pitch"] = round(pitch, 4)
+        fx_prefs["3d_auto_spin"] = auto_spin
+        fx_prefs["3d_zoom"] = round(zoom, 3)
+        fx_prefs["3d_depth"] = depth_layers
+        fx_prefs["3d_shader"] = shader_mode
+        save_fx_prefs()
+
+    try:
+      while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
         box_w = min(46, max(28, logo_w + 8))
@@ -8077,42 +8128,47 @@ def run_3d_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
+                    persist_3d()
                     return None
                 elif k == "TAB":
+                    persist_3d()
                     return "__NEXT__"
                 elif k in ("i", "I"):
+                    persist_3d()
                     return "__SANDBOX__"
                 elif k in ("LEFT", "a", "A", "h"):
-                    yaw -= 0.14; auto_spin = False
+                    yaw -= 0.14; auto_spin = False; persist_3d()
                 elif k in ("RIGHT", "l"):
-                    yaw += 0.14; auto_spin = False
+                    yaw += 0.14; auto_spin = False; persist_3d()
                 elif k in ("UP", "w", "W", "k"):
-                    pitch -= 0.12; auto_spin = False
+                    pitch -= 0.12; auto_spin = False; persist_3d()
                 elif k in ("DOWN", "j"):
-                    pitch += 0.12; auto_spin = False
+                    pitch += 0.12; auto_spin = False; persist_3d()
                 elif k == " ":
-                    auto_spin = not auto_spin
+                    auto_spin = not auto_spin; persist_3d()
                 elif k in ("+", "="):
-                    zoom = min(2.2, zoom + 0.12)
+                    zoom = min(2.2, zoom + 0.12); persist_3d()
                 elif k in ("-", "_"):
-                    zoom = max(0.45, zoom - 0.12)
+                    zoom = max(0.45, zoom - 0.12); persist_3d()
                 elif k in ("d", "D", "[", "]"):
-                    depth_layers = 2 + ((depth_layers - 1) % 8)
+                    depth_layers = 2 + ((depth_layers - 1) % 8); persist_3d()
                 elif k in ("s", "S", "c", "C"):
-                    shader_mode = (shader_mode + 1) % len(shader_names)
+                    shader_mode = (shader_mode + 1) % len(shader_names); persist_3d()
                 elif k in ("r", "R"):
-                    yaw, pitch, zoom, auto_spin = 0.0, 0.15, 1.05, True
+                    yaw, pitch, zoom, depth_layers, shader_mode, auto_spin = 0.0, 0.15, 1.05, 5, 0, True
+                    persist_3d()
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if btn == 64:
-                    zoom = min(2.2, zoom + 0.1)
+                    zoom = min(2.2, zoom + 0.1); persist_3d()
                 elif btn == 65:
-                    zoom = max(0.45, zoom - 0.1)
+                    zoom = max(0.45, zoom - 0.1); persist_3d()
                 elif (btn & 32) and drag_last is not None:
                     yaw += (mc - drag_last[0]) * 0.07
                     pitch += (mr - drag_last[1]) * 0.06
                     drag_last = (mc, mr)
                     auto_spin = False
+                    persist_3d()
                 elif st == "M" and (btn & 3) == 0:
                     drag_last = (mc, mr)
                 elif st == "m":
@@ -8192,6 +8248,8 @@ def run_3d_fx():
         dt = time.monotonic() - t0
         if dt < 0.022:
             time.sleep(0.022 - dt)
+    finally:
+        persist_3d()
 
 # ── MODE 3: CHOMP / PAC-MAN EATING YOUR OUTPUT (`ff chomp` / `ff fx chomp`) ──
 def run_chomp_fx():
@@ -8199,7 +8257,7 @@ def run_chomp_fx():
     cols, rows = get_term_size()
     info_col = logo_w + 5
     eaten = [set() for _ in range(len(info_lines))]
-    pac_row = min(2, max(0, len(info_lines) - 1))
+    pac_row = min(max(0, len(info_lines) - 1), max(0, int(fx_prefs.get("chomp_row", min(2, max(0, len(info_lines) - 1))))))
     pac_x = float(logo_w + 1)
     bytes_eaten = 0
     crumbs = []
@@ -8221,9 +8279,11 @@ def run_chomp_fx():
                 elif k in ("UP", "w", "W", "k"):
                     pac_row = (pac_row - 1) % max(1, len(info_lines))
                     pac_x = float(info_col)
+                    fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
                 elif k in ("DOWN", "s", "S", "j"):
                     pac_row = (pac_row + 1) % max(1, len(info_lines))
                     pac_x = float(info_col)
+                    fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
                 elif k in ("r", "R"):
                     eaten = [set() for _ in range(len(info_lines))]
                     bytes_eaten = 0
@@ -8233,6 +8293,7 @@ def run_chomp_fx():
                 if st == "M" and 0 <= mr - 3 < len(info_lines):
                     pac_row = mr - 3
                     pac_x = float(info_col)
+                    fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
 
         pac_x += 1.15
         rel_c = int(pac_x) - info_col
@@ -8260,7 +8321,7 @@ def run_chomp_fx():
         max_h = min(rows - 4, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m{gap_spaces}"
+            row_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
                 chars = []
                 for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
@@ -8295,8 +8356,8 @@ def run_laser_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
     info_col = logo_w + 5
-    aim_row = min(2, max(0, len(info_lines) - 1))
-    firing = True
+    aim_row = min(max(0, len(info_lines) - 1), max(0, int(fx_prefs.get("laser_row", min(2, max(0, len(info_lines) - 1))))))
+    firing = bool(fx_prefs.get("laser_firing", True))
     heat_map = {}
     sparks = []
 
@@ -8316,18 +8377,23 @@ def run_laser_fx():
                     return "__SANDBOX__"
                 elif k in ("UP", "w", "W", "k"):
                     aim_row = (aim_row - 1) % max(1, len(info_lines))
+                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
                 elif k in ("DOWN", "s", "S", "j"):
                     aim_row = (aim_row + 1) % max(1, len(info_lines))
+                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
                 elif k == " ":
                     firing = not firing
+                    fx_prefs["laser_firing"] = firing; save_fx_prefs()
                 elif k in ("r", "R"):
                     heat_map.clear()
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if 0 <= mr - 3 < len(info_lines):
                     aim_row = mr - 3
+                    fx_prefs["laser_row"] = aim_row
                 if st == "M" and (btn & 3) == 0:
                     firing = True
+                    fx_prefs["laser_firing"] = True; save_fx_prefs()
 
         if firing and 0 <= aim_row < len(info_lines):
             line = info_lines[aim_row]
@@ -8350,7 +8416,7 @@ def run_laser_fx():
         max_h = min(rows - 4, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m{gap_spaces}"
+            row_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
                 chars = []
                 for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
@@ -8396,16 +8462,18 @@ def run_gravity_fx():
     for r, line in enumerate(logo_grid):
         for c, ch in enumerate(line):
             if ch != " ":
-                particles.append([float(2 + c), float(3 + r), 0.0, 0.0, ch, "\x1b[1;36m", float(2 + c), float(3 + r), (logo_h - r) * 0.025 + random.uniform(0.0, 0.15), False])
+                particles.append([float(2 + c), float(3 + r), 0.0, 0.0, ch, logo_c1_ansi, float(2 + c), float(3 + r), (logo_h - r) * 0.025 + random.uniform(0.0, 0.15), False])
     for r, line in enumerate(info_lines):
         for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
             if ch != " ":
-                col = "\x1b[1;33m" if c < line.find(":") + 1 else "\x1b[1;37m"
+                col = key_c_ansi if c < line.find(":") + 1 else "\x1b[1;37m"
                 particles.append([float(info_col + c), float(3 + r), 0.0, 0.0, ch, col, float(info_col + c), float(3 + r), (len(info_lines) - r) * 0.03 + random.uniform(0.02, 0.25), False])
 
     start_t = time.monotonic()
     rewinding = False
-    grav_dir = 1.0  # 1.0 = down, -1.0 = ceiling, 0.0 = zero-G
+    grav_dir = float(fx_prefs.get("grav_dir", 1.0))  # 1.0 = down, -1.0 = ceiling, 0.0 = zero-G
+    if grav_dir not in (-1.0, 0.0, 1.0):
+        grav_dir = 1.0
 
     def blast(bx, by):
         nonlocal rewinding
@@ -8438,6 +8506,7 @@ def run_gravity_fx():
                     blast(cols / 2.0, float(floor_y - 2))
                 elif k in ("g", "G"):
                     grav_dir = -1.0 if grav_dir == 1.0 else (0.0 if grav_dir == -1.0 else 1.0)
+                    fx_prefs["grav_dir"] = grav_dir; save_fx_prefs()
                     rewinding = False
                     for p in particles:
                         p[9] = False
@@ -8574,9 +8643,10 @@ def run_vortex_fx():
             if ch != " ":
                 pts.append([float(info_col + c), float(3 + r), ch, 1, float(info_col + c), float(3 + r)])
 
-    cx, cy = cols / 2.0, rows / 2.0
+    cx = cols * max(0.05, min(0.95, float(fx_prefs.get("vortex_cx_rel", 0.5))))
+    cy = rows * max(0.15, min(0.9, float(fx_prefs.get("vortex_cy_rel", 0.5))))
     rewinding = False
-    repel = False
+    repel = bool(fx_prefs.get("vortex_repel", False))
 
     while not stop_flag:
         t0 = time.monotonic()
@@ -8592,13 +8662,20 @@ def run_vortex_fx():
                     return "__SANDBOX__"
                 elif k in ("r", "R"):
                     rewinding = not rewinding
+                    if not rewinding:
+                        cx, cy = cols / 2.0, rows / 2.0
+                        fx_prefs["vortex_cx_rel"] = 0.5; fx_prefs["vortex_cy_rel"] = 0.5; save_fx_prefs()
                 elif k == " ":
                     repel = not repel
+                    fx_prefs["vortex_repel"] = repel; save_fx_prefs()
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 cx, cy = float(mc), float(max(4, min(rows - 2, mr)))
                 if st == "M" and (btn & 3) == 0:
                     rewinding = False
+                    fx_prefs["vortex_cx_rel"] = round(cx / max(1, cols), 3)
+                    fx_prefs["vortex_cy_rel"] = round(cy / max(1, rows), 3)
+                    save_fx_prefs()
 
         grid = {}
         for p in pts:
@@ -8680,7 +8757,7 @@ def run_fireworks_fx():
         max_h = min(rows - 4, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            line_buf = f"  \x1b[1;36m{l_str}\x1b[0m{gap_spaces}"
+            line_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
                 line_buf += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_buf + "\x1b[K\r\n")
@@ -8719,7 +8796,7 @@ def run_shader_fx(kind):
     shader_modes = ["matrix", "rainbow", "glitch", "fire", "wave"]
     if kind not in shader_modes:
         kind = "matrix"
-    palette_idx = 0
+    palette_idx = int(fx_prefs.get("shader_palette", 0)) % 4
     drops = [random.randint(-20, rows) for _ in range(250)]
     decode_start = time.monotonic()
     glyphs = "0123456789ABCDEF@#$%&*+<>?/|~"
@@ -8740,10 +8817,11 @@ def run_shader_fx(kind):
                 elif k in ("m", "M", " "):
                     kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
                     decode_start = time.monotonic()
-                    if category == "interact":
+                    if persist_fx_route:
                         save_active_fx(kind)
                 elif k in ("c", "C"):
                     palette_idx = (palette_idx + 1) % 4
+                    fx_prefs["shader_palette"] = palette_idx; save_fx_prefs()
                 elif k in ("r", "R"):
                     decode_start = time.monotonic()
 
@@ -10436,7 +10514,7 @@ def resolve_line_module(idx):
 def run_interact_sandbox():
     clear_mode_screen()
     cols, rows = get_term_size()
-    sel = min(2, max(0, len(info_lines) - 1))
+    sel = min(max(0, len(info_lines) - 1), max(0, int(fx_prefs.get("canvas_sel", min(2, max(0, len(info_lines) - 1))))))
     overlays = ["none", "rainbow", "matrix", "glitch", "fire", "wave"]
     cur_active = read_active_fx()
     ov_idx = overlays.index(cur_active) if cur_active in overlays else 0
@@ -10478,6 +10556,7 @@ def run_interact_sandbox():
                 toast = f"Saved line to config -> {new_txt}"
             reload_canvas_state(reload_logo=True, reload_info=True)
             sel = min(sel, max(0, len(info_lines) - 1))
+            fx_prefs["canvas_sel"] = sel; save_fx_prefs()
             spawn_sparks(logo_w + 10, 3 + sel)
         clear_mode_screen()
 
@@ -10495,8 +10574,10 @@ def run_interact_sandbox():
                     return "__NEXT_FX__"
                 elif k in ("UP", "k", "K"):
                     sel = (sel - 1) % max(1, len(info_lines))
+                    fx_prefs["canvas_sel"] = sel; save_fx_prefs()
                 elif k in ("DOWN", "j", "J"):
                     sel = (sel + 1) % max(1, len(info_lines))
+                    fx_prefs["canvas_sel"] = sel; save_fx_prefs()
                 elif k in ("s", "S"):
                     ov_idx = (ov_idx + 1) % len(overlays)
                     ov_name = overlays[ov_idx]
@@ -10764,11 +10845,11 @@ try:
                     break
                 elif res == "__NEXT_FX__":
                     cur_cat, cur_mode = "fx", fx_cycle[0]
-                    if category == "interact":
+                    if persist_fx_route:
                         save_active_fx(cur_mode)
                 elif res in fx_cycle:
                     cur_cat, cur_mode = "fx", res
-                    if category == "interact":
+                    if persist_fx_route:
                         save_active_fx(cur_mode)
                 else:
                     break
@@ -10784,7 +10865,7 @@ try:
                         cur_cat = "interact"
                     else:
                         cur_mode = fx_cycle[nxt_i]
-                        if category == "interact":
+                        if persist_fx_route:
                             save_active_fx(cur_mode)
                 else:
                     break
