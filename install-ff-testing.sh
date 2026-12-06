@@ -7742,6 +7742,8 @@ def poll_inputs():
             ch = data[pos]
             if ch in ("\r", "\n"):
                 events.append(("KEY", "ENTER"))
+            elif ch == "\t":
+                events.append(("KEY", "TAB"))
             elif ch == "\x03":
                 events.append(("KEY", "QUIT"))
             elif ch in ("\x7f", "\x08"):
@@ -7810,7 +7812,11 @@ def run_hand_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
                 elif k in ("UP", "k", "K", "w", "W"):
                     target_row = (target_row - 1) % max(1, len(info_lines))
                     auto_mode = False
@@ -7951,7 +7957,7 @@ def run_hand_fx():
                 next_p.append(p)
         crunch_particles = next_p
 
-        footer = "\x1b[48;5;235m\x1b[1;36m [Click/Space]\x1b[0m\x1b[48;5;235m Grab Line  \x1b[1;33m[↑/↓]\x1b[0m\x1b[48;5;235m Aim Hand  \x1b[1;32m[t/RightClick]\x1b[0m\x1b[48;5;235m Throw Back  \x1b[1;35m[a]\x1b[0m\x1b[48;5;235m Auto  \x1b[1;37m[r]\x1b[0m\x1b[48;5;235m Restore  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        footer = "\x1b[48;5;235m\x1b[1;36m [Click/Space]\x1b[0m\x1b[48;5;235m Grab  \x1b[1;33m[↑/↓]\x1b[0m\x1b[48;5;235m Aim  \x1b[1;32m[t]\x1b[0m\x1b[48;5;235m Throw  \x1b[1;35m[a]\x1b[0m\x1b[48;5;235m Auto  \x1b[1;37m[r]\x1b[0m\x1b[48;5;235m Reset  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;33m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
         finish_frame(out, max_h, rows, footer)
         dt = time.monotonic() - t0
         if dt < 0.025:
@@ -7989,7 +7995,11 @@ def run_3d_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
                 elif k in ("LEFT", "a", "A", "h"):
                     yaw -= 0.14; auto_spin = False
                 elif k in ("RIGHT", "l"):
@@ -8095,7 +8105,7 @@ def run_3d_fx():
                 line_str += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_str + "\x1b[K\r\n")
 
-        footer = "\x1b[48;5;235m\x1b[1;36m [Drag/Arrows/WASD]\x1b[0m\x1b[48;5;235m Rotate 3D  \x1b[1;33m[Wheel/+/-]\x1b[0m\x1b[48;5;235m Zoom  \x1b[1;32m[s/c]\x1b[0m\x1b[48;5;235m Shader  \x1b[1;35m[d]\x1b[0m\x1b[48;5;235m Depth  \x1b[1;37m[Space]\x1b[0m\x1b[48;5;235m Pause  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        footer = "\x1b[48;5;235m\x1b[1;36m [Drag/Arrows]\x1b[0m\x1b[48;5;235m Spin  \x1b[1;33m[+/-]\x1b[0m\x1b[48;5;235m Zoom  \x1b[1;32m[c]\x1b[0m\x1b[48;5;235m Shader  \x1b[1;35m[d]\x1b[0m\x1b[48;5;235m Depth  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;33m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
         finish_frame(out, total_rows, rows, footer)
         dt = time.monotonic() - t0
         if dt < 0.022:
@@ -8121,7 +8131,11 @@ def run_chomp_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
                 elif k in ("UP", "w", "W", "k"):
                     pac_row = (pac_row - 1) % max(1, len(info_lines))
                     pac_x = float(info_col)
@@ -8190,7 +8204,7 @@ def run_chomp_fx():
                 next_c.append(cr)
         crumbs = next_c
 
-        footer = "\x1b[48;5;235m\x1b[1;33m [↑/↓/Click]\x1b[0m\x1b[48;5;235m Steer Chomper to Line  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Respawn Output  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        footer = "\x1b[48;5;235m\x1b[1;33m [↑/↓/Click]\x1b[0m\x1b[48;5;235m Steer  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Respawn  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
@@ -8213,7 +8227,11 @@ def run_laser_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
                 elif k in ("UP", "w", "W", "k"):
                     aim_row = (aim_row - 1) % max(1, len(info_lines))
                 elif k in ("DOWN", "s", "S", "j"):
@@ -8282,7 +8300,7 @@ def run_laser_fx():
                 next_s.append(sp)
         sparks = next_s
 
-        footer = "\x1b[48;5;235m\x1b[1;31m [Hover/↑/↓]\x1b[0m\x1b[48;5;235m Aim Laser  \x1b[1;33m[Click/Space]\x1b[0m\x1b[48;5;235m Toggle Fire  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Repair Output  \x1b[1;37m[q]\x1b[0m\x1b[48;5;235m Quit"
+        footer = "\x1b[48;5;235m\x1b[1;31m [Hover/↑/↓]\x1b[0m\x1b[48;5;235m Aim  \x1b[1;33m[Click/Space]\x1b[0m\x1b[48;5;235m Fire  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Repair  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;37m[q]\x1b[0m\x1b[48;5;235m Quit"
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
@@ -8329,7 +8347,11 @@ def run_gravity_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
                 elif k == " ":
                     blast(cols / 2.0, float(floor_y - 2))
                 elif k in ("g", "G"):
@@ -8451,7 +8473,7 @@ def run_gravity_fx():
         out.append("\x1b[35m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
         for (gx, gy), (col, ch) in grid.items():
             out.append(f"\x1b[{gy};{gx}H{col}{ch}\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Space]\x1b[0m\x1b[48;5;235m Shockwave Blast  \x1b[1;36m[g]\x1b[0m\x1b[48;5;235m Flip Gravity/Zero-G  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Magnet Rewind  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Space]\x1b[0m\x1b[48;5;235m Blast  \x1b[1;36m[g]\x1b[0m\x1b[48;5;235m Gravity  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Rewind  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.024)
 
@@ -8481,7 +8503,11 @@ def run_vortex_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
                 elif k in ("r", "R"):
                     rewinding = not rewinding
                 elif k == " ":
@@ -8519,7 +8545,7 @@ def run_vortex_fx():
             out.append(f"\x1b[{gy};{gx}H{col}{ch}\x1b[0m")
         if 3 <= int(cy) <= rows - 2 and 2 <= int(cx) < cols - 2:
             out.append(f"\x1b[{int(cy)};{int(cx)}H\x1b[1;37;45m◎\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/Move Mouse]\x1b[0m\x1b[48;5;235m Move Black Hole  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Supernova/Implode  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Restore Fastfetch  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/Move]\x1b[0m\x1b[48;5;235m Core  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Supernova  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Restore  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.025)
 
@@ -8549,7 +8575,11 @@ def run_fireworks_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
                 elif k == " ":
                     spawn_burst(random.randint(8, cols - 8), random.randint(5, max(6, rows - 8)))
             elif ev[0] == "MOUSE":
@@ -8595,7 +8625,7 @@ def run_fireworks_fx():
                 next_sp.append(sp)
         sparks = next_sp
 
-        footer = "\x1b[48;5;235m\x1b[1;33m [Click Anywhere / Space]\x1b[0m\x1b[48;5;235m Detonate Firework Burst  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit"
+        footer = "\x1b[48;5;235m\x1b[1;33m [Click/Space]\x1b[0m\x1b[48;5;235m Launch Burst  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit"
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
@@ -8620,8 +8650,12 @@ def run_shader_fx(kind):
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
-                elif k in ("m", "M", "TAB", " "):
+                    return None
+                elif k == "TAB":
+                    return "__NEXT__"
+                elif k in ("i", "I"):
+                    return "__SANDBOX__"
+                elif k in ("m", "M", " "):
                     kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
                     decode_start = time.monotonic()
                 elif k in ("c", "C"):
@@ -8715,7 +8749,7 @@ def run_shader_fx(kind):
                         rendered.append(f"{col}{ch}\x1b[0m")
             out.append("".join(rendered) + "\x1b[K\r\n")
 
-        footer = "\x1b[48;5;235m\x1b[1;32m [m/Space]\x1b[0m\x1b[48;5;235m Next Shader (Matrix/Rainbow/Glitch/Fire/Wave)  \x1b[1;36m[c]\x1b[0m\x1b[48;5;235m Palette  \x1b[1;33m[r]\x1b[0m\x1b[48;5;235m Replay  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        footer = "\x1b[48;5;235m\x1b[1;32m [m/Space]\x1b[0m\x1b[48;5;235m Switch Shader  \x1b[1;36m[c]\x1b[0m\x1b[48;5;235m Palette  \x1b[1;33m[r]\x1b[0m\x1b[48;5;235m Replay  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
@@ -10254,14 +10288,25 @@ def run_2048_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.03)
 
-# ── MODE 10: INTERACTIVE FASTFETCH OUTPUT SANDBOX (`ff interact` / `ff sandbox`) ──
+# ── MODE 10: UNIFIED INTERACTIVE CANVAS & MULTI-FX STAGE (`ff interact` / `ff sandbox`) ──
 def run_interact_sandbox():
     clear_mode_screen()
     cols, rows = get_term_size()
     sel = min(2, max(0, len(info_lines) - 1))
-    toast = "Click or ↑/↓ any Fastfetch line: [Enter] Edit text, [g] Grab, [3] 3D, [v] Vortex, [1-7] Games!"
+    toast = "Unified Canvas: Click/↑↓ line to [Enter] Edit, [s] Shader Overlay, [Tab] Cycle FX, [1-9,0] Games!"
+    overlays = ["none", "rainbow", "matrix", "glitch", "fire", "wave"]
+    ov_idx = 0
+    drops = [random.randint(-15, 30) for _ in range(250)]
+    glyphs = "0123456789ABCDEF@#$%&*+"
+    sparks = []
+
+    def spawn_sparks(sx, sy):
+        hue = random.random()
+        for _ in range(18):
+            sparks.append([float(sx), float(sy), random.uniform(-1.6, 1.6), random.uniform(-0.8, 0.8), random.choice(["✦", "*", "+", "·"]), (hue + random.uniform(-0.08, 0.08)) % 1.0, random.randint(10, 18)])
 
     while not stop_flag:
+        t0 = time.monotonic()
         cols, rows = get_term_size()
         info_col = logo_w + 6
         gap_spaces = " " * max(1, info_col - logo_w - 2)
@@ -10269,11 +10314,28 @@ def run_interact_sandbox():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
-                    return
+                    return None
+                elif k == "TAB":
+                    return "__NEXT_FX__"
                 elif k in ("UP", "k", "K"):
                     sel = (sel - 1) % max(1, len(info_lines))
                 elif k in ("DOWN", "j", "J"):
                     sel = (sel + 1) % max(1, len(info_lines))
+                elif k in ("s", "S"):
+                    ov_idx = (ov_idx + 1) % len(overlays)
+                    toast = f"Live Canvas Shader: {overlays[ov_idx].upper()}"
+                elif k in ("o", "O"):
+                    subprocess.run([self_bin, "logo", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    try:
+                        l_out = subprocess.check_output([self_bin, "logo"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace").strip()
+                        toast = f"Rolled {l_out} ([z] Undo)"
+                    except Exception:
+                        toast = "Rolled random logo!"
+                    spawn_sparks(max(4, logo_w // 2), 6)
+                elif k in ("t", "T"):
+                    subprocess.run([self_bin, "color", "theme", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    toast = "Applied random color theme! ([z] Undo)"
+                    spawn_sparks(max(4, logo_w // 2), 6)
                 elif k == "ENTER" or k in ("e", "E"):
                     if 0 <= sel < len(info_lines):
                         cur_line = info_lines[sel]
@@ -10290,6 +10352,7 @@ def run_interact_sandbox():
                             else:
                                 info_lines[sel] = new_txt
                                 toast = f"Updated line #{sel + 1}"
+                            spawn_sparks(info_col + 6, 3 + sel)
                         clear_mode_screen()
                 elif k in ("x", "X", "DEL"):
                     mod_guess = mod_names[sel] if sel < len(mod_names) else ""
@@ -10298,6 +10361,7 @@ def run_interact_sandbox():
                         reload_fastfetch_info()
                         sel = min(sel, max(0, len(info_lines) - 1))
                         toast = f"Removed module '{mod_guess}' ([z] to undo)"
+                        spawn_sparks(info_col + 4, 3 + sel)
                 elif k in ("z", "Z"):
                     subprocess.run([self_bin, "undo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     reload_fastfetch_info()
@@ -10317,19 +10381,19 @@ def run_interact_sandbox():
                         sel = min(len(info_lines) - 1, sel + 1)
                         toast = f"Moved '{mod_guess}' down"
                 elif k in ("g", "G"):
-                    run_hand_fx(); clear_mode_screen()
-                elif k in ("3",):
-                    run_3d_fx(); clear_mode_screen()
+                    return "hand"
+                elif k == "3":
+                    return "3d"
                 elif k in ("l", "L"):
-                    run_laser_fx(); clear_mode_screen()
+                    return "laser"
                 elif k in ("c", "C"):
-                    run_chomp_fx(); clear_mode_screen()
+                    return "chomp"
                 elif k in ("p", "P"):
-                    run_gravity_fx(); clear_mode_screen()
+                    return "gravity"
                 elif k in ("v", "V"):
-                    run_vortex_fx(); clear_mode_screen()
-                elif k in ("w", "W"):
-                    run_fireworks_fx(); clear_mode_screen()
+                    return "vortex"
+                elif k in ("w", "W", "f", "F"):
+                    return "fireworks"
                 elif k == "1":
                     run_doom_game(); clear_mode_screen()
                 elif k == "2":
@@ -10342,6 +10406,12 @@ def run_interact_sandbox():
                     run_invaders_game(); clear_mode_screen()
                 elif k == "7":
                     run_2048_game(); clear_mode_screen()
+                elif k == "8":
+                    run_pong_game(); clear_mode_screen()
+                elif k == "9":
+                    run_flappy_game(); clear_mode_screen()
+                elif k == "0":
+                    run_life_game(); clear_mode_screen()
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if btn == 64:
@@ -10349,8 +10419,8 @@ def run_interact_sandbox():
                 elif btn == 65:
                     sel = (sel + 1) % max(1, len(info_lines))
                 elif st == "M" and (btn & 3) == 0:
-                    if 0 <= mr - 3 < len(info_lines):
-                        if sel == mr - 3 and mc >= info_col:
+                    if 0 <= mr - 3 < len(info_lines) and mc >= info_col:
+                        if sel == mr - 3:
                             cur_line = info_lines[sel]
                             mod_guess = mod_names[sel] if sel < len(mod_names) else ""
                             val_part = cur_line.split(":", 1)[1].strip() if ":" in cur_line else cur_line
@@ -10359,45 +10429,132 @@ def run_interact_sandbox():
                                 subprocess.run([self_bin, mod_guess, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                                 reload_fastfetch_info()
                                 toast = f"Saved: ff {mod_guess} \"{new_txt}\""
+                                spawn_sparks(mc, mr)
                             clear_mode_screen()
                         else:
                             sel = mr - 3
                     elif mc < info_col:
-                        run_3d_fx(); clear_mode_screen()
+                        return "3d"
+
+        ov = overlays[ov_idx]
+        max_h = min(rows - 5, max(logo_h, len(info_lines)))
+        if ov == "matrix":
+            for c_i in range(min(len(drops), cols)):
+                if c_i % 2 == 0:
+                    drops[c_i] = (drops[c_i] + 1) % (max_h + 10)
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(" \x1b[1;36mFASTFETCH INTERACTIVE OUTPUT SANDBOX\x1b[0m  \x1b[2m(Click logo for 3D Spin, Click any output line to select/edit!)\x1b[0m\x1b[K\r\n")
+        ov_tag = f"  \x1b[1;35m[Shader: {ov.upper()}]\x1b[0m" if ov != "none" else ""
+        out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}  \x1b[2m(Click logo->3D | Click line->Edit | [Tab] FX Stage)\x1b[0m\x1b[K\r\n")
         out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
 
-        max_h = min(rows - 5, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            line_buf = f"  \x1b[1;36m{l_str}\x1b[0m" + gap_spaces
-            if r < len(info_lines):
-                is_sel = (r == sel)
-                ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
+            is_sel = (r == sel)
+            ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
+            txt = info_lines[r][:max(10, cols - info_col - 4)] if r < len(info_lines) else ""
+            raw_full = ("  " + l_str + gap_spaces + ("  " + txt if r < len(info_lines) else ""))[:cols - 2]
+
+            if ov == "none":
+                line_buf = f"  \x1b[1;36m{l_str}\x1b[0m" + gap_spaces
+                if r < len(info_lines):
+                    bg = "\x1b[48;5;236m" if is_sel else ""
+                    if ":" in txt:
+                        k_p, v_p = txt.split(":", 1)
+                        line_buf += f"{ptr}{bg}\x1b[1;36m{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
+                    else:
+                        line_buf += f"{ptr}{bg}\x1b[1;32m{txt}\x1b[0m"
+                out.append(line_buf + "\x1b[K\r\n")
+            else:
+                if ov == "wave":
+                    shift = int(round(math.sin(t0 * 5.0 + r * 0.45) * 2.0))
+                    if shift > 0: raw_full = (" " * shift) + raw_full
+                elif ov == "glitch" and random.random() < 0.14:
+                    raw_full = ("  " if random.random() < 0.5 else "") + raw_full
+                rendered = []
                 bg = "\x1b[48;5;236m" if is_sel else ""
-                txt = info_lines[r][:max(10, cols - info_col - 4)]
-                if ":" in txt:
-                    k_p, v_p = txt.split(":", 1)
-                    line_buf += f"{ptr}{bg}\x1b[1;36m{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
-                else:
-                    line_buf += f"{ptr}{bg}\x1b[1;32m{txt}\x1b[0m"
-            out.append(line_buf + "\x1b[K\r\n")
+                for c, ch in enumerate(raw_full):
+                    use_bg = bg if (is_sel and c >= info_col - 2) else ""
+                    if ov == "matrix":
+                        d_y = drops[c % len(drops)]
+                        if ch != " ":
+                            rendered.append(f"{use_bg}\x1b[1;32m{ch}\x1b[0m")
+                        elif r == d_y:
+                            rendered.append(f"{use_bg}\x1b[1;37m{random.choice(glyphs)}\x1b[0m")
+                        elif 0 < d_y - r < 5:
+                            rendered.append(f"{use_bg}\x1b[2;32m{random.choice(glyphs)}\x1b[0m")
+                        else:
+                            rendered.append(f"{use_bg} ")
+                    elif ov in ("rainbow", "wave"):
+                        if ch == " ":
+                            rendered.append(f"{use_bg} ")
+                        else:
+                            hue = (c * 0.015 + r * 0.045 - t0 * 0.45) % 1.0
+                            rc, gc, bc = hsv_to_rgb(hue, 0.85, 1.0)
+                            rendered.append(f"{use_bg}{rgb_fg(rc, gc, bc)}{ch}\x1b[0m")
+                    elif ov == "fire":
+                        if ch == " ":
+                            rendered.append(f"{use_bg} ")
+                        else:
+                            heat = max(0.0, min(1.0, (r / max(1.0, max_h - 1.0)) + math.sin(c * 0.35 + t0 * 8.0) * 0.2))
+                            rendered.append(f"{use_bg}{rgb_fg(255, int(255 * min(1.0, heat * 1.35)), int(170 * max(0.0, heat - 0.65) * 2.5))}\x1b[1m{ch}\x1b[0m")
+                    else:
+                        if ch == " ":
+                            rendered.append(f"{use_bg} ")
+                        elif random.random() < 0.03:
+                            rendered.append(f"{use_bg}\x1b[1;35m{random.choice(glyphs)}\x1b[0m")
+                        else:
+                            rendered.append(f"{use_bg}\x1b[1;36m{ch}\x1b[0m" if c < info_col else f"{use_bg}\x1b[1;37m{ch}\x1b[0m")
+                out.append("".join(rendered) + "\x1b[K\r\n")
+
+        next_sp = []
+        for sp in sparks:
+            sp[0] += sp[2]; sp[1] += sp[3]; sp[3] += 0.05; sp[6] -= 1
+            sx_i, sy_i = int(sp[0]), int(sp[1])
+            if sp[6] > 0 and 2 <= sx_i < cols - 1 and 3 <= sy_i < rows - 2:
+                rc, gc, bc = hsv_to_rgb(sp[5], 0.9, 1.0)
+                out.append(f"\x1b[{sy_i};{sx_i}H{rgb_fg(rc, gc, bc)}\x1b[1m{sp[4]}\x1b[0m")
+                next_sp.append(sp)
+        sparks = next_sp
 
         for r in range(3 + max_h, rows - 1):
             out.append(f"\x1b[{r};1H\x1b[K")
         out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/↑↓]\x1b[0m\x1b[48;5;235mLine \x1b[1;33m[Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[g]\x1b[0m\x1b[48;5;235mGrab \x1b[1;31m[l]\x1b[0m\x1b[48;5;235mLaser \x1b[1;36m[3]\x1b[0m\x1b[48;5;235m3D \x1b[1;35m[v]\x1b[0m\x1b[48;5;235mVortex \x1b[1;33m[1]\x1b[0m\x1b[48;5;235mDOOM \x1b[1;33m[2]\x1b[0m\x1b[48;5;235mSnake \x1b[1;33m[4]\x1b[0m\x1b[48;5;235mBricks \x1b[1;33m[5]\x1b[0m\x1b[48;5;235mTetris \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mCycleFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
-        time.sleep(0.03)
+        time.sleep(0.028)
+
+fx_cycle = ["hand", "3d", "gravity", "vortex", "laser", "chomp", "fireworks", "matrix", "rainbow", "glitch", "fire", "wave"]
+fx_aliases = {
+    "grab": "hand", "claw": "hand", "snatch": "hand",
+    "spin": "3d", "holo": "3d", "extrude": "3d", "cube": "3d",
+    "eat": "chomp", "pacman": "chomp",
+    "beam": "laser", "vaporize": "laser",
+    "physics": "gravity", "shatter": "gravity", "fall": "gravity",
+    "blackhole": "vortex", "singularity": "vortex", "galaxy": "vortex",
+    "celebrate": "fireworks", "party": "fireworks", "sparks": "fireworks",
+    "rain": "matrix", "hacker": "matrix",
+    "cyberpunk": "glitch", "crt": "glitch",
+    "ripple": "wave", "flag": "wave",
+    "flame": "fire", "burn": "fire",
+    "prism": "rainbow", "rgb": "rainbow",
+}
+
+def dispatch_fx_name(fn):
+    fn = fx_aliases.get(fn, fn)
+    if fn == "hand": return run_hand_fx()
+    if fn == "3d": return run_3d_fx()
+    if fn == "chomp": return run_chomp_fx()
+    if fn == "laser": return run_laser_fx()
+    if fn == "gravity": return run_gravity_fx()
+    if fn == "vortex": return run_vortex_fx()
+    if fn == "fireworks": return run_fireworks_fx()
+    if fn in ("matrix", "rainbow", "glitch", "fire", "wave"): return run_shader_fx(fn)
+    return run_hand_fx()
 
 try:
     enter_screen()
-    if category == "interact":
-        run_interact_sandbox()
-    elif category == "game":
+    if category == "game":
         if mode in ("snake",):
             run_snake_game()
         elif mode in ("breakout", "brick", "bricks"):
@@ -10419,32 +10576,35 @@ try:
         else:
             run_doom_game()
     else:
-        if mode in ("hand", "grab", "claw", "snatch"):
-            run_hand_fx()
-        elif mode in ("3d", "spin", "holo", "extrude", "cube"):
-            run_3d_fx()
-        elif mode in ("chomp", "eat", "pacman"):
-            run_chomp_fx()
-        elif mode in ("laser", "beam", "vaporize"):
-            run_laser_fx()
-        elif mode in ("gravity", "physics", "shatter", "fall"):
-            run_gravity_fx()
-        elif mode in ("vortex", "blackhole", "singularity", "galaxy"):
-            run_vortex_fx()
-        elif mode in ("fireworks", "celebrate", "party", "sparks"):
-            run_fireworks_fx()
-        elif mode in ("matrix", "rain", "hacker"):
-            run_shader_fx("matrix")
-        elif mode in ("glitch", "cyberpunk", "crt"):
-            run_shader_fx("glitch")
-        elif mode in ("wave", "ripple", "flag"):
-            run_shader_fx("wave")
-        elif mode in ("fire", "flame", "burn"):
-            run_shader_fx("fire")
-        elif mode in ("rainbow", "prism", "rgb"):
-            run_shader_fx("rainbow")
-        else:
-            run_hand_fx()
+        cur_cat = category
+        cur_mode = fx_aliases.get(mode, mode)
+        if cur_cat == "fx" and cur_mode not in fx_cycle:
+            cur_mode = "hand"
+        while not stop_flag:
+            if cur_cat == "interact":
+                res = run_interact_sandbox()
+                if res is None:
+                    break
+                elif res == "__NEXT_FX__":
+                    cur_cat, cur_mode = "fx", fx_cycle[0]
+                elif res in fx_cycle:
+                    cur_cat, cur_mode = "fx", res
+                else:
+                    break
+            else:
+                res = dispatch_fx_name(cur_mode)
+                if res is None:
+                    break
+                elif res == "__SANDBOX__":
+                    cur_cat = "interact"
+                elif res == "__NEXT__":
+                    nxt_i = (fx_cycle.index(cur_mode) + 1) % len(fx_cycle)
+                    if nxt_i == 0 and category == "interact":
+                        cur_cat = "interact"
+                    else:
+                        cur_mode = fx_cycle[nxt_i]
+                else:
+                    break
 finally:
     leave_screen()
 PYFXENGINE
@@ -11112,9 +11272,9 @@ Interactive Logo FX, 3D Extrusion, Arcade Games & Live Sandbox:
                         2048 (24-bit tile puzzle), flappy (Flappy Arcade), life (Conway's Life)
   doom|snake|breakout|tetris|invaders|pong|2048|flappy|life
                         Direct terminal shortcuts for every playable logo game
-  interact|sandbox|live Open your Fastfetch output as an interactive mouse & keyboard canvas
-                        (click/arrows to select lines, [Enter] in-place edit, [[/]] reorder,
-                        [g] HandGrab, [l] Laser, [3] 3D, [v] Vortex, [1-7] launch games)
+  interact|sandbox|live Open the Unified Interactive Canvas & Multi-FX Stage
+                        (click/arrows to select lines, [Enter/e] edit, [[/]] move, [s] shaders,
+                        [g/3/l/c/p/v/w] FX, [Tab] cycle all 12 FX, [1-9,0] play all 9 games)
 
 Modules & Profiles:
   module|variable|var   List all modules
@@ -11150,8 +11310,12 @@ _tui_pause() {
   read -r _ </dev/tty 2>/dev/null || true
 }
 
-# ── TUI Popular Module Catalog Picker (Space/Enter toggle) ──
-tui_module_picker() {
+# ── TUI Unified 3-Tab Module, Catalog & Preset Studio ─────────
+tui_module_studio() {
+  local tab="${1:-1}"
+  [[ "$tab" =~ ^[123]$ ]] || tab=1
+  local sel=0 dirty=1 toast="" win=13
+
   local -a cat_names=(
     title separator os host kernel uptime packages shell
     display de wm theme icons font terminal terminalfont
@@ -11173,496 +11337,778 @@ tui_module_picker() {
     "BIOS / UEFI info" "Motherboard model" "System locale" "Blank spacer line"
     "Terminal color blocks"
   )
-  local total=${#cat_names[@]}
-  local sel=0 dirty=1 toast=""
-  local active_set=" "
-  local win=14
 
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      active_set=" "
-      local m=""
-      while IFS= read -r m; do
-        [ -n "$m" ] && active_set+="${m} "
-      done < <(list_modules)
-      dirty=0
-    fi
-
-    local start=0
-    if [ "$total" -gt "$win" ]; then
-      start=$(( sel - win / 2 ))
-      [ "$start" -lt 0 ] && start=0
-      [ $((start + win)) -gt "$total" ] && start=$((total - win))
-    fi
-    local end=$(( start + win - 1 ))
-    [ "$end" -ge "$total" ] && end=$((total - 1))
-
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Module Catalog Picker  ${C_DIM}($((sel + 1))/${total})${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    for ((i=start; i<=end; i++)); do
-      local nm="${cat_names[$i]}"
-      local desc="${cat_desc[$i]}"
-      local mark="${C_DIM}[ ]${C_RST}"
-      if [[ "$active_set" == *" ${nm} "* ]]; then
-        mark="${C_GREEN_B}[✓]${C_RST}"
-      fi
-      local pad_n=$(( 14 - ${#nm} ))
-      [ "$pad_n" -lt 1 ] && pad_n=1
-      local sp=""
-      printf -v sp '%*s' "$pad_n" ""
-      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
-      if [ "$i" -eq "$sel" ]; then
-        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${mark}${C_SEL_BG} ${C_WHITE}${C_BOLD}${nm}${C_RST}${C_SEL_BG}${sp}${C_DIM}${desc}${C_RST}"
-      else
-        _f_gpad "  ${mark} ${nm}${sp}${C_DIM}${desc}${C_RST}"
-      fi
-    done
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Click/Space/Enter] Toggle  [c] Clear All (Logo-Only)  [d] Defaults  [v] Preview  [z] Undo  [q] Back${C_RST}"
-    fi
-    _frame_flush
-
-    _read_key
-    toast=""
-    if [ "$_KEY" = "MOUSE_CLICK" ]; then
-      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-        case "$_HIT_MATCH" in
-          row:*) sel="${_HIT_MATCH#row:}"; _KEY="SPACE" ;;
-        esac
-      else
-        continue
-      fi
-    fi
-    case "$_KEY" in
-      RESIZE) continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % total )) ;;
-      PGUP)     sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
-      PGDN)     sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)) ;;
-      HOME|g)   sel=0 ;;
-      END|G)    sel=$((total - 1)) ;;
-      SPACE|ENTER)
-        local nm="${cat_names[$sel]}"
-        if [[ "$active_set" == *" ${nm} "* ]]; then
-          remove_module "$nm" >/dev/null 2>&1 || true
-          toast="Removed module: ${nm}"
-        else
-          add_module "$nm" >/dev/null 2>&1 || true
-          toast="Added module: ${nm}"
-        fi
-        dirty=1 ;;
-      c|C)
-        clear_all_modules >/dev/null 2>&1 || true
-        toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
-        dirty=1 ;;
-      d|D)
-        apply_preset default >/dev/null 2>&1 || true
-        toast="Restored default modules"
-        dirty=1 ;;
-      z|Z)
-        undo_last >/dev/null 2>&1 || true
-        toast="Undid last change"
-        dirty=1 ;;
-      v|V)
-        tui_live_preview
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      MOUSE_RIGHT|q|Q|ESC)
-        _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Interactive Visual Module Editor (Catalog, [/] reorder) ─
-tui_modules_visual() {
-  local sel=0 dirty=1 toast=""
   local -a mods=() mod_fmts=()
-  local total=0
+  local -a c_names=() c_state=() c_val=() c_desc=()
+  local active_total=0 cat_total=0
+
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
       _heal_os_off
       mods=(); mod_fmts=()
-      local m="" mf=""
-      while IFS=$'\t' read -r m mf; do
-        [ -n "$m" ] && { mods+=("$m"); mod_fmts+=("$mf"); }
-      done < <(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // .string // .symbol // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
-      total=${#mods[@]}
-      dirty=0
-    fi
-    [ "$total" -gt 0 ] && [ "$sel" -ge "$total" ] && sel=$((total - 1))
-    [ "$sel" -lt 0 ] && sel=0
+      local raw_map="" mt="" mf=""
+      raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // .string // .symbol // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
+      while IFS=$'\t' read -r mt mf; do
+        [ -n "$mt" ] && { mods+=("$mt"); mod_fmts+=("$mf"); }
+      done <<< "$raw_map"
+      active_total=${#mods[@]}
 
-    local win=14 start=0
-    if [ "$total" -gt "$win" ]; then
-      start=$(( sel - win / 2 ))
-      [ "$start" -lt 0 ] && start=0
-      [ $((start + win)) -gt "$total" ] && start=$((total - win))
-    fi
-    local end=$(( start + win - 1 ))
-    [ "$end" -ge "$total" ] && end=$((total - 1))
-
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Visual Module Editor  ${C_DIM}(${total} active)${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    if [ "$total" -eq 0 ]; then
-      _f_gpad "${C_YELLOW_B}0 active modules - Logo-Only / YouTube Player mode!${C_RST}"
-      _f_gpad "${C_DIM}Press [p] Catalog Picker, [a] Add module, or [0] Restore Defaults${C_RST}"
-      local j=0
-      for ((j=2; j<win; j++)); do
-        _frame_add "${C_CYAN_B}║${C_RST}                                                         ${C_CYAN_B}║${C_RST}"
-      done
-    else
-      for ((i=start; i<=end; i++)); do
-        local num="" fdisp="" mtxt="${mods[$i]}"
-        printf -v num "%2d" $((i + 1))
-        if [ -n "${mod_fmts[$i]}" ]; then
-          fdisp="${mod_fmts[$i]}"
-          [ "${#fdisp}" -gt 24 ] && fdisp="${fdisp:0:21}..."
-          fdisp="  ${C_YELLOW_B}-> \"${fdisp}\"${C_RST}"
+      c_names=("${cat_names[@]}")
+      c_desc=("${cat_desc[@]}")
+      c_state=(); c_val=()
+      local exists_in_c=0 qm=""
+      while IFS=$'\t' read -r mt mf; do
+        [ -z "$mt" ] && continue
+        exists_in_c=0
+        for qm in "${c_names[@]}"; do
+          [ "$qm" = "$mt" ] && { exists_in_c=1; break; }
+        done
+        if [ "$exists_in_c" -eq 0 ]; then
+          c_names+=("$mt")
+          c_desc+=("Custom config module")
         fi
-        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
-        if [ "$i" -eq "$sel" ]; then
-          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}. ${C_WHITE}${C_BOLD}${mtxt}${C_RST}${C_SEL_BG}${fdisp}${C_RST}"
-        else
-          _f_gpad " ${C_DIM}${num}.${C_RST} ${mtxt}${fdisp}"
-        fi
-      done
-      local pad_rows=$(( win - (end - start + 1) ))
-      for ((j=0; j<pad_rows; j++)); do
-        _frame_add "${C_CYAN_B}║${C_RST}                                                         ${C_CYAN_B}║${C_RST}"
-      done
-    fi
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Enter/e] text  [[/]/u/d] move  [x] rm  [c] Clear All (Logo-Only)  [0] Defaults  [p]ick  [v]iew  [q] back${C_RST}"
-    fi
-    _frame_flush
+      done <<< "$raw_map"
+      cat_total=${#c_names[@]}
 
-    _read_key
-    toast=""
-    if [ "$_KEY" = "MOUSE_CLICK" ]; then
-      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-        case "$_HIT_MATCH" in
-          row:*)
-            local crow="${_HIT_MATCH#row:}"
-            if [ "$crow" -eq "$sel" ]; then
-              _KEY="e"
-            else
-              sel="$crow"; continue
-            fi ;;
-        esac
-      else
-        continue
-      fi
-    fi
-    case "$_KEY" in
-      RESIZE) continue ;;
-      UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )) ;;
-      HOME|g)   sel=0 ;;
-      END|G)    [ "$total" -gt 0 ] && sel=$((total - 1)) ;;
-      PGUP)     [ "$total" -gt 0 ] && { sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0; } ;;
-      PGDN)     [ "$total" -gt 0 ] && { sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)); } ;;
-      "["|u|U|SHIFT_UP)
-        if [ "$total" -gt 0 ] && [ "$sel" -gt 0 ]; then
-          swap_module_idx "$sel" $((sel - 1))
-          sel=$((sel - 1))
-          dirty=1
-        fi ;;
-      "]"|d|D|SHIFT_DOWN)
-        if [ "$total" -gt 0 ] && [ "$sel" -lt $((total - 1)) ]; then
-          swap_module_idx "$sel" $((sel + 1))
-          sel=$((sel + 1))
-          dirty=1
-        fi ;;
-      e|E|ENTER)
-        if [ "$total" -gt 0 ]; then
-          _cursor_show
-          local emod="${mods[$sel]}" etxt=""
-          read -r -p "Custom text for '${emod}' (or 'auto' to reset, 'off' to remove): " etxt </dev/tty
-          if [ -n "$etxt" ]; then
-            quick_module_cmd "$emod" "$etxt" >/dev/null 2>&1 || true
-            toast="Updated ${emod} -> ${etxt}"
-            dirty=1
+      local found=0 val=""
+      for qm in "${c_names[@]}"; do
+        found=0; val=""
+        while IFS=$'\t' read -r mt mf; do
+          if [ "$mt" = "$qm" ]; then
+            found=1; val="$mf"; break
           fi
-          printf '\033[2J\033[H'
-        fi ;;
-      r|R)
-        if [ "$total" -gt 0 ]; then
-          local rmod="${mods[$sel]}"
-          reset_module "$rmod" >/dev/null 2>&1 || true
-          toast="Reset ${rmod} to auto"
-          dirty=1
-        fi ;;
-      c|C)
-        clear_all_modules >/dev/null 2>&1 || true
-        toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
-        dirty=1 ;;
-      0)
-        apply_preset default >/dev/null 2>&1 || true
-        toast="Restored default modules"
-        dirty=1 ;;
-      p|P)
-        tui_module_picker
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      a|A)
-        _cursor_show
-        local new_m=""
-        read -r -p "Module name to add (e.g. os, title, terminalfont, colors, battery): " new_m </dev/tty
-        if [ -n "$new_m" ]; then
-          add_module "$new_m" >/dev/null 2>&1 || true
-          toast="Added: ${new_m}"
-          dirty=1
-        fi
-        printf '\033[2J\033[H' ;;
-      x|X|BACKSPACE|DELETE)
-        if [ "$total" -gt 0 ]; then
-          local rem="${mods[$sel]}"
-          remove_module "$rem" >/dev/null 2>&1 || true
-          toast="Removed: ${rem}"
-          dirty=1
-        fi ;;
-      v|V)
-        tui_live_preview
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      z|Z)
-        undo_last >/dev/null 2>&1 || true
-        toast="Undid last change"
-        dirty=1 ;;
-      MOUSE_RIGHT|q|Q|ESC)
-        _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Interactive Backup Manager ──────────────────────────
-tui_backup() {
-  local sel=0 dirty=1 toast=""
-  local -a files=()
-  local total=0
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      mkdir -p "$BACKUP_DIR"
-      shopt -s nullglob; files=("$BACKUP_DIR"/*.jsonc); shopt -u nullglob
-      total=${#files[@]}
+        done <<< "$raw_map"
+        c_state+=("$found")
+        c_val+=("$val")
+      done
       dirty=0
     fi
-    [ "$sel" -ge "$total" ] && sel=$(( total > 0 ? total - 1 : 0 ))
+
+    local total=0
+    if [ "$tab" -eq 1 ]; then
+      total="$active_total"
+    elif [ "$tab" -eq 2 ]; then
+      total="$cat_total"
+    else
+      total=11
+    fi
+    if [ "$total" -gt 0 ]; then
+      [ "$sel" -ge "$total" ] && sel=$((total - 1))
+      [ "$sel" -lt 0 ] && sel=0
+    else
+      sel=0
+    fi
+
+    local t1="${C_DIM}  Active Order  ${C_RST}"
+    local t2="${C_DIM}  40+ Catalog   ${C_RST}"
+    local t3="${C_DIM}  Presets & UI  ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Active Order  ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ 40+ Catalog   ${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸ Presets & UI  ${C_RST}"
 
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Backup / Restore  ${C_DIM}(${total} saved)${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Module, Catalog & Layout Studio  ${C_DIM}(${active_total} active)${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    if [ "$total" -eq 0 ]; then
-      _f_gpad "${C_DIM}No backups yet - press [c] to create one${C_RST}"
-    else
-      local show_max=10
-      local start=0
-      if [ "$total" -gt "$show_max" ]; then
-        start=$(( sel - show_max / 2 ))
-        [ "$start" -lt 0 ] && start=0
-        [ $((start + show_max)) -gt "$total" ] && start=$((total - show_max))
+    local tab_row="$_FRAME_ROW"
+    _hit_add "$tab_row" 2  19 "tab:1"
+    _hit_add "$tab_row" 20 37 "tab:2"
+    _hit_add "$tab_row" 38 57 "tab:3"
+    _f_row "  ${t1} ${t2} ${t3}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+
+    if [ "$tab" -eq 1 ]; then
+      if [ "$active_total" -eq 0 ]; then
+        _f_gpad "${C_YELLOW_B}0 active modules - Logo-Only / YouTube Player mode!${C_RST}"
+        _f_gpad "${C_DIM}Press [Tab] for 40+ Catalog, [a] Add, or [0] Defaults${C_RST}"
+        local j=0
+        for ((j=2; j<win; j++)); do
+          _f_gpad ""
+        done
+      else
+        local start=0 end=0 i=0
+        if [ "$active_total" -gt "$win" ]; then
+          start=$(( sel - win / 2 ))
+          [ "$start" -lt 0 ] && start=0
+          [ $((start + win)) -gt "$active_total" ] && start=$((active_total - win))
+        fi
+        end=$(( start + win - 1 ))
+        [ "$end" -ge "$active_total" ] && end=$((active_total - 1))
+        for ((i=start; i<=end; i++)); do
+          local num="" fdisp="" mtxt="${mods[$i]}"
+          printf -v num "%2d" $((i + 1))
+          [ "${#mtxt}" -gt 16 ] && mtxt="${mtxt:0:13}..."
+          local pad_m=$(( 16 - ${#mtxt} ))
+          local spm=""
+          printf -v spm '%*s' "$pad_m" ""
+          if [ -n "${mod_fmts[$i]}" ]; then
+            fdisp="${mod_fmts[$i]}"
+            [ "${#fdisp}" -gt 24 ] && fdisp="${fdisp:0:21}..."
+            fdisp=" -> \"${fdisp}\""
+          fi
+          _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+          if [ "$i" -eq "$sel" ]; then
+            _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}. ${C_WHITE}${C_BOLD}${mtxt}${C_RST}${C_SEL_BG}${spm}${C_YELLOW_B}${fdisp}${C_RST}"
+          else
+            _f_gpad " ${C_DIM}${num}.${C_RST} ${mtxt}${spm}${C_YELLOW_B}${fdisp}${C_RST}"
+          fi
+        done
+        local pad_rows=$(( win - (end - start + 1) ))
+        local j=0
+        for ((j=0; j<pad_rows; j++)); do
+          _f_gpad ""
+        done
       fi
-      local end=$(( start + show_max - 1 ))
-      [ "$end" -ge "$total" ] && end=$((total - 1))
+    elif [ "$tab" -eq 2 ]; then
+      local start=0 end=0 i=0
+      if [ "$cat_total" -gt "$win" ]; then
+        start=$(( sel - win / 2 ))
+        [ "$start" -lt 0 ] && start=0
+        [ $((start + win)) -gt "$cat_total" ] && start=$((cat_total - win))
+      fi
+      end=$(( start + win - 1 ))
+      [ "$end" -ge "$cat_total" ] && end=$((cat_total - 1))
       for ((i=start; i<=end; i++)); do
-        local bn="${files[$i]##*/}"
-        bn="${bn%.jsonc}"
-        [ "${#bn}" -gt 46 ] && bn="${bn:0:43}..."
-        local num=""
-        printf -v num "%2d" $((i + 1))
+        local nm="${c_names[$i]}"
+        local st="${c_state[$i]}"
+        local vl="${c_val[$i]}"
+        local ds="${c_desc[$i]}"
+        local mark="${C_DIM}[ ]${C_RST}"
+        [ "$st" -eq 1 ] && mark="${C_GREEN_B}[✓]${C_RST}"
+        local nmd="$nm"
+        [ "${#nmd}" -gt 13 ] && nmd="${nmd:0:10}..."
+        local pad_n=$(( 14 - ${#nmd} ))
+        [ "$pad_n" -lt 1 ] && pad_n=1
+        local sp=""
+        printf -v sp '%*s' "$pad_n" ""
+        local vdisp=""
+        if [ -n "$vl" ] && [ "$st" -eq 1 ]; then
+          local vcut="$vl"
+          [ "${#vcut}" -gt 31 ] && vcut="${vcut:0:28}..."
+          vdisp="${C_YELLOW_B}\"${vcut}\"${C_RST}"
+        else
+          local dcut="$ds"
+          [ "${#dcut}" -gt 34 ] && dcut="${dcut:0:31}..."
+          vdisp="${C_DIM}${dcut}${C_RST}"
+        fi
         _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
         if [ "$i" -eq "$sel" ]; then
-          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${C_WHITE}${C_BOLD}${bn}${C_RST}"
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${mark}${C_SEL_BG} ${C_WHITE}${C_BOLD}${nmd}${C_RST}${C_SEL_BG}${sp}${vdisp}${C_RST}"
         else
-          _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${bn}"
+          _f_gpad "  ${mark} ${nmd}${sp}${vdisp}"
         fi
       done
+    else
+      local -a p_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "Y" "0")
+      local -a p_lbls=(
+        "Default     (18 balanced modules)"
+        "Minimal     (11 core essentials)"
+        "Pfetch      (ultra-compact 6 lines)"
+        "Neofetch    (classic neofetch layout)"
+        "Hardware    (CPU, GPU, Vulkan, disks, power)"
+        "Server      (IP, loadavg, procs, users)"
+        "Full        (45+ comprehensive modules)"
+        "Logo-Only   (0 modules - Player mode!)"
+        "Profiles    (save / load / delete config)"
+        "Display UI  (separator, key color, compact)"
+        "Back to Main Menu"
+      )
+      local -a p_cols=("$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_CYAN_B" "$C_YELLOW_B" "$C_MAGENTA_B" "$C_RED_B")
+      local pi=0
+      for ((pi=0; pi<11; pi++)); do
+        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${pi}"
+        if [ "$pi" -eq "$sel" ]; then
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${p_cols[$pi]}${p_keys[$pi]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${p_lbls[$pi]}${C_RST}"
+        else
+          _f_gpad "  ${p_cols[$pi]}${p_keys[$pi]})${C_RST}  ${p_lbls[$pi]}"
+        fi
+      done
+      _f_gpad ""
+      _f_gpad ""
     fi
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    local act_r="$_FRAME_ROW"
-    _hit_add "$act_r" 2 12  "act:c"
-    _hit_add "$act_r" 13 28 "act:r"
-    _hit_add "$act_r" 29 38 "act:d"
-    _hit_add "$act_r" 39 49 "act:x"
-    _hit_add "$act_r" 50 59 "act:l"
-    _f_gpad "${C_GREEN_B}c${C_RST}) Create   ${C_GREEN_B}r/Enter${C_RST}) Restore   ${C_CYAN_B}d${C_RST}) Diff   ${C_RED_B}x${C_RST}) Remove   ${C_YELLOW_B}l${C_RST}) Clean"
+
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    elif [ "$tab" -eq 1 ]; then
+      _frame_add "  ${C_DIM}[Enter/e] Text  [[/]] Move  [x] Rm  [m] Prop  [a] Add  [c] Clear  [Tab] Cat  [v] View  [q] Back${C_RST}"
+    elif [ "$tab" -eq 2 ]; then
+      _frame_add "  ${C_DIM}[Space/Click] Toggle  [Enter/e] Text  [r] Auto  [c] Clear  [0] Defaults  [Tab] Presets  [v] View${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/↑↓] Select  [c] Create  [Enter/r] Restore  [d] Diff  [x/Del] Delete  [q] Back${C_RST}"
-    fi
-    _frame_flush
-
-    _read_key
-    toast=""
-    if [ "$_KEY" = "MOUSE_CLICK" ]; then
-      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-        case "$_HIT_MATCH" in
-          row:*)
-            local crow="${_HIT_MATCH#row:}"
-            if [ "$crow" -eq "$sel" ]; then _KEY="r"; else sel="$crow"; continue; fi ;;
-          act:*) _KEY="${_HIT_MATCH#act:}" ;;
-        esac
-      else
-        continue
-      fi
-    fi
-    case "$_KEY" in
-      RESIZE) continue ;;
-      UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )) ;;
-      HOME|g)   sel=0 ;;
-      END|G)    [ "$total" -gt 0 ] && sel=$((total - 1)) ;;
-      c|C|1)
-        _cursor_show
-        local name=""
-        read -r -p "Backup name (enter for timestamp): " name </dev/tty
-        backup_config "$name" >/dev/null 2>&1 || true
-        toast="Backup created${name:+: $name}"
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      r|R|ENTER|3)
-        if [ "$total" -gt 0 ]; then
-          local bn="${files[$sel]##*/}"
-          bn="${bn%.jsonc}"
-          restore_config "$bn" >/dev/null 2>&1 || true
-          toast="Restored backup: ${bn}"
-        fi ;;
-      d|D)
-        if [ "$total" -gt 0 ]; then
-          _cursor_show
-          printf '\033[2J\033[H'
-          local bn="${files[$sel]##*/}"
-          bn="${bn%.jsonc}"
-          echo -e "${C_CYAN_B}Diff against backup: $bn${C_RST}"
-          echo ""
-          diff_config "$bn"
-          echo ""
-          _tui_pause
-          printf '\033[2J\033[H'
-        fi ;;
-      x|X|DELETE|BACKSPACE|4)
-        if [ "$total" -gt 0 ]; then
-          local bn="${files[$sel]##*/}"
-          bn="${bn%.jsonc}"
-          remove_backup "$bn" >/dev/null 2>&1 || true
-          toast="Deleted backup: ${bn}"
-          dirty=1
-        fi ;;
-      l|L)
-        _cursor_show
-        local days=""
-        read -r -p "Remove backups older than how many days? (default 30): " days </dev/tty
-        clean_backups "${days:-30}"
-        _tui_pause
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      MOUSE_RIGHT|q|Q|5|ESC)
-        _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Presets & Profiles ──────────────────────────────────
-tui_presets() {
-  local sel=0 count=9 dirty=1 mod_count="0" toast=""
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      mod_count=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
-      dirty=0
-    fi
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Module Presets & Profiles  ${C_DIM}(${mod_count} mods)${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add ""
-    _f_item 0 "$sel" "1" "Default   (18 balanced modules)"
-    _f_item 1 "$sel" "2" "Minimal   (11 core essentials)"
-    _f_item 2 "$sel" "3" "Neofetch  (classic neofetch layout)"
-    _f_item 3 "$sel" "4" "Hardware  (CPU, GPU, Vulkan, disks, power)"
-    _f_item 4 "$sel" "5" "Server    (headless: IP, loadavg, procs, users)"
-    _f_item 5 "$sel" "6" "Full      (45+ comprehensive modules)"
-    _f_item 6 "$sel" "7" "Logo-Only / Player (0 modules - just your logo or video!)" 3
-    _f_item 7 "$sel" "8" "Save / Load named profile" 3
-    _f_item 8 "$sel" "9" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Click/Enter] Apply  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [1-9/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Apply  [y] Display Settings  [v] Preview  [z] Undo  [Tab] Active  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
     local act=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          tab:*) tab="${_HIT_MATCH#tab:}"; sel=0; continue ;;
+          row:*)
+            local crow="${_HIT_MATCH#row:}"
+            if [ "$tab" -eq 1 ]; then
+              if [ "$crow" -eq "$sel" ]; then _KEY="e"; else sel="$crow"; continue; fi
+            elif [ "$tab" -eq 2 ]; then
+              sel="$crow"; _KEY="SPACE"
+            else
+              sel="$crow"; _KEY="ENTER"
+            fi ;;
+        esac
+      else
+        continue
+      fi
+    fi
+
     case "$_KEY" in
-      RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
-      HOME|g)   sel=0; continue ;;
-      END|G)    sel=$((count - 1)); continue ;;
-      MOUSE_CLICK)
-        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-          case "$_HIT_MATCH" in
-            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
-          esac
-        else
-          continue
-        fi ;;
-      ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|9|0|v|V|z|Z|q|Q) act="$_KEY" ;;
-      MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *)        continue ;;
+      RESIZE) continue ;;
+      TAB) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      SHIFT_TAB) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
+      LEFT|h) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
+      RIGHT|l) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )); continue ;;
+      PGUP) [ "$total" -gt 0 ] && { sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0; }; continue ;;
+      PGDN) [ "$total" -gt 0 ] && { sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)); }; continue ;;
+      HOME|g) sel=0; continue ;;
+      END|G)  [ "$total" -gt 0 ] && sel=$((total - 1)); continue ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
+      y|Y) tui_display; dirty=1; printf '\033[2J\033[H'; continue ;;
+      MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
     esac
-    case "$act" in
-      1) apply_preset default >/dev/null 2>&1 || true; toast="Applied preset: default (press [v] to preview)"; dirty=1 ;;
-      2) apply_preset minimal >/dev/null 2>&1 || true; toast="Applied preset: minimal (press [v] to preview)"; dirty=1 ;;
-      3) apply_preset neofetch >/dev/null 2>&1 || true; toast="Applied preset: neofetch (press [v] to preview)"; dirty=1 ;;
-      4) apply_preset hardware >/dev/null 2>&1 || true; toast="Applied preset: hardware (press [v] to preview)"; dirty=1 ;;
-      5) apply_preset server >/dev/null 2>&1 || true; toast="Applied preset: server (press [v] to preview)"; dirty=1 ;;
-      6) apply_preset full >/dev/null 2>&1 || true; toast="Applied preset: full (press [v] to preview)"; dirty=1 ;;
-      7) apply_preset logo-only >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active (0 info modules)!"; dirty=1 ;;
-      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
-      8)
-        _cursor_show
-        manage_profile list
-        echo ""
-        local pcmd="" pname=""
-        read -r -p "Action (save/load/delete): " pcmd </dev/tty
-        if [ -n "$pcmd" ]; then
-          read -r -p "Profile name: " pname </dev/tty
-          [ -n "$pname" ] && manage_profile "$pcmd" "$pname" || true
-          _tui_pause
-          dirty=1
-        fi
-        printf '\033[2J\033[H' ;;
-      9|0|q|Q) _cursor_show; break ;;
-    esac
+
+    if [ "$tab" -eq 1 ]; then
+      case "$_KEY" in
+        "["|u|U|SHIFT_UP)
+          if [ "$active_total" -gt 0 ] && [ "$sel" -gt 0 ]; then
+            swap_module_idx "$sel" $((sel - 1))
+            sel=$((sel - 1))
+            dirty=1
+          fi ;;
+        "]"|d|D|SHIFT_DOWN)
+          if [ "$active_total" -gt 0 ] && [ "$sel" -lt $((active_total - 1)) ]; then
+            swap_module_idx "$sel" $((sel + 1))
+            sel=$((sel + 1))
+            dirty=1
+          fi ;;
+        e|E|ENTER)
+          if [ "$active_total" -gt 0 ]; then
+            _cursor_show
+            local emod="${mods[$sel]}" etxt=""
+            if [ "$emod" = "separator" ]; then
+              read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Divider string for 'separator' (e.g. '═', '─', '=', 'auto', 'off'): ")" etxt </dev/tty
+            elif [ "$emod" = "colors" ]; then
+              read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Symbol for 'colors' (block, circle, diamond, triangle, star, auto, off): ")" etxt </dev/tty
+            else
+              read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom text for '${emod}' (or 'auto' to reset, 'off' to remove): ")" etxt </dev/tty
+            fi
+            if [ -n "$etxt" ]; then
+              quick_module_cmd "$emod" "$etxt" >/dev/null 2>&1 || true
+              toast="Updated ${emod} -> ${etxt}"
+              dirty=1
+            fi
+            printf '\033[2J\033[H'
+          fi ;;
+        m|M)
+          if [ "$active_total" -gt 0 ]; then
+            _cursor_show
+            local pmod="${mods[$sel]}" pkey="" pval=""
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} JSON property key for '${pmod}' (e.g. key, format, keyColor): ")" pkey </dev/tty
+            if [ -n "$pkey" ]; then
+              read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Value for '${pmod}.${pkey}': ")" pval </dev/tty
+              if [ -n "$pval" ]; then
+                set_module "$pmod" "$pkey" "$pval" >/dev/null 2>&1 || true
+                toast="Set ${pmod}.${pkey} = ${pval}"
+                dirty=1
+              fi
+            fi
+            printf '\033[2J\033[H'
+          fi ;;
+        r|R)
+          if [ "$active_total" -gt 0 ]; then
+            local rmod="${mods[$sel]}"
+            reset_module "$rmod" >/dev/null 2>&1 || true
+            toast="Reset ${rmod} to auto"
+            dirty=1
+          fi ;;
+        c|C)
+          clear_all_modules >/dev/null 2>&1 || true
+          toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
+          dirty=1 ;;
+        0)
+          apply_preset default >/dev/null 2>&1 || true
+          toast="Restored default modules"
+          dirty=1 ;;
+        a|A)
+          _cursor_show
+          local new_m=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Module name to add (e.g. os, title, cpu, colors, battery): ")" new_m </dev/tty
+          if [ -n "$new_m" ]; then
+            add_module "$new_m" >/dev/null 2>&1 || true
+            toast="Added: ${new_m}"
+            dirty=1
+          fi
+          printf '\033[2J\033[H' ;;
+        x|X|SPACE|BACKSPACE|DELETE)
+          if [ "$active_total" -gt 0 ]; then
+            local rem="${mods[$sel]}"
+            remove_module "$rem" >/dev/null 2>&1 || true
+            toast="Removed: ${rem}"
+            dirty=1
+          fi ;;
+      esac
+    elif [ "$tab" -eq 2 ]; then
+      case "$_KEY" in
+        ENTER|e|E)
+          _cursor_show
+          local em="${c_names[$sel]}" et=""
+          if [ "$em" = "break" ]; then
+            if [ "${c_state[$sel]}" -eq 1 ]; then
+              quick_module_cmd "$em" off >/dev/null 2>&1 || true
+              toast="Removed module: ${em}"
+            else
+              quick_module_cmd "$em" on >/dev/null 2>&1 || true
+              toast="Added module: ${em}"
+            fi
+            dirty=1
+          elif [ "$em" = "separator" ]; then
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Divider string for 'separator' (e.g. '═', '─', '=', 'auto', 'off'): ")" et </dev/tty
+            [ -n "$et" ] && { quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true; toast="Updated separator -> ${et}"; dirty=1; }
+          elif [ "$em" = "colors" ]; then
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Symbol for 'colors' (block, circle, diamond, triangle, star, auto, off): ")" et </dev/tty
+            [ -n "$et" ] && { quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true; toast="Updated colors -> ${et}"; dirty=1; }
+          else
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom text for '${em}' (or 'auto' to reset, 'off' to remove): ")" et </dev/tty
+            [ -n "$et" ] && { quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true; toast="Updated ${em} -> ${et}"; dirty=1; }
+          fi
+          printf '\033[2J\033[H' ;;
+        t|T|SPACE)
+          local tm="${c_names[$sel]}"
+          if [ "${c_state[$sel]}" -eq 1 ]; then
+            quick_module_cmd "$tm" off >/dev/null 2>&1 || true
+            toast="Removed module: ${tm}"
+          else
+            quick_module_cmd "$tm" on >/dev/null 2>&1 || true
+            toast="Enabled module: ${tm}"
+          fi
+          dirty=1 ;;
+        r|R)
+          local rm="${c_names[$sel]}"
+          quick_module_cmd "$rm" auto >/dev/null 2>&1 || true
+          toast="Reset ${rm} to auto-detect"
+          dirty=1 ;;
+        x|X|DELETE|BACKSPACE)
+          local xm="${c_names[$sel]}"
+          quick_module_cmd "$xm" off >/dev/null 2>&1 || true
+          toast="Removed module: ${xm}"
+          dirty=1 ;;
+        c|C)
+          clear_all_modules >/dev/null 2>&1 || true
+          toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
+          dirty=1 ;;
+        d|D|0)
+          apply_preset default >/dev/null 2>&1 || true
+          toast="Restored default modules"
+          dirty=1 ;;
+      esac
+    else
+      case "$_KEY" in
+        ENTER)
+          case "$sel" in
+            0) act=1 ;; 1) act=2 ;; 2) act=3 ;; 3) act=4 ;; 4) act=5 ;;
+            5) act=6 ;; 6) act=7 ;; 7) act=8 ;; 8) act=9 ;; 9) act="y" ;; 10) act=0 ;;
+          esac ;;
+        1|2|3|4|5|6|7|8|9|0) act="$_KEY" ;;
+      esac
+      case "$act" in
+        1) apply_preset default >/dev/null 2>&1 || true; toast="Applied preset: default"; dirty=1 ;;
+        2) apply_preset minimal >/dev/null 2>&1 || true; toast="Applied preset: minimal"; dirty=1 ;;
+        3) apply_preset pfetch >/dev/null 2>&1 || true; toast="Applied preset: pfetch"; dirty=1 ;;
+        4) apply_preset neofetch >/dev/null 2>&1 || true; toast="Applied preset: neofetch"; dirty=1 ;;
+        5) apply_preset hardware >/dev/null 2>&1 || true; toast="Applied preset: hardware"; dirty=1 ;;
+        6) apply_preset server >/dev/null 2>&1 || true; toast="Applied preset: server"; dirty=1 ;;
+        7) apply_preset full >/dev/null 2>&1 || true; toast="Applied preset: full"; dirty=1 ;;
+        8) apply_preset logo-only >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active!"; dirty=1 ;;
+        9)
+          _cursor_show
+          printf '\033[2J\033[H'
+          manage_profile list
+          echo ""
+          local pcmd="" pname=""
+          read -r -p "Action (save / load / delete): " pcmd </dev/tty
+          if [ -n "$pcmd" ]; then
+            read -r -p "Profile name: " pname </dev/tty
+            [ -n "$pname" ] && manage_profile "$pcmd" "$pname" || true
+            _tui_pause
+            dirty=1
+          fi
+          printf '\033[2J\033[H' ;;
+        y) tui_display; dirty=1; printf '\033[2J\033[H' ;;
+        0) _cursor_show; break ;;
+      esac
+    fi
   done
 }
+
+# Backwards-compatible aliases for legacy module & preset menus
+tui_modules()        { tui_module_studio "${1:-1}"; }
+tui_modules_visual() { tui_module_studio 1; }
+tui_module_picker()  { tui_module_studio 2; }
+tui_quick_module()   { tui_module_studio 2; }
+tui_presets()        { tui_module_studio 3; }
+
+# ── TUI Unified System, Backups & Recovery Hub ────────────────
+tui_system_hub() {
+  local tab="${1:-1}"
+  [[ "$tab" =~ ^[123]$ ]] || tab=1
+  local sel=0 dirty=1 toast=""
+  local st_cfg="" st_logo="" st_img="" st_os="" st_ldir="" st_mods="" st_mcnt="0"
+  local -a st_crows=()
+  local -a b_files=()
+  local b_total=0
+
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      st_cfg="$CONFIG_FILE"
+      [ "${#st_cfg}" -gt 43 ] && st_cfg="...${st_cfg:$((${#st_cfg}-40))}"
+      st_logo=$(get_logo 2>/dev/null || echo "auto")
+      st_logo="${st_logo##*/}"
+      [ "${#st_logo}" -gt 24 ] && st_logo="${st_logo:0:21}..."
+      st_img=$(get_image 2>/dev/null || echo "disabled")
+      [ "${#st_img}" -gt 16 ] && st_img="${st_img:0:13}..."
+      st_os=$(get_osname 2>/dev/null || echo "auto")
+      [ "${#st_os}" -gt 43 ] && st_os="${st_os:0:40}..."
+      st_ldir="$LOGOS_DIR"
+      [ "${#st_ldir}" -gt 43 ] && st_ldir="...${st_ldir:$((${#st_ldir}-40))}"
+      st_mods=$(list_modules 2>/dev/null | tr '\n' ' ')
+      st_mods="${st_mods%"${st_mods##*[![:space:]]}"}"
+      st_mcnt=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
+      [ "${#st_mods}" -gt 38 ] && st_mods="${st_mods:0:35}..."
+
+      st_crows=()
+      local cols="" line=""
+      cols=$(get_colors 2>/dev/null || true)
+      if [ -n "$cols" ]; then
+        local sw_line=""
+        while IFS= read -r line; do
+          local slot="${line%%:*}"
+          local val="${line#*: }"
+          sw_line+="${slot}:$(_hex_swatch "$val") "
+        done <<< "$cols"
+        st_crows=("$sw_line")
+      fi
+
+      mkdir -p "$BACKUP_DIR"
+      shopt -s nullglob; b_files=("$BACKUP_DIR"/*.jsonc); shopt -u nullglob
+      b_total=${#b_files[@]}
+      dirty=0
+    fi
+
+    local total=6
+    [ "$tab" -eq 2 ] && total="$b_total"
+    if [ "$total" -gt 0 ]; then
+      [ "$sel" -ge "$total" ] && sel=$((total - 1))
+      [ "$sel" -lt 0 ] && sel=0
+    else
+      sel=0
+    fi
+
+    local t1="${C_DIM}  Status/Doctor ${C_RST}"
+    local t2="${C_DIM}  Backups/Diff  ${C_RST}"
+    local t3="${C_DIM}  Reset & Undo  ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Status/Doctor ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ Backups/Diff  ${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_RED_B}${C_BOLD}▸ Reset & Undo  ${C_RST}"
+
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}System, Backups & Recovery Hub  ${C_DIM}${VERSION}${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    local tab_row="$_FRAME_ROW"
+    _hit_add "$tab_row" 2  19 "tab:1"
+    _hit_add "$tab_row" 20 37 "tab:2"
+    _hit_add "$tab_row" 38 57 "tab:3"
+    _f_row "  ${t1} ${t2} ${t3}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+
+    if [ "$tab" -eq 1 ]; then
+      _f_gpad "${C_DIM}Config:${C_RST}    ${st_cfg}"
+      _f_gpad "${C_DIM}Logo:${C_RST}      ${C_WHITE}${st_logo}${C_RST} ${C_DIM}(${st_img})${C_RST}"
+      _f_gpad "${C_DIM}OS Name:${C_RST}   ${st_os}"
+      _f_gpad "${C_DIM}Logos Dir:${C_RST} ${st_ldir}"
+      if [ "${#st_crows[@]}" -gt 0 ]; then
+        _f_gpad "${C_DIM}Colors:${C_RST}    ${st_crows[0]}"
+      else
+        _f_gpad "${C_DIM}Colors:${C_RST}    ${C_DIM}(default logo palette)${C_RST}"
+      fi
+      _f_gpad "${C_DIM}Mods (${st_mcnt}):${C_RST} ${st_mods:-"(none - Logo-Only)"}"
+      _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+      local -a d_keys=("d" "f" "e" "b" "v" "0")
+      local -a d_lbls=(
+        "Run Doctor Diagnostics (ff doctor)"
+        "Run Doctor Auto-Repair (ff doctor --fix)"
+        "Edit config.jsonc in \$EDITOR (validated)"
+        "Benchmark Fastfetch Startup Speed"
+        "Live Fastfetch Preview"
+        "Back to Main Menu"
+      )
+      local -a d_cols=("$C_CYAN_B" "$C_GREEN_B" "$C_YELLOW_B" "$C_MAGENTA_B" "$C_CYAN_B" "$C_RED_B")
+      local di=0
+      for ((di=0; di<6; di++)); do
+        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${di}"
+        if [ "$di" -eq "$sel" ]; then
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${d_cols[$di]}${d_keys[$di]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${d_lbls[$di]}${C_RST}"
+        else
+          _f_gpad "  ${d_cols[$di]}${d_keys[$di]})${C_RST}  ${d_lbls[$di]}"
+        fi
+      done
+    elif [ "$tab" -eq 2 ]; then
+      local win=10
+      if [ "$b_total" -eq 0 ]; then
+        _f_gpad "${C_DIM}No backups yet - press [c] to create one${C_RST}"
+        local j=0
+        for ((j=1; j<win; j++)); do
+          _f_gpad ""
+        done
+      else
+        local start=0 end=0 i=0
+        if [ "$b_total" -gt "$win" ]; then
+          start=$(( sel - win / 2 ))
+          [ "$start" -lt 0 ] && start=0
+          [ $((start + win)) -gt "$b_total" ] && start=$((b_total - win))
+        fi
+        end=$(( start + win - 1 ))
+        [ "$end" -ge "$b_total" ] && end=$((b_total - 1))
+        for ((i=start; i<=end; i++)); do
+          local bn="${b_files[$i]##*/}"
+          bn="${bn%.jsonc}"
+          [ "${#bn}" -gt 46 ] && bn="${bn:0:43}..."
+          local num=""
+          printf -v num "%2d" $((i + 1))
+          _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+          if [ "$i" -eq "$sel" ]; then
+            _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${C_WHITE}${C_BOLD}${bn}${C_RST}"
+          else
+            _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${bn}"
+          fi
+        done
+        local pad_rows=$(( win - (end - start + 1) ))
+        local j=0
+        for ((j=0; j<pad_rows; j++)); do
+          _f_gpad ""
+        done
+      fi
+      _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+      local act_r="$_FRAME_ROW"
+      _hit_add "$act_r" 2 12  "act:c"
+      _hit_add "$act_r" 13 28 "act:r"
+      _hit_add "$act_r" 29 38 "act:d"
+      _hit_add "$act_r" 39 48 "act:x"
+      _hit_add "$act_r" 49 58 "act:l"
+      _f_gpad "${C_GREEN_B}c${C_RST}) Create   ${C_GREEN_B}r/Enter${C_RST}) Restore   ${C_CYAN_B}d${C_RST}) Diff   ${C_RED_B}x${C_RST}) Del   ${C_YELLOW_B}l${C_RST}) Clean"
+    else
+      local -a r_keys=("1" "2" "3" "4" "5" "0")
+      local -a r_lbls=(
+        "Undo / Redo Last Config Change (instant)"
+        "Reset a Single Module to Auto-Detect"
+        "Reset All Modules to Default Layout"
+        "Reset Entire Config to Factory Default"
+        "Auto-Repair Config & Setup (doctor --fix)"
+        "Back to Main Menu"
+      )
+      local -a r_cols=("$C_CYAN_B" "$C_YELLOW_B" "$C_YELLOW_B" "$C_RED_B" "$C_GREEN_B" "$C_RED_B")
+      local ri=0
+      for ((ri=0; ri<6; ri++)); do
+        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${ri}"
+        if [ "$ri" -eq "$sel" ]; then
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${r_cols[$ri]}${r_keys[$ri]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${r_lbls[$ri]}${C_RST}"
+        else
+          _f_gpad "  ${r_cols[$ri]}${r_keys[$ri]})${C_RST}  ${r_lbls[$ri]}"
+        fi
+      done
+      local j=0
+      for ((j=0; j<6; j++)); do
+        _f_gpad ""
+      done
+    fi
+
+    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    elif [ "$tab" -eq 1 ]; then
+      _frame_add "  ${C_DIM}[d] Doctor  [f] Fix  [e] Edit JSON  [b] Bench  [v] Preview  [Tab] Backups  [q] Back${C_RST}"
+    elif [ "$tab" -eq 2 ]; then
+      _frame_add "  ${C_DIM}[c] Create  [Enter/r] Restore  [d] Diff  [x] Del  [l] Clean  [Tab] Reset  [q] Back${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[Click/Enter] Run  [1-5] Shortcut  [z] Instant Undo  [Tab] Status  [q] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    local act=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          tab:*) tab="${_HIT_MATCH#tab:}"; sel=0; continue ;;
+          act:*) _KEY="${_HIT_MATCH#act:}" ;;
+          row:*)
+            local crow="${_HIT_MATCH#row:}"
+            if [ "$tab" -eq 2 ]; then
+              if [ "$crow" -eq "$sel" ]; then _KEY="r"; else sel="$crow"; continue; fi
+            else
+              sel="$crow"; _KEY="ENTER"
+            fi ;;
+        esac
+      else
+        continue
+      fi
+    fi
+
+    case "$_KEY" in
+      RESIZE) continue ;;
+      TAB) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      SHIFT_TAB) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
+      LEFT|h) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
+      RIGHT) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )); continue ;;
+      HOME|g) sel=0; continue ;;
+      END|G)  [ "$total" -gt 0 ] && sel=$((total - 1)); continue ;;
+      z|Z)
+        if [ -f "$UNDO_FILE" ]; then
+          undo_last >/dev/null 2>&1 || true
+          toast="Undid last config change (press [z] again to redo)"
+          dirty=1
+        else
+          toast="Nothing to undo yet"
+        fi
+        continue ;;
+      MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
+    esac
+
+    if [ "$tab" -eq 1 ]; then
+      case "$_KEY" in
+        ENTER)
+          case "$sel" in
+            0) act="d" ;; 1) act="f" ;; 2) act="e" ;; 3) act="b" ;; 4) act="v" ;; 5) act="0" ;;
+          esac ;;
+        d|D|f|F|e|E|b|B|v|V|0) act="$_KEY" ;;
+      esac
+      case "$act" in
+        d|D) _cursor_show; printf '\033[2J\033[H'; doctor || true; echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+        f|F) _cursor_show; printf '\033[2J\033[H'; doctor --fix || true; echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+        e|E)
+          local was_alt="$_ALT_ACTIVE"
+          _alt_leave; _cursor_show
+          edit_config || true
+          [ "$was_alt" -eq 1 ] && _alt_enter
+          dirty=1; printf '\033[2J\033[H' ;;
+        b|B) _cursor_show; printf '\033[2J\033[H'; bench_fastfetch 5 || true; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+        0) _cursor_show; break ;;
+      esac
+    elif [ "$tab" -eq 2 ]; then
+      case "$_KEY" in
+        c|C|1)
+          _cursor_show
+          local bname=""
+          read -r -p "Backup name (enter for timestamp): " bname </dev/tty
+          backup_config "$bname" >/dev/null 2>&1 || true
+          toast="Backup created${bname:+: $bname}"
+          dirty=1
+          printf '\033[2J\033[H' ;;
+        r|R|ENTER|3)
+          if [ "$b_total" -gt 0 ]; then
+            local bn="${b_files[$sel]##*/}"
+            bn="${bn%.jsonc}"
+            restore_config "$bn" >/dev/null 2>&1 || true
+            toast="Restored backup: ${bn}"
+            dirty=1
+          fi ;;
+        d|D)
+          if [ "$b_total" -gt 0 ]; then
+            _cursor_show; printf '\033[2J\033[H'
+            local bn="${b_files[$sel]##*/}"
+            bn="${bn%.jsonc}"
+            echo -e "${C_CYAN_B}Diff against backup: $bn${C_RST}"
+            echo ""
+            diff_config "$bn"
+            echo ""
+            _tui_pause
+            printf '\033[2J\033[H'
+          fi ;;
+        x|X|DELETE|BACKSPACE|4)
+          if [ "$b_total" -gt 0 ]; then
+            local bn="${b_files[$sel]##*/}"
+            bn="${bn%.jsonc}"
+            remove_backup "$bn" >/dev/null 2>&1 || true
+            toast="Deleted backup: ${bn}"
+            dirty=1
+          fi ;;
+        l|L)
+          _cursor_show
+          local days=""
+          read -r -p "Remove backups older than how many days? (default 30): " days </dev/tty
+          clean_backups "${days:-30}"
+          _tui_pause
+          dirty=1
+          printf '\033[2J\033[H' ;;
+        0) _cursor_show; break ;;
+      esac
+    else
+      case "$_KEY" in
+        ENTER) act=$((sel + 1)); [ "$sel" -eq 5 ] && act="0" ;;
+        1|2|3|4|5|0) act="$_KEY" ;;
+      esac
+      case "$act" in
+        1)
+          if [ -f "$UNDO_FILE" ]; then
+            undo_last >/dev/null 2>&1 || true
+            toast="Undid last config change (press 1 again to redo)"
+            dirty=1
+          else
+            toast="Nothing to undo yet"
+          fi ;;
+        2)
+          _cursor_show
+          local rname=""
+          read -r -p "Module name to reset: " rname </dev/tty
+          [ -n "$rname" ] && { reset_module "$rname"; dirty=1; _tui_pause; }
+          printf '\033[2J\033[H' ;;
+        3)
+          apply_preset default >/dev/null 2>&1 || true
+          toast="All modules restored to default"
+          dirty=1 ;;
+        4)
+          _cursor_show
+          reset_config
+          dirty=1
+          _tui_pause
+          printf '\033[2J\033[H' ;;
+        5)
+          _cursor_show; printf '\033[2J\033[H'
+          doctor --fix || true
+          echo ""
+          _tui_pause
+          dirty=1
+          printf '\033[2J\033[H' ;;
+        0) _cursor_show; break ;;
+      esac
+    fi
+  done
+}
+
+# Backwards-compatible aliases for legacy status, backup & reset menus
+tui_status() { tui_system_hub 1; }
+tui_backup() { tui_system_hub 2; }
+tui_reset()  { tui_system_hub 3; }
 
 # ── TUI Interactive Display Settings Menu ────────────────────
 tui_display() {
@@ -11685,9 +12131,9 @@ tui_display() {
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_center "${C_CYAN_B}${C_BOLD}Display & Formatting Settings${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Separator:${C_RST} ${C_WHITE}'${cur_sep}'${C_RST}   ${C_DIM}Compact:${C_RST} ${C_WHITE}${cur_comp}${C_RST}   ${C_DIM}Palette:${C_RST} ${C_WHITE}${cur_csym}${C_RST}"
-    _frame_add "  ${C_DIM}Key Color:${C_RST} ${C_CYAN}${cur_kcol}${C_RST}   ${C_DIM}Title Color:${C_RST} ${C_CYAN}${cur_tcol}${C_RST}"
-    _frame_add ""
+    _f_gpad "${C_DIM}Separator:${C_RST} ${C_WHITE}'${cur_sep}'${C_RST}  ${C_DIM}Compact:${C_RST} ${C_WHITE}${cur_comp}${C_RST}  ${C_DIM}Palette:${C_RST} ${C_WHITE}${cur_csym}${C_RST}"
+    _f_gpad "${C_DIM}Key Color:${C_RST} ${C_CYAN}${cur_kcol}${C_RST}   ${C_DIM}Title Color:${C_RST} ${C_CYAN}${cur_tcol}${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _f_item 0 "$sel" "1" "Cycle Key-Value Separator (:  ->  ::  |  >  =>)"
     _f_item 1 "$sel" "2" "Set Custom Separator String"
     _f_item 2 "$sel" "3" "Set Global Key & Title Color (blue, cyan, magenta, etc.)"
@@ -11805,129 +12251,63 @@ tui_display() {
   done
 }
 
-# ── TUI Modules Menu ────────────────────────────────────────
-tui_modules() {
-  local sel=0 count=8 dirty=1 mods_line="" toast=""
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      mods_line=$(list_modules | tr '\n' ' ')
-      mods_line="${mods_line%"${mods_line##*[![:space:]]}"}"
-      if [ -z "$mods_line" ]; then
-        mods_line="(0 modules - Logo-Only / YouTube Player mode)"
-      elif [ "${#mods_line}" -gt 46 ]; then
-        mods_line="${mods_line:0:43}..."
-      fi
-      dirty=0
-    fi
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Modules & Layout${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Active: ${mods_line}${C_RST}"
-    _frame_add ""
-    _f_item 0 "$sel" "1" "Visual Editor (reorder & remove active modules)" 3
-    _f_item 1 "$sel" "2" "Module Catalog Picker (browse 40+ modules)" 3
-    _f_item 2 "$sel" "3" "Quick-Edit Any Module Output (cpu, os, ram...)" 2
-    _f_item 3 "$sel" "4" "Display Settings (separator, color, compact)" 3
-    _f_item 4 "$sel" "5" "Presets & Profiles (minimal, logo-only, full)"
-    _f_item 5 "$sel" "6" "Clear All Modules (Logo-Only / Player mode)" 2
-    _f_item 6 "$sel" "7" "Manual Add / Remove / Set Property"
-    _f_item 7 "$sel" "0" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [d] Defaults  [z] Undo  [v] Preview  [0/q] Back${C_RST}"
-    fi
-    _frame_flush
-
-    _read_key
-    toast=""
-    local act=""
-    case "$_KEY" in
-      RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
-      HOME|g)   sel=0; continue ;;
-      END|G)    sel=$((count - 1)); continue ;;
-      MOUSE_CLICK)
-        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-          case "$_HIT_MATCH" in
-            item:*)
-              sel="${_HIT_MATCH#item:}"
-              if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
-          esac
-        else
-          continue
-        fi ;;
-      ENTER)
-        if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
-      s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H'; continue ;;
-      c|C) clear_all_modules >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active (0 modules)!"; dirty=1; continue ;;
-      d|D) apply_preset default >/dev/null 2>&1 || true; toast="Restored default modules"; dirty=1; continue ;;
-      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
-      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
-      1|2|3|4|5|6|7|0|q|Q) act="$_KEY" ;;
-      MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *)        continue ;;
-    esac
-    _cursor_show
-    case "$act" in
-      1) tui_modules_visual; dirty=1; printf '\033[2J\033[H' ;;
-      2) tui_module_picker; dirty=1; printf '\033[2J\033[H' ;;
-      3) tui_quick_module; dirty=1; printf '\033[2J\033[H' ;;
-      4) tui_display; dirty=1; printf '\033[2J\033[H' ;;
-      5) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
-      6) clear_all_modules >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active (0 modules)!"; dirty=1 ;;
-      7) local mode_m="" name="" key="" val=""
-         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Action (add / remove / move / set): ")" mode_m </dev/tty
-         case "$mode_m" in
-           add)    read -r -p "Module name: " name </dev/tty; [ -n "$name" ] && { add_module "$name"; dirty=1; _tui_pause; } ;;
-           remove|rm) read -r -p "Module name (or 'all'): " name </dev/tty; [ -n "$name" ] && { remove_module "$name"; dirty=1; _tui_pause; } ;;
-           move|mv) read -r -p "Module name: " name </dev/tty; read -r -p "Position (1-based): " val </dev/tty; [ -n "$name" ] && { move_module "$name" "$val"; dirty=1; _tui_pause; } ;;
-           set)    read -r -p "Module name: " name </dev/tty; read -r -p "Property key: " key </dev/tty; read -r -p "Value: " val </dev/tty; [ -n "$name" ] && { set_module "$name" "$key" "$val"; dirty=1; _tui_pause; } ;;
-         esac
-         printf '\033[2J\033[H' ;;
-      0|q|Q) break ;;
-    esac
-  done
-}
-
-# ── TUI Logo Menu ───────────────────────────────────────────
+# ── TUI Unified Logo, Media & Renderer Hub ──────────────────
 tui_logo() {
-  local sel=0 count=8 dirty=1 ltype="auto" lsrc="auto" lpos="left" toast=""
+  local sel=0 count=10 dirty=1 toast=""
+  local ltype="auto" lsrc="auto" lpos="left" cur_img="disabled" term_short="Standard (chafa)"
+  if in_kitty; then
+    term_short="Kitty$(has_kitten && echo ' + icat (GIFs)' || echo ' native')"
+  fi
+
+  local -a labels=(
+    "Open Logo Gallery (built-in + custom logos)"
+    "Set Logo, Image, GIF, Video, or YouTube URL"
+    "Search & Browse YouTube Videos (interactive)"
+    "Play Animated GIF / Video Preview in Logo Area"
+    "Cycle Renderer (Auto / Kitty / Chafa / Raw / ASCII)"
+    "Resize or Auto-Fit Media (width / WxH / fit)"
+    "Set Logo Position & Padding (left / top / right)"
+    "Roll a Random Built-in Logo"
+    "Auto-Detect OS Logo (or reset to ASCII)"
+    "Back to Main Menu"
+  )
+  local -a keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "0")
+  local -a cols=("$C_CYAN_B" "$C_GREEN_B" "$C_CYAN_B" "$C_MAGENTA_B" "$C_YELLOW_B" "$C_GREEN_B" "$C_GREEN_B" "$C_CYAN_B" "$C_YELLOW_B" "$C_RED_B")
+
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
       IFS=$'\t' read -r ltype lsrc lpos < <(jq_read -r '[.logo.type // "auto", (if (.logo.source // "") == "" then "auto" else .logo.source end), .logo.position // "left"] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tauto\tleft')
+      cur_img=$(get_image 2>/dev/null || echo "disabled")
       dirty=0
     fi
     local ldisp="${lsrc##*/}"
-    [ "${#ldisp}" -gt 28 ] && ldisp="${ldisp:0:25}..."
+    [ "${#ldisp}" -gt 24 ] && ldisp="${ldisp:0:21}..."
+    local cimg_s="$cur_img"
+    [ "${#cimg_s}" -gt 14 ] && cimg_s="${cimg_s:0:11}..."
+
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Logo & Media${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Logo, Media & Renderer Hub${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Current: ${C_WHITE}${ldisp}${C_RST}  ${C_DIM}(${ltype}, pos: ${lpos})${C_RST}"
-    _frame_add ""
-    _f_item 0 "$sel" "1" "Open Logo Gallery (built-in + custom logos)" 3
-    _f_item 1 "$sel" "2" "Set Logo by Name, File Path, GIF, or YouTube URL"
-    _f_item 2 "$sel" "3" "Search & Browse YouTube Videos (interactive)" 3
-    _f_item 3 "$sel" "4" "Roll a Random Built-in Logo"
-    _f_item 4 "$sel" "5" "Set Logo Position (left / top / right)"
-    _f_item 5 "$sel" "6" "Set Logo Padding (right or top right left)"
-    _f_item 6 "$sel" "7" "Auto-detect OS Logo (or type 'none' to hide)"
-    _f_item 7 "$sel" "0" "Back" 1
-    _frame_add ""
+    _f_gpad "${C_DIM}Logo:${C_RST} ${C_WHITE}${ldisp}${C_RST} ${C_DIM}(${ltype}, pos:${lpos})${C_RST}"
+    _f_gpad "${C_DIM}Mode:${C_RST} ${C_CYAN}${cimg_s}${C_RST}  ${C_DIM}|  Term:${C_RST} ${term_short}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    local i=0
+    for ((i=0; i<count; i++)); do
+      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+      if [ "$i" -eq "$sel" ]; then
+        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${cols[$i]}${keys[$i]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${labels[$i]}${C_RST}"
+      else
+        _f_gpad "  ${cols[$i]}${keys[$i]})${C_RST}  ${labels[$i]}"
+      fi
+    done
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-7/0/q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [v] Preview  [r] Rand Logo  [z] Undo  [0/q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -11943,28 +12323,32 @@ tui_logo() {
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
-            item:*)
-              sel="${_HIT_MATCH#item:}"
-              if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
+            row:*)
+              sel="${_HIT_MATCH#row:}"
+              if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
           esac
         else
           continue
         fi ;;
       ENTER)
-        if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
-      1|2|3|4|5|6|7|0|v|V|q|Q) act="$_KEY" ;;
+        if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      r|R) act="8" ;;
+      v|V|z|Z|1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *)        continue ;;
+      *) continue ;;
     esac
+
     case "$act" in
       1) gallery; dirty=1; printf '\033[2J\033[H' ;;
       2)
         _cursor_show
-        local name=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file in logos dir, YouTube URL, or 'none': ")" name </dev/tty
+        local name="" resolved=""
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file/GIF/video path, YouTube URL, or 'none': ")" name </dev/tty
         if [ -n "$name" ]; then
           if [[ "$name" =~ ^https?:// ]] && [[ "$name" == *"youtu"* ]]; then
             set_youtube_logo "$name" || true
+          elif resolved=$(_resolve_logo_file "$name" 1 2>/dev/null); then
+            set_logo "$resolved"
           else
             set_logo "$name"
           fi
@@ -11973,161 +12357,61 @@ tui_logo() {
         printf '\033[2J\033[H' ;;
       3) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
       4)
-        local picked=""
-        picked=$(set_random_logo 2>&1 | head -n 1 || true)
-        toast="${picked:-Rolled random logo} (press [v] to preview)"
-        dirty=1 ;;
-      5)
-        _cursor_show
-        local pos=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Position (left / top / right): ")" pos </dev/tty
-        [ -n "$pos" ] && { set_logo_position "$pos" || true; dirty=1; _tui_pause; }
-        printf '\033[2J\033[H' ;;
-      6)
-        _cursor_show
-        local p1="" p2="" p3=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Padding (e.g. '4' or '1 4 2' or 'reset'): ")" p1 p2 p3 </dev/tty
-        [ -n "$p1" ] && { set_logo_padding "$p1" "$p2" "$p3" || true; dirty=1; _tui_pause; }
-        printf '\033[2J\033[H' ;;
-      7)
-        set_logo "auto" >/dev/null 2>&1 || true
-        toast="Logo reset to auto-detect"
-        dirty=1 ;;
-      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      0|q|Q) _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Image & GIF Rendering Menu (Simplified, Zero Confusion) ─
-tui_chafa() {
-  local sel=0 count=7 dirty=1 cur_img="" cur_src="" term_lbl="" toast=""
-  if in_kitty; then
-    term_lbl="Kitty protocol$(has_kitten && echo ' + kitten icat (GIFs ready)' || echo ' (Ghostty/WezTerm/Konsole)')"
-  else
-    term_lbl="Standard terminal (chafa)"
-  fi
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      cur_img=$(get_image 2>/dev/null || echo "disabled")
-      cur_src=$(get_logo 2>/dev/null || echo "auto")
-      cur_src="${cur_src##*/}"
-      [ "${#cur_src}" -gt 24 ] && cur_src="${cur_src:0:21}..."
-      dirty=0
-    fi
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Images, GIFs & Videos${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Mode: ${cur_img}  |  File: ${cur_src}${C_RST}"
-    _frame_add "  ${C_DIM}Term: ${term_lbl}${C_RST}"
-    _frame_add ""
-    _f_item 0 "$sel" "1" "Set image, GIF, WebP, or video logo (auto-picks best)" 3
-    _f_item 1 "$sel" "2" "Use Kitty native graphics (high-res, GIFs & videos)"
-    _f_item 2 "$sel" "3" "Use Chafa (works in any terminal)"
-    _f_item 3 "$sel" "4" "Preview animated GIF/video in logo area" 3
-    _f_item 4 "$sel" "5" "Resize / auto-fit media (keeps aspect ratio)"
-    _f_item 5 "$sel" "6" "Disable image/video rendering (back to ASCII)" 2
-    _f_item 6 "$sel" "7" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-7/q] Shortcut${C_RST}"
-    fi
-    _frame_flush
-
-    _read_key
-    toast=""
-    local act=""
-    case "$_KEY" in
-      RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
-      HOME|g)   sel=0; continue ;;
-      END|G)    sel=$((count - 1)); continue ;;
-      MOUSE_CLICK)
-        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-          case "$_HIT_MATCH" in
-            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
-          esac
-        else
-          continue
-        fi ;;
-      ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|v|V|q|Q|b|B) act="$_KEY" ;;
-      MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *)        continue ;;
-    esac
-    case "$act" in
-      1)
-        _cursor_show
-        local img="" resolved=""
-        read -r -p "Image, GIF, WebP, or video (path or name in logos folder): " img </dev/tty
-        if [ -n "$img" ]; then
-          if resolved=$(_resolve_logo_file "$img" 1); then
-            set_logo "$resolved"
-            dirty=1
-            _tui_pause
-          else
-            echo -e "${C_RED}File not found: $img${C_RST}"
-            _tui_pause
-          fi
-        fi
-        printf '\033[2J\033[H' ;;
-      2)
-        _cursor_show
-        local existing="" resolved=""
-        existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-        [ -n "$existing" ] && resolved=$(_resolve_logo_file "$existing" 1 2>/dev/null || true)
-        [ -n "$resolved" ] && existing="$resolved"
-        if [ -z "$existing" ] || ! is_media_ext "$existing"; then
-          local img="" rimg=""
-          read -r -p "Image, GIF, or video for Kitty (or Enter to just switch mode): " img </dev/tty
-          if [ -n "$img" ] && rimg=$(_resolve_logo_file "$img" 1); then
-            set_kitty on "$rimg"
-          else
-            set_kitty on
-          fi
-        else
-          set_kitty on
-        fi
-        dirty=1
-        _tui_pause
-        printf '\033[2J\033[H' ;;
-      3)
-        _cursor_show
-        local existing="" resolved=""
-        existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-        [ -n "$existing" ] && resolved=$(_resolve_logo_file "$existing" 1 2>/dev/null || true)
-        [ -n "$resolved" ] && existing="$resolved"
-        if [ -z "$existing" ] || ! is_media_ext "$existing"; then
-          local img="" rimg=""
-          read -r -p "Image, GIF, or video for Chafa (or Enter to just switch mode): " img </dev/tty
-          if [ -n "$img" ] && rimg=$(_resolve_logo_file "$img" 1); then
-            set_chafa on "$rimg"
-          else
-            set_chafa on
-          fi
-        else
-          set_chafa on
-        fi
-        dirty=1
-        _tui_pause
-        printf '\033[2J\033[H' ;;
-      4)
         _cursor_show; printf '\033[2J\033[H'
         play_gif_fetch || true
         echo ""
         _tui_pause
+        dirty=1
         printf '\033[2J\033[H' ;;
       5)
+        local existing="" resolved=""
+        existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+        [ -n "$existing" ] && resolved=$(_resolve_logo_file "$existing" 1 2>/dev/null || true)
+        [ -n "$resolved" ] && existing="$resolved"
+        case "$ltype" in
+          auto|builtin|file|none)
+            if [ -n "$existing" ] && is_media_ext "$existing"; then
+              if in_kitty; then
+                set_kitty on >/dev/null 2>&1 || true
+                toast="Renderer: Kitty native graphics"
+              else
+                set_chafa on >/dev/null 2>&1 || true
+                toast="Renderer: Chafa (terminal image mode)"
+              fi
+            else
+              _cursor_show
+              local img="" rimg=""
+              read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Image/GIF/video to enable Kitty/Chafa renderer (or Enter to toggle mode): ")" img </dev/tty
+              if [ -n "$img" ] && rimg=$(_resolve_logo_file "$img" 1); then
+                set_logo "$rimg" >/dev/null 2>&1 || true
+                toast="Media logo set (auto-picked renderer)"
+              elif in_kitty; then
+                set_kitty on >/dev/null 2>&1 || true
+                toast="Renderer: Kitty native graphics"
+              else
+                set_chafa on >/dev/null 2>&1 || true
+                toast="Renderer: Chafa"
+              fi
+              printf '\033[2J\033[H'
+            fi ;;
+          kitty|kitty-direct|kitty-icat)
+            set_chafa on >/dev/null 2>&1 || true
+            toast="Renderer: Chafa (universal terminal)" ;;
+          chafa)
+            set_chafa raw >/dev/null 2>&1 || true
+            toast="Renderer: Chafa Raw (full palette)" ;;
+          chafaRaw)
+            set_chafa off >/dev/null 2>&1 || true
+            toast="Renderer: ASCII / Auto (image disabled)" ;;
+          *)
+            set_chafa off >/dev/null 2>&1 || true
+            toast="Renderer: Auto / ASCII" ;;
+        esac
+        dirty=1 ;;
+      6)
         _cursor_show
         local sz=""
-        read -r -p "Width in cols (e.g. 32), WxH box (e.g. 36x18), or Enter to auto-fit: " sz </dev/tty
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Width in cols (e.g. 32), WxH box (e.g. 36x18), or Enter to auto-fit: ")" sz </dev/tty
         if [ -z "$sz" ]; then
           set_logo_fit
         elif is_numeric "$sz"; then
@@ -12135,18 +12419,35 @@ tui_chafa() {
         else
           set_logo_size "$sz"
         fi
-        dirty=1
-        _tui_pause
+        dirty=1; _tui_pause
         printf '\033[2J\033[H' ;;
-      6)
-        set_chafa off >/dev/null 2>&1 || true
-        toast="Image rendering disabled (back to ASCII)"
+      7)
+        _cursor_show
+        local pos="" p1="" p2="" p3=""
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Position (left / top / right, Enter to keep '${lpos}'): ")" pos </dev/tty
+        [ -n "$pos" ] && { set_logo_position "$pos" || true; dirty=1; }
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Padding (e.g. '4', '1 4 2', 'reset', or Enter to skip): ")" p1 p2 p3 </dev/tty
+        [ -n "$p1" ] && { set_logo_padding "$p1" "$p2" "$p3" || true; dirty=1; }
+        toast="Updated position/padding"
+        printf '\033[2J\033[H' ;;
+      8)
+        local picked=""
+        picked=$(set_random_logo 2>&1 | head -n 1 || true)
+        toast="${picked:-Rolled random logo} (press [v] to preview)"
+        dirty=1 ;;
+      9)
+        set_logo "auto" >/dev/null 2>&1 || true
+        toast="Logo reset to auto-detect (ASCII)"
         dirty=1 ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      7|q|Q|b|B) _cursor_show; break ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
+      0|q|Q) _cursor_show; break ;;
     esac
   done
 }
+
+# Backwards-compatible alias for legacy image/chafa menu
+tui_chafa() { tui_logo; }
 
 # ── TUI OS Name Menu ────────────────────────────────────────
 tui_osname() {
@@ -12162,8 +12463,10 @@ tui_osname() {
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_center "${C_CYAN_B}${C_BOLD}OS Name & Info Header${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Current OS line: ${cur_os}${C_RST}"
-    _frame_add ""
+    local os_disp="$cur_os"
+    [ "${#os_disp}" -gt 37 ] && os_disp="${os_disp:0:34}..."
+    _f_gpad "${C_DIM}Current OS line: ${C_WHITE}${os_disp}${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _f_item 0 "$sel" "1" "Set custom OS name"
     _f_item 1 "$sel" "2" "Roll a random OS name (150+ distros & retro OSes)"
     _f_item 2 "$sel" "3" "Restore auto-detection (show real OS)"
@@ -12250,8 +12553,8 @@ tui_osname() {
   done
 }
 
-# ── TUI Color Themes Picker (Precomputed 24-bit Swatches, Zero-Fork Loop) ─
-tui_color_themes() {
+# ── TUI Unified Color & Theme Studio ────────────────────────
+tui_colors() {
   local themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
   local swatches=(
     "#88C0D0 #81A1C1 #5E81AC #A3BE8C"
@@ -12267,8 +12570,10 @@ tui_color_themes() {
     "#A7C080 #83C092 #7FBBB3 #DBBC7F"
     "#7E9CD8 #7FB4CA #957FB8 #E6C384"
   )
-  local sel=0 count=${#themes[@]} toast=""
-  # Precompute swatch strings and padding ONCE (eliminates 60 subshells/keypress)
+  local sel=0 count=${#themes[@]} dirty=1 toast=""
+  local cur_slots="(default palette)" cur_dcol="auto"
+
+  # Precompute swatch strings and padding ONCE
   local -a pre_sw=() pre_pad=()
   local i=0 c="" sw="" pad=""
   for ((i=0; i<count; i++)); do
@@ -12284,23 +12589,56 @@ tui_color_themes() {
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      local cols="" line="" sw_acc="" scnt=0
+      cols=$(get_colors 2>/dev/null || true)
+      if [ -n "$cols" ]; then
+        while IFS= read -r line; do
+          local snum="${line%%:*}"
+          local sval="${line#*: }"
+          sw_acc+="${snum}:$(_hex_swatch "$sval") "
+          scnt=$((scnt + 1))
+          [ "$scnt" -ge 5 ] && break
+        done <<< "$cols"
+        cur_slots="$sw_acc"
+      else
+        cur_slots="${C_DIM}(default logo palette)${C_RST}"
+      fi
+      cur_dcol=$(jq_read -r '.display.color.keys // "auto"' "$CONFIG_FILE" 2>/dev/null || echo "auto")
+      [ "${#cur_dcol}" -gt 12 ] && cur_dcol="${cur_dcol:0:9}..."
+      dirty=0
+    fi
+
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Color Themes  ${C_DIM}(${count} palettes)${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Color & Theme Studio  ${C_DIM}(${count} swatch palettes)${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_gpad "${C_DIM}Slots:${C_RST} ${cur_slots}  ${C_DIM}Keys:${C_RST} ${C_CYAN}${cur_dcol}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     for ((i=0; i<count; i++)); do
       _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
       if [ "$i" -eq "$sel" ]; then
-        _frame_add "${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${C_WHITE}${C_BOLD}${themes[$i]}${C_RST}${C_SEL_BG}${pre_pad[$i]} ${pre_sw[$i]}${C_RST}"
+        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${C_WHITE}${C_BOLD}${themes[$i]}${C_RST}${C_SEL_BG}${pre_pad[$i]} ${pre_sw[$i]}${C_RST}"
       else
-        _frame_add "   ${themes[$i]}${pre_pad[$i]} ${pre_sw[$i]}"
+        _f_gpad "  ${themes[$i]}${pre_pad[$i]} ${pre_sw[$i]}"
       fi
     done
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    local ar1="$_FRAME_ROW"
+    _hit_add "$ar1" 2  20 "act:s"
+    _hit_add "$ar1" 21 38 "act:k"
+    _hit_add "$ar1" 39 58 "act:/"
+    _f_gpad "${C_GREEN_B}s/1-9${C_RST}) Slot Color  ${C_CYAN_B}k${C_RST}) Key/Title  ${C_YELLOW_B}/${C_RST}) Search 175+"
+    local ar2="$_FRAME_ROW"
+    _hit_add "$ar2" 2  20 "act:r"
+    _hit_add "$ar2" 21 38 "act:0"
+    _hit_add "$ar2" 39 58 "act:v"
+    _f_gpad "${C_MAGENTA_B}r${C_RST}) Random Theme    ${C_RED_B}0${C_RST}) Reset      ${C_CYAN_B}v${C_RST}) Live Preview"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Apply  [Wheel/↑↓] Move  [v] Preview  [r] Rand  [0] Reset  [z] Undo  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Apply Theme  [s/1-9] Slot  [k] Key Color  [/] Search  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -12310,6 +12648,7 @@ tui_color_themes() {
       if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
         case "$_HIT_MATCH" in
           row:*) sel="${_HIT_MATCH#row:}"; _KEY="ENTER" ;;
+          act:*) _KEY="${_HIT_MATCH#act:}" ;;
         esac
       else
         continue
@@ -12317,187 +12656,75 @@ tui_color_themes() {
     fi
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )) ;;
+      UP|k|K|WHEEL_UP)
+        if [ "$_KEY" = "k" ] || [ "$_KEY" = "K" ]; then
+          _cursor_show
+          local dc=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display key/title color (name, hex, or 'reset'): ")" dc </dev/tty
+          if [ -n "$dc" ]; then
+            manage_display color "$dc" >/dev/null 2>&1 || true
+            toast="Display key/title color -> ${dc}"
+            dirty=1
+          fi
+          printf '\033[2J\033[H'
+        else
+          sel=$(( (sel - 1 + count) % count ))
+        fi ;;
       DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )) ;;
       HOME|g)   sel=0 ;;
       END|G)    sel=$((count - 1)) ;;
       ENTER)
         apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
-        toast="Applied theme: ${themes[$sel]} (press [v] to preview, [q] back)" ;;
-      v|V)
-        apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
-        tui_live_preview
+        toast="Applied theme: ${themes[$sel]} (press [v] to preview)"
+        dirty=1 ;;
+      s|S|1|2|3|4|5|6|7|8|9)
+        _cursor_show
+        local slot="" color=""
+        if [[ "$_KEY" =~ ^[1-9]$ ]]; then
+          slot="$_KEY"
+        else
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color slot (1-9): ")" slot </dev/tty
+        fi
+        if [ -n "$slot" ] && [ "$slot" != "q" ]; then
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color for slot ${slot} (name, hex, or ANSI code): ")" color </dev/tty
+          if [ -n "$color" ]; then
+            set_color "$slot" "$color" >/dev/null 2>&1 || true
+            toast="Set color slot ${slot} -> ${color}"
+            dirty=1
+          fi
+        fi
+        printf '\033[2J\033[H' ;;
+      "/")
+        _cursor_show
+        local term=""
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Search 175+ color names: ")" term </dev/tty
+        [ -n "$term" ] && { search_colors "$term"; _tui_pause; }
         printf '\033[2J\033[H' ;;
       r|R)
         sel=$(( RANDOM % count ))
         apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
-        toast="Rolled theme: ${themes[$sel]} (press [v] to preview)" ;;
+        toast="Rolled theme: ${themes[$sel]} (press [v] to preview)"
+        dirty=1 ;;
       0)
         reset_colors >/dev/null 2>&1 || true
-        toast="Cleared all logo color overrides" ;;
+        toast="Cleared all logo color overrides"
+        dirty=1 ;;
       z|Z)
         undo_last >/dev/null 2>&1 || true
-        toast="Undid last change" ;;
+        toast="Undid last change"
+        dirty=1 ;;
+      v|V)
+        tui_live_preview
+        dirty=1
+        printf '\033[2J\033[H' ;;
       MOUSE_RIGHT|q|Q|ESC)
         _cursor_show; break ;;
     esac
   done
 }
 
-# ── TUI Colors Menu ─────────────────────────────────────────
-tui_colors() {
-  local sel=0 count=6 dirty=1 toast=""
-  local -a col_rows=()
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      col_rows=()
-      local cols="" line=""
-      cols=$(get_colors 2>/dev/null || true)
-      if [ -n "$cols" ]; then
-        while IFS= read -r line; do
-          local hex_part="${line#*: }"
-          col_rows+=("    $(_hex_swatch "$hex_part") ${line}")
-        done <<< "$cols"
-      fi
-      dirty=0
-    fi
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Logo Colors${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    if [ "${#col_rows[@]}" -gt 0 ]; then
-      local cr=""
-      for cr in "${col_rows[@]}"; do
-        _frame_add "$cr"
-      done
-    else
-      _frame_add "  ${C_DIM}No color overrides set${C_RST}"
-    fi
-    _frame_add ""
-    _f_item 0 "$sel" "1" "Set color for slot (1-9)"
-    _f_item 1 "$sel" "2" "Pick a Color Theme (12 swatch palettes)" 3
-    _f_item 2 "$sel" "3" "Set global display key & title color"
-    _f_item 3 "$sel" "4" "Search 175+ named colors (with swatches)"
-    _f_item 4 "$sel" "5" "Reset all color overrides" 2
-    _f_item 5 "$sel" "6" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-6/q] Shortcut${C_RST}"
-    fi
-    _frame_flush
-
-    _read_key
-    toast=""
-    local act=""
-    case "$_KEY" in
-      RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
-      HOME|g)   sel=0; continue ;;
-      END|G)    sel=$((count - 1)); continue ;;
-      MOUSE_CLICK)
-        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-          case "$_HIT_MATCH" in
-            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
-          esac
-        else
-          continue
-        fi ;;
-      ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|v|V|q|Q) act="$_KEY" ;;
-      MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *)        continue ;;
-    esac
-    case "$act" in
-      1)
-        _cursor_show
-        local slot="" color=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color slot (1-9): ")" slot </dev/tty
-        if [ -n "$slot" ] && [ "$slot" != "q" ]; then
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color (name, hex, or ANSI code): ")" color </dev/tty
-          [ -n "$color" ] && { set_color "$slot" "$color"; dirty=1; }
-          _tui_pause
-        fi
-        printf '\033[2J\033[H' ;;
-      2) tui_color_themes; dirty=1; printf '\033[2J\033[H' ;;
-      3)
-        _cursor_show
-        local dc=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display key/title color (name, hex, or 'reset'): ")" dc </dev/tty
-        [ -n "$dc" ] && { manage_display color "$dc"; dirty=1; _tui_pause; }
-        printf '\033[2J\033[H' ;;
-      4)
-        _cursor_show
-        local term=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Search color name: ")" term </dev/tty
-        [ -n "$term" ] && { search_colors "$term"; _tui_pause; }
-        printf '\033[2J\033[H' ;;
-      5)
-        reset_colors >/dev/null 2>&1 || true
-        toast="All logo color overrides cleared"
-        dirty=1 ;;
-      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      6|q|Q) _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Interactive Status & Diagnostics Hub ────────────────
-tui_status() {
-  while true; do
-    _cursor_hide
-    printf '\033[2J\033[H'
-    _tui_line
-    _tui_center "${C_CYAN_B}${C_BOLD}Status & Diagnostics${C_RST}"
-    _tui_sep "─"
-    echo -e "  ${C_DIM}Config:${C_RST}     $CONFIG_FILE"
-    echo -e "  ${C_DIM}Logo:${C_RST}       $(get_logo)"
-    echo -e "  ${C_DIM}Image:${C_RST}      $(get_image)"
-    echo -e "  ${C_DIM}OS name:${C_RST}    $(get_osname)"
-    echo -e "  ${C_DIM}Logos dir:${C_RST}  $LOGOS_DIR"
-    echo -e "  ${C_DIM}Version:${C_RST}    $VERSION"
-    local cols="" line=""
-    cols=$(get_colors)
-    if [ -n "$cols" ]; then
-      echo -e "  ${C_DIM}Logo colors:${C_RST}"
-      while IFS= read -r line; do
-        echo -e "    $(_hex_swatch "${line#*: }") $line"
-      done <<< "$cols"
-    fi
-    echo -e "  ${C_DIM}Modules:${C_RST}    $(list_modules | tr '\n' ' ')"
-    echo ""
-    _tui_bot
-    echo -e "  ${C_DIM}[d] Doctor  [f] Doctor --fix  [e] Edit JSON  [b] Bench  [v] Preview  [q/Enter] Back${C_RST}"
-
-    _read_key
-    case "$_KEY" in
-      RESIZE) continue ;;
-      d|D)
-        _cursor_show; printf '\033[2J\033[H'
-        doctor || true; echo ""; _tui_pause ;;
-      f|F)
-        _cursor_show; printf '\033[2J\033[H'
-        doctor --fix || true; echo ""; _tui_pause ;;
-      e|E)
-        local was_alt="$_ALT_ACTIVE"
-        _alt_leave; _cursor_show
-        edit_config || true
-        [ "$was_alt" -eq 1 ] && _alt_enter ;;
-      b|B)
-        _cursor_show; printf '\033[2J\033[H'
-        bench_fastfetch 5 || true; echo ""; _tui_pause ;;
-      v|V)
-        tui_live_preview ;;
-      MOUSE_RIGHT|q|Q|ESC|ENTER)
-        _cursor_show; break ;;
-    esac
-  done
-}
+# Backwards-compatible alias for legacy theme picker
+tui_color_themes() { tui_colors; }
 
 # ── TUI Interactive Live Preview Sandbox ────────────────────
 tui_live_preview() {
@@ -12600,288 +12827,9 @@ tui_live_preview() {
   done
 }
 
-# ── TUI Reset Menu ──────────────────────────────────────────
-tui_reset() {
-  local sel=0 count=5 toast=""
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Reset & Undo${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add ""
-    _f_item 0 "$sel" "1" "Undo last config change (instant)" 3
-    _f_item 1 "$sel" "2" "Reset entire config to default" 1
-    _f_item 2 "$sel" "3" "Reset a single module" 2
-    _f_item 3 "$sel" "4" "Reset all modules to default" 2
-    _f_item 4 "$sel" "5" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [1-5/q] Shortcut${C_RST}"
-    fi
-    _frame_flush
-
-    _read_key
-    toast=""
-    local act=""
-    case "$_KEY" in
-      RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
-      HOME|g)   sel=0; continue ;;
-      END|G)    sel=$((count - 1)); continue ;;
-      MOUSE_CLICK)
-        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-          case "$_HIT_MATCH" in
-            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
-          esac
-        else
-          continue
-        fi ;;
-      ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|q|Q) act="$_KEY" ;;
-      MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *)        continue ;;
-    esac
-    case "$act" in
-      1)
-        if [ -f "$UNDO_FILE" ]; then
-          undo_last >/dev/null 2>&1 || true
-          toast="Undid last config change (press 1 again to redo)"
-        else
-          toast="Nothing to undo yet"
-        fi ;;
-      2) _cursor_show; reset_config; _tui_pause; printf '\033[2J\033[H' ;;
-      3) _cursor_show; local name=""; read -r -p "Module name to reset: " name </dev/tty; [ -n "$name" ] && { reset_module "$name"; _tui_pause; }; printf '\033[2J\033[H' ;;
-      4) apply_preset default >/dev/null 2>&1 || true; toast="All modules restored to default" ;;
-      5|q|Q) _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Quick Module Text Editor (`S` in main TUI) ──────────
-tui_quick_module() {
-  local -a base_qmods=(
-    title separator os host kernel uptime packages shell
-    de wm terminal terminalfont display
-    cpu gpu memory swap disk battery
-    localip wifi locale weather media sound
-    colors break
-  )
-  local -a qmods=()
-  local total=0 sel=0 dirty=1 toast="" win=14
-  local -a qstate=() qval=()
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      _heal_os_off
-      qmods=("${base_qmods[@]}")
-      qstate=(); qval=()
-      local raw_map=""
-      raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // .string // .symbol // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
-      # Append any other active modules in the user's config so nothing is ever hidden from the list
-      local mt="" mf="" qm="" exists_in_q=0
-      while IFS=$'\t' read -r mt mf; do
-        [ -z "$mt" ] && continue
-        exists_in_q=0
-        for qm in "${qmods[@]}"; do
-          [ "$qm" = "$mt" ] && { exists_in_q=1; break; }
-        done
-        [ "$exists_in_q" -eq 0 ] && qmods+=("$mt")
-      done <<< "$raw_map"
-
-      total=${#qmods[@]}
-      local found=0 val=""
-      for qm in "${qmods[@]}"; do
-        found=0; val=""
-        while IFS=$'\t' read -r mt mf; do
-          if [ "$mt" = "$qm" ]; then
-            found=1; val="$mf"; break
-          fi
-        done <<< "$raw_map"
-        qstate+=("$found")
-        qval+=("$val")
-      done
-      dirty=0
-    fi
-    [ "$sel" -ge "$total" ] && sel=$((total - 1))
-    [ "$sel" -lt 0 ] && sel=0
-
-    local start=0
-    if [ "$total" -gt "$win" ]; then
-      start=$(( sel - win / 2 ))
-      [ "$start" -lt 0 ] && start=0
-      [ $((start + win)) -gt "$total" ] && start=$((total - win))
-    fi
-    local end=$(( start + win - 1 ))
-    [ "$end" -ge "$total" ] && end=$((total - 1))
-
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Quick Module Editor${C_RST}  ${C_DIM}(Toggle On/Off or Set Text)${C_RST}"
+    _f_gpad "${C_DIM}fetch (areofyl): ${f_st}  ${C_DIM}|  neofetch: ${n_st}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    local i=0
-    for ((i=start; i<=end; i++)); do
-      local nm="${qmods[$i]}"
-      local st="${qstate[$i]}"
-      local vl="${qval[$i]}"
-      local mark="${C_DIM}[ ]${C_RST}"
-      [ "$st" -eq 1 ] && mark="${C_GREEN_B}[✓]${C_RST}"
-      local pad_n=$(( 14 - ${#nm} ))
-      [ "$pad_n" -lt 1 ] && pad_n=1
-      local sp=""
-      printf -v sp '%*s' "$pad_n" ""
-      local vdisp="${C_DIM}(auto-detect)${C_RST}"
-      case "$nm" in
-        title)        vdisp="${C_DIM}(user@host header)${C_RST}" ;;
-        separator)    vdisp="${C_DIM}(--- underline)${C_RST}" ;;
-        os)           vdisp="${C_DIM}(OS name - auto)${C_RST}" ;;
-        terminalfont) vdisp="${C_DIM}(Terminal Font)${C_RST}" ;;
-        colors)       vdisp="${C_DIM}(color palette blocks)${C_RST}" ;;
-        break)        vdisp="${C_DIM}(blank spacer line)${C_RST}" ;;
-      esac
-      if [ "$st" -eq 0 ]; then
-        vdisp="${C_DIM}(hidden / removed)${C_RST}"
-      elif [ -n "$vl" ]; then
-        local vcut="$vl"
-        [ "${#vcut}" -gt 26 ] && vcut="${vcut:0:23}..."
-        vdisp="${C_YELLOW_B}\"${vcut}\"${C_RST}"
-      fi
-      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
-      if [ "$i" -eq "$sel" ]; then
-        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${mark}${C_SEL_BG} ${C_WHITE}${C_BOLD}${nm}${C_RST}${C_SEL_BG}${sp}${vdisp}${C_RST}"
-      else
-        _f_gpad "  ${mark} ${nm}${sp}${vdisp}"
-      fi
-    done
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Space/t/x] Toggle/Remove  [Enter] Text  [c] Clear All (Logo-Only)  [d] Defaults  [v] View  [z] Undo  [q] Back${C_RST}"
-    fi
-    _frame_flush
-
-    _read_key
-    toast=""
-    if [ "$_KEY" = "MOUSE_CLICK" ]; then
-      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-        case "$_HIT_MATCH" in
-          row:*)
-            local crow="${_HIT_MATCH#row:}"
-            if [ "$crow" -eq "$sel" ]; then
-              _KEY="SPACE"
-            else
-              sel="$crow"; continue
-            fi ;;
-        esac
-      else
-        continue
-      fi
-    fi
-    case "$_KEY" in
-      RESIZE) continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % total )) ;;
-      PGUP) sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
-      PGDN) sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)) ;;
-      HOME|g) sel=0 ;;
-      END|G)  sel=$((total - 1)) ;;
-      ENTER|e|E)
-        _cursor_show
-        local em="${qmods[$sel]}" et=""
-        if [ "$em" = "break" ]; then
-          if [ "${qstate[$sel]}" -eq 1 ]; then
-            quick_module_cmd "$em" off >/dev/null 2>&1 || true
-            toast="Removed module: ${em}"
-          else
-            quick_module_cmd "$em" on >/dev/null 2>&1 || true
-            toast="Added module: ${em}"
-          fi
-          dirty=1
-        elif [ "$em" = "separator" ]; then
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Divider string for 'separator' (e.g. '═', '─', '=', 'auto', or 'off'): ")" et </dev/tty
-          if [ -n "$et" ]; then
-            quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
-            toast="Updated separator -> ${et}"
-            dirty=1
-          fi
-        elif [ "$em" = "colors" ]; then
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Symbol for 'colors' (block, circle, diamond, triangle, star, auto, or off): ")" et </dev/tty
-          if [ -n "$et" ]; then
-            quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
-            toast="Updated colors -> ${et}"
-            dirty=1
-          fi
-        else
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom text for '${em}' (or 'auto' to reset, 'off' to remove): ")" et </dev/tty
-          if [ -n "$et" ]; then
-            quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
-            toast="Updated ${em} -> ${et}"
-            dirty=1
-          fi
-        fi
-        printf '\033[2J\033[H' ;;
-      r|R)
-        local rm="${qmods[$sel]}"
-        quick_module_cmd "$rm" auto >/dev/null 2>&1 || true
-        toast="Reset ${rm} to auto-detect"
-        dirty=1 ;;
-      t|T|SPACE)
-        local tm="${qmods[$sel]}"
-        if [ "${qstate[$sel]}" -eq 1 ]; then
-          quick_module_cmd "$tm" off >/dev/null 2>&1 || true
-          toast="Removed module: ${tm}"
-        else
-          quick_module_cmd "$tm" on >/dev/null 2>&1 || true
-          toast="Enabled module: ${tm}"
-        fi
-        dirty=1 ;;
-      x|X|DELETE|BACKSPACE)
-        local xm="${qmods[$sel]}"
-        quick_module_cmd "$xm" off >/dev/null 2>&1 || true
-        toast="Removed module: ${xm}"
-        dirty=1 ;;
-      c|C)
-        clear_all_modules >/dev/null 2>&1 || true
-        toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
-        dirty=1 ;;
-      d|D|0)
-        apply_preset default >/dev/null 2>&1 || true
-        toast="Restored default modules"
-        dirty=1 ;;
-      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
-      MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Fetch (3D Spinning) & Neofetch Hub (`N` in main TUI) ─
-tui_other_fetchers() {
-  local sel=0 count=6 toast=""
-  local has_fetch="" has_nf=""
-  has_fetch=$(_find_real_bin fetch 2>/dev/null || true)
-  has_nf=$(_find_real_bin neofetch 2>/dev/null || true)
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    local f_st="${C_YELLOW_B}not installed${C_RST}"
-    [ -n "$has_fetch" ] && f_st="${C_GREEN_B}installed${C_RST}"
-    local n_st="${C_YELLOW_B}fallback mode${C_RST}"
-    [ -n "$has_nf" ] && n_st="${C_GREEN_B}installed${C_RST}"
-
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Fetch (3D) & Neofetch Managers${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}fetch (areofyl): ${f_st}   ${C_DIM}|   neofetch: ${n_st}"
-    _frame_add ""
     _f_item 0 "$sel" "1" "Fetch 3D Spinning Logo Gallery (live 3D spin!)" 3
     _f_item 1 "$sel" "2" "Fetch 3D Config Manager (~/.config/fetch/config)" 3
     _f_item 2 "$sel" "3" "Neofetch Logo Gallery (~/.config/neofetch)" 2
@@ -13147,14 +13095,14 @@ tui_fx_studio() {
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
-# ── Main 2-Column TUI Menu (Zero-Fork, Mouse, Cached, Alt-Screen) ─
+# ── Main 2-Column TUI Menu (Streamlined Unified Studios) ────
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
-  # 2 columns x 8 rows (0..7 left column, 8..15 right column)
+  # 2 columns x 6 rows (0..5 left column, 6..11 right column)
   local sel=0 dirty=1 toast=""
   local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto"
-  local actions=("1" "2" "3" "4" "5" "p" "y" "0" "6" "7" "8" "9" "l" "g" "i" "a")
+  local actions=("1" "2" "3" "4" "5" "0" "l" "y" "g" "i" "n" "a")
 
   _alt_enter
   while true; do
@@ -13174,28 +13122,25 @@ tui_menu() {
     _f_center "${C_DIM}logo: ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype})  |  mods: ${cur_mods}${C_RST}"
     _f_center "${C_DIM}os: ${cur_os}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _f_2col_box "$sel" 0 "1" "Modules & Layout"  8  "6" "Images & Video"   "$C_GREEN_B"
-    _f_2col_box "$sel" 1 "2" "Logo & Media"      9  "7" "Reset / Undo"     "$C_GREEN_B"
-    _f_2col_box "$sel" 2 "3" "OS Name"           10 "8" "Update"           "$C_GREEN_B"
-    _f_2col_box "$sel" 3 "4" "Colors & Themes"   11 "9" "Backup / Restore" "$C_GREEN_B"
-    _f_2col_box "$sel" 4 "5" "Status & Doctor"   12 "L" "Logo Gallery"     "$C_CYAN_B"
-    _f_2col_box "$sel" 5 "P" "Presets & Fetch"   13 "G" "Arcade & 3D FX"   "$C_MAGENTA_B" "$C_CYAN_B"
-    _f_2col_box "$sel" 6 "Y" "YouTube Search"    14 "I" "Live Sandbox"     "$C_YELLOW_B"  "$C_RED_B"
+    _f_2col_box "$sel" 0 "1" "Modules & Presets"  6  "L" "Logo Gallery"       "$C_CYAN_B"    "$C_GREEN_B"
+    _f_2col_box "$sel" 1 "2" "Logo & Media Hub"   7  "Y" "YouTube Search"     "$C_YELLOW_B"  "$C_GREEN_B"
+    _f_2col_box "$sel" 2 "3" "Colors & Themes"    8  "G" "Arcade & 3D FX"     "$C_MAGENTA_B" "$C_GREEN_B"
+    _f_2col_box "$sel" 3 "4" "OS Name & Header"   9  "I" "Interactive Canvas" "$C_RED_B"     "$C_GREEN_B"
+    _f_2col_box "$sel" 4 "5" "System & Backups"   10 "N" "Fetch 3D & Neo"     "$C_CYAN_B"    "$C_GREEN_B"
+    _f_2col_box "$sel" 5 "0" "Exit"               11 "A" "Help & CLI Docs"    "$C_CYAN_B"    "$C_RED_B"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     local qb_row="$_FRAME_ROW"
-    _hit_add "$qb_row" 2  13 "act:v"
-    _hit_add "$qb_row" 14 27 "act:s"
-    _hit_add "$qb_row" 28 39 "act:x"
-    _hit_add "$qb_row" 40 49 "act:e"
-    _hit_add "$qb_row" 50 59 "act:z"
-    _f_row "  ${C_CYAN_B}[V]${C_RST}Preview  ${C_YELLOW_B}[S]${C_RST}QuickMod  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[E]${C_RST}Edit  ${C_GREEN_B}[Z]${C_RST}Undo"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _f_2col_box "$sel" 7 "0" "Exit" 15 "A" "Help & CLI Docs" "$C_CYAN_B" "$C_RED_B"
+    _hit_add "$qb_row" 3  14 "act:v"
+    _hit_add "$qb_row" 15 26 "act:x"
+    _hit_add "$qb_row" 27 35 "act:e"
+    _hit_add "$qb_row" 36 44 "act:z"
+    _hit_add "$qb_row" 45 57 "act:u"
+    _f_row "  ${C_CYAN_B}[V]${C_RST}Preview  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[E]${C_RST}Edit  ${C_GREEN_B}[Z]${C_RST}Undo  ${C_YELLOW_B}[U]${C_RST}Update"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Open  [G] FX & Arcade  [I] Sandbox  [N] Fetch/Neo  [0/q] Exit${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Open  [S] Catalog  [P] Presets  [B] Backups  [0/q] Exit${C_RST}"
     fi
     _frame_flush
 
@@ -13205,32 +13150,32 @@ tui_menu() {
     case "$_KEY" in
       RESIZE) continue ;;
       UP|k|K|WHEEL_UP)
-        if [ "$sel" -lt 8 ]; then
-          sel=$(( (sel - 1 + 8) % 8 ))
+        if [ "$sel" -lt 6 ]; then
+          sel=$(( (sel - 1 + 6) % 6 ))
         else
-          sel=$(( 8 + (sel - 8 - 1 + 8) % 8 ))
+          sel=$(( 6 + (sel - 6 - 1 + 6) % 6 ))
         fi
         continue ;;
       DOWN|j|J|WHEEL_DOWN)
-        if [ "$sel" -lt 8 ]; then
-          sel=$(( (sel + 1) % 8 ))
+        if [ "$sel" -lt 6 ]; then
+          sel=$(( (sel + 1) % 6 ))
         else
-          sel=$(( 8 + (sel - 8 + 1) % 8 ))
+          sel=$(( 6 + (sel - 6 + 1) % 6 ))
         fi
         continue ;;
       LEFT|h)
-        [ "$sel" -ge 8 ] && sel=$(( sel - 8 ))
+        [ "$sel" -ge 6 ] && sel=$(( sel - 6 ))
         continue ;;
       RIGHT)
-        [ "$sel" -lt 8 ] && sel=$(( sel + 8 ))
+        [ "$sel" -lt 6 ] && sel=$(( sel + 6 ))
         continue ;;
       TAB|SHIFT_TAB)
-        if [ "$sel" -lt 8 ]; then sel=$(( sel + 8 )); else sel=$(( sel - 8 )); fi
+        if [ "$sel" -lt 6 ]; then sel=$(( sel + 6 )); else sel=$(( sel - 6 )); fi
         continue ;;
       HOME)
         sel=0; continue ;;
       END)
-        sel=7; continue ;;
+        sel=5; continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
@@ -13247,22 +13192,22 @@ tui_menu() {
     esac
 
     case "$choice" in
-      1) tui_modules; dirty=1; printf '\033[2J\033[H' ;;
-      2) tui_logo; dirty=1; printf '\033[2J\033[H' ;;
-      3) tui_osname; dirty=1; printf '\033[2J\033[H' ;;
-      4) tui_colors; dirty=1; printf '\033[2J\033[H' ;;
-      5) tui_status; dirty=1; printf '\033[2J\033[H' ;;
-      6|c|C) tui_chafa; dirty=1; printf '\033[2J\033[H' ;;
-      7) tui_reset; dirty=1; printf '\033[2J\033[H' ;;
+      1) tui_module_studio 1; dirty=1; printf '\033[2J\033[H' ;;
+      s|S) tui_module_studio 2; dirty=1; printf '\033[2J\033[H' ;;
+      p|P) tui_module_studio 3; dirty=1; printf '\033[2J\033[H' ;;
+      d|D) tui_display; dirty=1; printf '\033[2J\033[H' ;;
+      2|6|c|C) tui_logo; dirty=1; printf '\033[2J\033[H' ;;
+      3) tui_colors; dirty=1; printf '\033[2J\033[H' ;;
+      4) tui_osname; dirty=1; printf '\033[2J\033[H' ;;
+      5) tui_system_hub 1; dirty=1; printf '\033[2J\033[H' ;;
+      9|b|B) tui_system_hub 2; dirty=1; printf '\033[2J\033[H' ;;
+      7) tui_system_hub 3; dirty=1; printf '\033[2J\033[H' ;;
       8|u|U) _cursor_show; printf '\033[2J\033[H'; self_update; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
-      9|b|B) tui_backup; dirty=1; printf '\033[2J\033[H' ;;
-      p|P) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
       l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
       y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
       g|G) tui_fx_studio 1; dirty=1; printf '\033[2J\033[H' ;;
       i|I) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
       n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
-      s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H' ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
       e|E)
         _alt_leave; _cursor_show
