@@ -73,11 +73,16 @@ ff logo ~/anim.gif       # put an animated GIF in the logo area (just run `ff`)
 ff video ~/clip.mp4      # put a video of any length in the logo area (up to 60fps in Kitty)
 ff youtube search [q]    # interactive YouTube Search TUI (click a video & pick audio/muted)
 ff youtube <url>         # download a YouTube video (saved by title) & set OS name to its title
-ff --audio               # run fastfetch and play audio along with your video logo
+ff --audio               # run fastfetch and play audio along with your video logo (Space/p pauses)
+ff --once                # play video logo once and exit without looping
+ff --volume 80           # set audio playback volume (0-100)
 ff --fps 60              # pick a target video FPS (up to 60 in Kitty)
 ff --static              # render a GIF/video logo as a single static frame
 ff logo myclip           # pick any file in ~/.config/fastfetch/logos/ (extension optional)
+ff logo remove myclip    # delete a custom logo or saved YouTube video from logos/
 ff cpu "butt"            # quick-set any module output (gpu, ram, host, kernel, shell, ...)
+ff separator "==="       # customize the underline divider character/string
+ff colors circle         # change color palette blocks to circles (diamond, triangle, star, block)
 ff cpu auto              # restore real detection for a module (or `off` / `on`)
 ff os off                # remove OS / OS name line (`ff os on` or `ff os auto` to restore)
 ff title off             # remove user@hostname header & underline
@@ -97,6 +102,7 @@ ff logo position top     # move logo to left, top, or right
 ff osname "MyOS 1.0"     # change what the OS line says
 ff color 1 cyan          # recolor a logo slot
 ff color theme nord      # apply a logo color theme
+ff display tui           # open interactive Display & Formatting Settings TUI
 ff display separator " -> " # customize key-value separator
 ff module add memory     # add a module
 ff preset minimal        # swap the module list for a preset (or `ff preset logo-only`)

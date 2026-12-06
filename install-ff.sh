@@ -681,6 +681,7 @@ case "${TERM:-}:${COLORTERM:-}" in
 esac
 info()  { echo -e "${C_CYAN}::${C_RST} $1"; }
 warn()  { echo -e "${C_YELLOW}::${C_RST} $1"; }
+err()   { echo -e "${C_RED}::${C_RST} $1" >&2; }
 ok()    { echo -e "${C_GREEN}::${C_RST} $1"; }
 
 # ── Fast Pure-Bash Zero-Fork TUI Helpers (Flicker-Free + Mouse) ─
@@ -786,14 +787,6 @@ _tui_sep() {
     printf "${C_CYAN_B}╠%s╣${C_RST}\n" "$_TUI_BAR_S"
   fi
 }
-_tui_row_str() {
-  local text="$1"
-  _vis_len "$text"
-  local pad=$(( TUI_W - 2 - _VLEN ))
-  [ "$pad" -lt 0 ] && pad=0
-  printf "${C_CYAN_B}║${C_RST}%b%*s${C_CYAN_B}║${C_RST}" "$text" "$pad" ""
-}
-_tui_row() { _tui_row_str "$1"; printf '\n'; }
 
 _tui_center_str() {
   local text="$1"
@@ -1466,6 +1459,33 @@ set_logo() {
   set_logo_fit
 }
 
+remove_custom_logo() {
+  local raw="${1:-}" target="" base=""
+  [ -z "$raw" ] && { echo "Usage: fastfetch-config logo remove <name>"; return 1; }
+  if [ -f "$LOGOS_DIR/$raw" ]; then
+    target="$LOGOS_DIR/$raw"
+  elif target=$(_resolve_logo_file "$raw" 1) && [[ "$target" == "$LOGOS_DIR"/* ]]; then
+    :
+  else
+    echo "Custom logo '$raw' not found in $LOGOS_DIR"
+    return 1
+  fi
+  base=$(basename "$target")
+  rm -f "$target" || { echo "Failed to remove $target"; return 1; }
+  if [ -f "$YT_INDEX_FILE" ]; then
+    local tmp_idx="$CONFIG_DIR/.yt_index.rm.$$"
+    awk -F'\t' -v f="$base" '$2 != f' "$YT_INDEX_FILE" > "$tmp_idx" 2>/dev/null && mv -f "$tmp_idx" "$YT_INDEX_FILE" || rm -f "$tmp_idx"
+  fi
+  local cur_src=""
+  cur_src=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+  if [ "$cur_src" = "$target" ] || [ "${cur_src##*/}" = "$base" ]; then
+    jq_apply '.logo.type = "auto" | .logo.source = "" | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
+    echo "Removed custom logo: $base (active logo reset to auto)"
+  else
+    echo "Removed custom logo: $base"
+  fi
+}
+
 set_logo_padding() {
   local top="${1:-}" right="${2:-}" left="${3:-}"
   if [ -z "$top" ]; then
@@ -1822,23 +1842,42 @@ set_logo_fit() {
 }
 
 # Fast zero-jq hot-path launcher for `ff`
+FF_VIDEO_LOOP=1
+FF_AUDIO_VOL=100
+
 auto_fit_and_run() {
   local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled="" play_src="" resolved=""
-  local force_static=0 force_chafa=0 play_audio=0 req_fps=0 has_logo_override=0 skip_next=0
+  local force_static=0 force_chafa=0 play_audio=0 req_fps=0 has_logo_override=0 skip_next=""
   local -a pass_args=()
   local arg=""
   for arg in "$@"; do
-    if [ "$skip_next" -eq 1 ]; then
+    if [ "$skip_next" = "fps" ]; then
       is_numeric "$arg" && req_fps="$arg"
-      skip_next=0
+      skip_next=""
+      continue
+    elif [ "$skip_next" = "vol" ]; then
+      if is_numeric "$arg"; then
+        FF_AUDIO_VOL="$arg"
+        [ "$FF_AUDIO_VOL" -gt 100 ] && FF_AUDIO_VOL=100
+      fi
+      skip_next=""
       continue
     fi
     case "$arg" in
       --static) force_static=1 ;;
       --chafa)  force_chafa=1 ;;
       --audio)  play_audio=1 ;;
-      --fps)    skip_next=1 ;;
+      --once|--no-loop) FF_VIDEO_LOOP=0 ;;
+      --loop)   FF_VIDEO_LOOP=1 ;;
+      --fps)    skip_next="fps" ;;
       --fps=*)  is_numeric "${arg#--fps=}" && req_fps="${arg#--fps=}" ;;
+      --volume|--vol) skip_next="vol" ;;
+      --volume=*|--vol=*)
+        local _v="${arg#*=}"
+        if is_numeric "$_v"; then
+          FF_AUDIO_VOL="$_v"
+          [ "$FF_AUDIO_VOL" -gt 100 ] && FF_AUDIO_VOL=100
+        fi ;;
       --logo|--logo-type|--logo-type=*|--logo=*|-l)
         has_logo_override=1
         pass_args+=("$arg") ;;
@@ -1909,11 +1948,6 @@ auto_fit_and_run() {
     exec fastfetch "${extra[@]}" "${pass_args[@]}"
   fi
   exec fastfetch "${pass_args[@]}"
-}
-
-is_current_image_type() {
-  local t; t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
-  is_image_type "$t"
 }
 
 logo_width() {
@@ -2385,26 +2419,36 @@ _now_ms() {
 }
 
 _start_video_audio() {
-  local src="$1" sdir="$2" player=""
+  local src="$1" sdir="$2" player="" vol="${FF_AUDIO_VOL:-100}" lmode="${FF_VIDEO_LOOP:-1}"
   FF_AUDIO_PIDS=()
   _video_has_audio "$src" || return 1
   player=$(_detect_audio_player 2>/dev/null || true)
   [ -z "$player" ] && return 2
   case "$player" in
     ffplay)
-      ffplay -nodisp -vn -loglevel quiet -loop 0 "$src" </dev/null >/dev/null 2>&1 &
+      local ff_loop=0
+      [ "$lmode" -eq 0 ] && ff_loop=1
+      ffplay -nodisp -vn -loglevel quiet -volume "$vol" -loop "$ff_loop" "$src" </dev/null >/dev/null 2>&1 &
       FF_AUDIO_PIDS+=($!) ;;
     mpv)
-      mpv --no-video --loop-file=inf --really-quiet --no-terminal "$src" </dev/null >/dev/null 2>&1 &
+      local mpv_loop="--loop-file=inf"
+      [ "$lmode" -eq 0 ] && mpv_loop="--loop-file=no"
+      mpv --no-video "$mpv_loop" --volume="$vol" --really-quiet --no-terminal "$src" </dev/null >/dev/null 2>&1 &
       FF_AUDIO_PIDS+=($!) ;;
     cvlc)
-      cvlc --no-video --loop --quiet "$src" </dev/null >/dev/null 2>&1 &
+      if [ "$lmode" -eq 1 ]; then
+        cvlc --no-video --loop --quiet "$src" </dev/null >/dev/null 2>&1 &
+      else
+        cvlc --no-video --play-and-exit --quiet "$src" </dev/null >/dev/null 2>&1 &
+      fi
       FF_AUDIO_PIDS+=($!) ;;
     paplay|pw-play|aplay)
       local fifo="$sdir/audio.pcm"
       rm -f "$fifo" 2>/dev/null || true
       mkfifo "$fifo" 2>/dev/null || return 2
-      ffmpeg -v error -nostdin -stream_loop -1 -i "$src" -vn -f s16le -acodec pcm_s16le -ar 44100 -ac 2 - >"$fifo" 2>/dev/null &
+      local sloop="-1"
+      [ "$lmode" -eq 0 ] && sloop="0"
+      ffmpeg -v error -nostdin -stream_loop "$sloop" -i "$src" -vn -af "volume=${vol}/100" -f s16le -acodec pcm_s16le -ar 44100 -ac 2 - >"$fifo" 2>/dev/null &
       FF_AUDIO_PIDS+=($!)
       case "$player" in
         paplay)  paplay --raw --format=s16le --rate=44100 --channels=2 "$fifo" </dev/null >/dev/null 2>&1 & ;;
@@ -2420,6 +2464,7 @@ _start_video_audio() {
           afplay "$src" </dev/null >/dev/null 2>&1 &
           _ap=$!
           wait "$_ap" 2>/dev/null || break
+          [ "$lmode" -eq 0 ] && break
         done
       ) &
       FF_AUDIO_PIDS+=($!) ;;
@@ -2430,6 +2475,7 @@ _start_video_audio() {
 _stop_video_audio() {
   local pid=""
   for pid in "${FF_AUDIO_PIDS[@]}"; do
+    [ -n "$pid" ] && kill -CONT "$pid" 2>/dev/null || true
     [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
   done
   for pid in "${FF_AUDIO_PIDS[@]}"; do
@@ -2496,7 +2542,7 @@ _stream_video_kitty_60fps() {
   local shm_base="$stream_dir"
   [ -d /dev/shm ] && [ -w /dev/shm ] && shm_base="/dev/shm"
 
-  python3 - "$src" "$out_w" "$out_h" "$bw" "$bh" "$logo_row" "$logo_col" "$fps" "$aplayer" "$shm_base" << 'PYSTREAM'
+  python3 - "$src" "$out_w" "$out_h" "$bw" "$bh" "$logo_row" "$logo_col" "$fps" "$aplayer" "$shm_base" "${FF_VIDEO_LOOP:-1}" "${FF_AUDIO_VOL:-100}" << 'PYSTREAM'
 import base64, os, select, signal, subprocess, sys, tempfile, termios, time, tty
 
 src = sys.argv[1]
@@ -2506,6 +2552,8 @@ logo_row, logo_col = int(sys.argv[6]), int(sys.argv[7])
 fps = max(1, min(120, int(sys.argv[8])))
 aplayer = sys.argv[9]
 shm_base = sys.argv[10]
+loop_mode = int(sys.argv[11]) if len(sys.argv) > 11 else 1
+vol = max(0, min(100, int(sys.argv[12]))) if len(sys.argv) > 12 else 100
 
 frame_bytes = out_w * out_h * 3
 frame_dt = 1.0 / fps
@@ -2547,14 +2595,18 @@ def start_audio():
     devnull = subprocess.DEVNULL
     try:
         if aplayer == "ffplay":
-            procs.append(subprocess.Popen(["ffplay", "-nodisp", "-vn", "-loglevel", "quiet", "-loop", "0", src], stdin=devnull, stdout=devnull, stderr=devnull))
+            floop = "0" if loop_mode else "1"
+            procs.append(subprocess.Popen(["ffplay", "-nodisp", "-vn", "-loglevel", "quiet", "-volume", str(vol), "-loop", floop, src], stdin=devnull, stdout=devnull, stderr=devnull))
         elif aplayer == "mpv":
-            procs.append(subprocess.Popen(["mpv", "--no-video", "--loop-file=inf", "--really-quiet", "--no-terminal", src], stdin=devnull, stdout=devnull, stderr=devnull))
+            mloop = "--loop-file=inf" if loop_mode else "--loop-file=no"
+            procs.append(subprocess.Popen(["mpv", "--no-video", mloop, f"--volume={vol}", "--really-quiet", "--no-terminal", src], stdin=devnull, stdout=devnull, stderr=devnull))
         elif aplayer == "cvlc":
-            procs.append(subprocess.Popen(["cvlc", "--no-video", "--loop", "--quiet", src], stdin=devnull, stdout=devnull, stderr=devnull))
+            varg = "--loop" if loop_mode else "--play-and-exit"
+            procs.append(subprocess.Popen(["cvlc", "--no-video", varg, "--quiet", src], stdin=devnull, stdout=devnull, stderr=devnull))
         elif aplayer in ("paplay", "pw-play", "aplay"):
+            sloop = "-1" if loop_mode else "0"
             p1 = subprocess.Popen(
-                ["ffmpeg", "-v", "error", "-nostdin", "-stream_loop", "-1", "-i", src, "-vn", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "-"],
+                ["ffmpeg", "-v", "error", "-nostdin", "-stream_loop", sloop, "-i", src, "-vn", "-af", f"volume={vol}/100", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "-"],
                 stdin=devnull, stdout=subprocess.PIPE, stderr=devnull
             )
             if aplayer == "paplay":
@@ -2568,13 +2620,29 @@ def start_audio():
                 p1.stdout.close()
             procs.extend([p1, p2])
         elif aplayer == "afplay":
+            af_cmd = 'trap "kill $ap 2>/dev/null; exit 0" TERM INT; while true; do afplay "$1" </dev/null >/dev/null 2>&1 & ap=$!; wait $ap || break; [ "$2" = "0" ] && break; done'
             procs.append(subprocess.Popen(
-                ["bash", "-c", 'trap "kill $ap 2>/dev/null; exit 0" TERM INT; while true; do afplay "$1" </dev/null >/dev/null 2>&1 & ap=$!; wait $ap || break; done', "_", src],
+                ["bash", "-c", af_cmd, "_", src, str(loop_mode)],
                 stdin=devnull, stdout=devnull, stderr=devnull
             ))
     except Exception:
         pass
     return procs
+
+def set_procs_paused(procs, ff_p, pause_state):
+    sig = getattr(signal, "SIGSTOP", None) if pause_state else getattr(signal, "SIGCONT", None)
+    if sig is None:
+        return
+    for p in procs:
+        try:
+            os.kill(p.pid, sig)
+        except Exception:
+            pass
+    if ff_p is not None:
+        try:
+            os.kill(ff_p.pid, sig)
+        except Exception:
+            pass
 
 tty_fd = None
 old_attrs = None
@@ -2590,9 +2658,10 @@ try:
     new_attrs[6][termios.VTIME] = 0
     termios.tcsetattr(tty_fd, termios.TCSADRAIN, new_attrs)
 
+    sloop = "-1" if loop_mode else "0"
     ff_proc = subprocess.Popen(
         [
-            "ffmpeg", "-v", "error", "-nostdin", "-stream_loop", "-1", "-i", src,
+            "ffmpeg", "-v", "error", "-nostdin", "-stream_loop", sloop, "-i", src,
             "-vf", f"fps={fps},scale={out_w}:{out_h}:flags=fast_bilinear,format=rgb24",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"
         ],
@@ -2621,22 +2690,43 @@ try:
         # Exact monotonic frame pacing + catch-up frame skip if CPU ever lags behind audio
         target = t0 + idx * frame_dt
         rem = target - time.monotonic()
+        key_data = b""
         if rem > 0.001:
             r, _, _ = select.select([tty_fd], [], [], min(rem, 0.2))
             if r:
-                os.read(tty_fd, 16)
-                break
+                key_data = os.read(tty_fd, 16)
         else:
             r, _, _ = select.select([tty_fd], [], [], 0)
             if r:
-                os.read(tty_fd, 16)
-                break
-            if rem < -(frame_dt * 2.0):
+                key_data = os.read(tty_fd, 16)
+            elif rem < -(frame_dt * 2.0):
                 skipped = read_exact(ff_proc.stdout, frame_bytes)
                 if skipped is None:
                     break
                 idx += 1
+
+        if key_data:
+            if key_data in (b" ", b"p", b"P"):
+                t_pause = time.monotonic()
+                set_procs_paused(audio_procs, ff_proc, True)
+                while not stop_flag:
+                    pr, _, _ = select.select([tty_fd], [], [], 0.2)
+                    if pr:
+                        pk = os.read(tty_fd, 16)
+                        if pk in (b" ", b"p", b"P"):
+                            set_procs_paused(audio_procs, ff_proc, False)
+                            t0 += (time.monotonic() - t_pause)
+                            break
+                        else:
+                            set_procs_paused(audio_procs, ff_proc, False)
+                            stop_flag = True
+                            break
+                if stop_flag:
+                    break
+            else:
+                break
 finally:
+    set_procs_paused(audio_procs, ff_proc, False)
     for p in audio_procs:
         try:
             p.terminate()
@@ -2831,14 +2921,14 @@ _stream_video_in_logo_area() {
     fps=24
   fi
 
-  local status_hint="  (playing video @ ${fps}fps - press any key to stop)"
+  local status_hint="  (playing video @ ${fps}fps - [Space] pause  [q/Enter] stop)"
   if [ "$play_audio" -eq 1 ]; then
     if ! _video_has_audio "$src"; then
-      status_hint="  (playing video @ ${fps}fps - no audio track; press any key to stop)"
+      status_hint="  (playing video @ ${fps}fps - no audio track; [Space] pause  [q/Enter] stop)"
     elif _detect_audio_player >/dev/null 2>&1; then
-      status_hint="  (playing video @ ${fps}fps + audio - press any key to stop)"
+      status_hint="  (playing video @ ${fps}fps + audio - [Space] pause  [q/Enter] stop)"
     else
-      status_hint="  (playing video @ ${fps}fps - install ffplay/mpv/paplay for --audio; press any key to stop)"
+      status_hint="  (playing video @ ${fps}fps - install ffplay/mpv/paplay for --audio; [Space] pause  [q] stop)"
     fi
   fi
 
@@ -2878,8 +2968,10 @@ _stream_video_in_logo_area() {
   [ "$render_mode" = "kitty" ] && scale_w=480
   local frame_ms=$(( 1000 / fps ))
 
-  # Fallback sliding-window ffmpeg producer (loops entire video of any length)
-  ffmpeg -v error -nostdin -stream_loop -1 -i "$src" \
+  # Fallback sliding-window ffmpeg producer (loops entire video of any length, or once with --once)
+  local sloop="-1"
+  [ "${FF_VIDEO_LOOP:-1}" -eq 0 ] && sloop="0"
+  ffmpeg -v error -nostdin -stream_loop "$sloop" -i "$src" \
     -vf "fps=${fps},scale='min(${scale_w},iw)':-1:flags=lanczos" \
     -q:v 4 "$stream_dir/f_%06d.jpg" >/dev/null 2>&1 &
   local ff_pid=$!
@@ -2895,7 +2987,7 @@ _stream_video_in_logo_area() {
   trap 'vid_stop=1' INT TERM HUP
   printf '\033[?25l'
 
-  local cur_idx=1 fcur="" fnext="" fhi="" flo="" wait_t=0 rrc=0
+  local cur_idx=1 fcur="" fnext="" fhi="" flo="" wait_t=0 rrc=0 kch=""
   while [ "$vid_stop" -eq 0 ]; do
     printf -v fcur  '%s/f_%06d.jpg' "$stream_dir" "$cur_idx"
     printf -v fnext '%s/f_%06d.jpg' "$stream_dir" $(( cur_idx + 1 ))
@@ -2922,7 +3014,7 @@ _stream_video_in_logo_area() {
         break
       fi
       rrc=0
-      read -rsn1 -t 0.02 _ </dev/tty 2>/dev/null || rrc=$?
+      IFS= read -rsn1 -t 0.02 kch </dev/tty 2>/dev/null || rrc=$?
       [ "$rrc" -eq 0 ] && { vid_stop=1; break; }
       [ "$rrc" -eq 2 ] && sleep 0.02 2>/dev/null || true
       wait_t=$((wait_t + 1))
@@ -3000,9 +3092,29 @@ _stream_video_in_logo_area() {
     fi
 
     rrc=0
-    read -rsn1 -t "$sleep_t" _ </dev/tty 2>/dev/null || rrc=$?
+    kch=""
+    IFS= read -rsn1 -t "$sleep_t" kch </dev/tty 2>/dev/null || rrc=$?
     if [ "$rrc" -eq 0 ]; then
-      break
+      if [ "$kch" = " " ] || [ "$kch" = "p" ] || [ "$kch" = "P" ]; then
+        local p_ms=$(_now_ms) apid=""
+        for apid in "${FF_AUDIO_PIDS[@]}"; do [ -n "$apid" ] && kill -STOP "$apid" 2>/dev/null || true; done
+        while [ "$vid_stop" -eq 0 ]; do
+          kch=""
+          if IFS= read -rsn1 kch </dev/tty 2>/dev/null; then
+            if [ "$kch" = " " ] || [ "$kch" = "p" ] || [ "$kch" = "P" ]; then
+              for apid in "${FF_AUDIO_PIDS[@]}"; do [ -n "$apid" ] && kill -CONT "$apid" 2>/dev/null || true; done
+              [ "$start_ms" -gt 0 ] && [ "$p_ms" -gt 0 ] && start_ms=$(( start_ms + $(_now_ms) - p_ms ))
+              break
+            else
+              vid_stop=1
+              break
+            fi
+          fi
+        done
+        [ "$vid_stop" -ne 0 ] && break
+      else
+        break
+      fi
     elif [ "$rrc" -eq 2 ]; then
       sleep "$sleep_t" 2>/dev/null || sleep 1
     fi
@@ -3558,18 +3670,30 @@ set_module_text() {
   if [ "$(module_exists "$name")" -eq 0 ]; then
     add_module "$name" >/dev/null 2>&1 || true
   fi
+  local prop="format"
+  if [ "$name" = "separator" ]; then
+    prop="string"
+  elif [ "$name" = "colors" ]; then
+    prop="symbol"
+    local vlow
+    vlow=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')
+    case "$vlow" in
+      block|background|circle|diamond|triangle|star) val="$vlow" ;;
+      *) echo "Tip: valid color block symbols are: block, circle, diamond, triangle, star, background"; val="block" ;;
+    esac
+  fi
   local is_string=""
   is_string=$(jq_read -r --arg n "$name" '[.modules[] | select(type == "string" and . == $n)] | length' "$CONFIG_FILE")
   if [ "$is_string" -gt 0 ]; then
-    jq_apply --arg n "$name" --arg v "$val" '
+    jq_apply --arg n "$name" --arg k "$prop" --arg v "$val" '
       (.modules | to_entries[] | select(.value == $n)) as $e |
-      .modules[$e.key] = {type: $n, format: $v}
+      .modules[$e.key] = {type: $n, ($k): $v}
     '
   else
-    jq_apply --arg n "$name" --arg v "$val" \
-      '(.modules[] | select(type == "object" and .type == $n)).format = $v'
+    jq_apply --arg n "$name" --arg k "$prop" --arg v "$val" \
+      '(.modules[] | select(type == "object" and .type == $n))[$k] = $v'
   fi
-  echo "Set $name -> $val  (run 'ff $name auto' to restore real detection)"
+  echo "Set $name -> $val  (run 'ff $name auto' to restore default)"
 }
 
 quick_module_cmd() {
@@ -3641,9 +3765,15 @@ quick_module_cmd() {
 # ── YouTube Video Logo + OS Title + Interactive Search TUI ──
 YT_INDEX_FILE="$CONFIG_DIR/.yt_index"
 YT_HIST_FILE="$CONFIG_DIR/.yt_history"
+YT_COOKIE_CFG="$CONFIG_DIR/.yt_cookies"
+YT_COOKIE_AUTO="$CONFIG_DIR/.yt_cookies_auto"
+YT_LOCAL_BIN="$CONFIG_DIR/.bin/yt-dlp"
 
 _yt_find_bin() {
-  if command -v yt-dlp &>/dev/null; then
+  if [ -x "$YT_LOCAL_BIN" ]; then
+    echo "$YT_LOCAL_BIN"
+    return 0
+  elif command -v yt-dlp &>/dev/null; then
     echo "yt-dlp"
     return 0
   elif command -v youtube-dl &>/dev/null; then
@@ -3651,6 +3781,168 @@ _yt_find_bin() {
     return 0
   fi
   return 1
+}
+
+_yt_is_ytdlp() {
+  [[ "${1:-}" == *yt-dlp* ]]
+}
+
+# Auto-download latest official standalone yt-dlp into ~/.config/fastfetch/.bin/yt-dlp
+# when distro yt-dlp is missing or outdated and blocked by YouTube player API changes.
+_yt_bootstrap_latest_bin() {
+  mkdir -p "$CONFIG_DIR/.bin"
+  local arch="" url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+  arch=$(uname -m 2>/dev/null || echo "")
+  local os_s=""
+  os_s=$(uname -s 2>/dev/null || echo "Linux")
+  if [ "$os_s" = "Darwin" ]; then
+    url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+  elif [ "$arch" = "x86_64" ] || [ "$arch" = "amd64" ]; then
+    url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+  elif [ "$arch" = "aarch64" ] || [ "$arch" = "arm64" ]; then
+    url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64"
+  fi
+  echo "Updating local yt-dlp extractor ($url)..."
+  local tmp_bin="$YT_LOCAL_BIN.tmp.$$"
+  if curl -fsSL --connect-timeout 8 --max-time 45 "$url" -o "$tmp_bin" 2>/dev/null && [ -s "$tmp_bin" ]; then
+    chmod +x "$tmp_bin" 2>/dev/null || true
+    mv -f "$tmp_bin" "$YT_LOCAL_BIN"
+    return 0
+  fi
+  rm -f "$tmp_bin" 2>/dev/null || true
+  return 1
+}
+
+# Detect installed browser cookie stores (supports native, Flatpak, Snap, Zen, LibreWolf, Floorp, Firefox, Brave, Chrome, Chromium, Vivaldi, Edge)
+_yt_list_browser_cookie_specs() {
+  local -a specs=()
+  local seen="|"
+  _add_spec() {
+    local s="$1"
+    [[ "$seen" == *"|$s|"* ]] && return 0
+    seen+="${s}|"
+    specs+=("$s")
+  }
+
+  # 1. User-configured or previously verified working browser spec first
+  if [ -n "${FF_YT_BROWSER:-}" ]; then
+    _add_spec "$FF_YT_BROWSER"
+  fi
+  if [ -f "$YT_COOKIE_CFG" ]; then
+    local cfg_s=""
+    IFS= read -r cfg_s < "$YT_COOKIE_CFG" 2>/dev/null || true
+    [ -n "$cfg_s" ] && [[ "$cfg_s" != file:* ]] && _add_spec "$cfg_s"
+  fi
+  if [ -f "$YT_COOKIE_AUTO" ]; then
+    local auto_s=""
+    IFS= read -r auto_s < "$YT_COOKIE_AUTO" 2>/dev/null || true
+    [ -n "$auto_s" ] && _add_spec "$auto_s"
+  fi
+
+  # 2. Scan existing browser profile directories on disk (Linux + macOS + Flatpak + Snap)
+  [ -d "$HOME/.mozilla/firefox" ] && _add_spec "firefox"
+  [ -d "$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox" ] && _add_spec "firefox:$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox"
+  [ -d "$HOME/snap/firefox/common/.mozilla/firefox" ] && _add_spec "firefox:$HOME/snap/firefox/common/.mozilla/firefox"
+  [ -d "$HOME/.zen" ] && _add_spec "firefox:$HOME/.zen"
+  [ -d "$HOME/.var/app/app.zen_browser.zen/.zen" ] && _add_spec "firefox:$HOME/.var/app/app.zen_browser.zen/.zen"
+  [ -d "$HOME/.librewolf" ] && _add_spec "firefox:$HOME/.librewolf"
+  [ -d "$HOME/.var/app/io.gitlab.librewolf-community/.librewolf" ] && _add_spec "firefox:$HOME/.var/app/io.gitlab.librewolf-community/.librewolf"
+  [ -d "$HOME/.floorp" ] && _add_spec "firefox:$HOME/.floorp"
+  [ -d "$HOME/.waterfox" ] && _add_spec "firefox:$HOME/.waterfox"
+  [ -d "$HOME/.config/BraveSoftware/Brave-Browser" ] && _add_spec "brave"
+  [ -d "$HOME/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser" ] && _add_spec "brave:$HOME/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"
+  [ -d "$HOME/.config/chromium" ] && _add_spec "chromium"
+  [ -d "$HOME/.var/app/org.chromium.Chromium/config/chromium" ] && _add_spec "chromium:$HOME/.var/app/org.chromium.Chromium/config/chromium"
+  [ -d "$HOME/snap/chromium/common/chromium" ] && _add_spec "chromium:$HOME/snap/chromium/common/chromium"
+  [ -d "$HOME/.config/google-chrome" ] && _add_spec "chrome"
+  [ -d "$HOME/.var/app/com.google.Chrome/config/google-chrome" ] && _add_spec "chrome:$HOME/.var/app/com.google.Chrome/config/google-chrome"
+  [ -d "$HOME/.config/vivaldi" ] && _add_spec "vivaldi"
+  [ -d "$HOME/.config/microsoft-edge" ] && _add_spec "edge"
+  [ -d "$HOME/.config/opera" ] && _add_spec "opera"
+  # macOS paths
+  [ -d "$HOME/Library/Application Support/Firefox" ] && _add_spec "firefox"
+  [ -d "$HOME/Library/Application Support/Zen" ] && _add_spec "firefox:$HOME/Library/Application Support/Zen"
+  [ -d "$HOME/Library/Application Support/BraveSoftware/Brave-Browser" ] && _add_spec "brave"
+  [ -d "$HOME/Library/Application Support/Google/Chrome" ] && _add_spec "chrome"
+  [ -d "$HOME/Library/Application Support/Chromium" ] && _add_spec "chromium"
+
+  local sp=""
+  for sp in "${specs[@]}"; do
+    printf '%s\n' "$sp"
+  done
+}
+
+_yt_get_cookie_file() {
+  if [ -n "${FF_YT_COOKIES:-}" ] && [ -s "$FF_YT_COOKIES" ]; then
+    printf '%s' "$FF_YT_COOKIES"
+    return 0
+  fi
+  if [ -f "$YT_COOKIE_CFG" ]; then
+    local cfg_s=""
+    IFS= read -r cfg_s < "$YT_COOKIE_CFG" 2>/dev/null || true
+    if [[ "$cfg_s" == file:* ]]; then
+      local cf="${cfg_s#file:}"
+      [ -s "$cf" ] && { printf '%s' "$cf"; return 0; }
+    elif [ -s "$cfg_s" ]; then
+      printf '%s' "$cfg_s"
+      return 0
+    fi
+  fi
+  if [ -s "$CONFIG_DIR/cookies.txt" ]; then
+    printf '%s' "$CONFIG_DIR/cookies.txt"
+    return 0
+  fi
+  return 1
+}
+
+manage_youtube_cookies() {
+  local sub="${1:-}"
+  case "$sub" in
+    ""|status|detect)
+      echo "YouTube Authentication & Cookie Status:"
+      local cf=""
+      if cf=$(_yt_get_cookie_file); then
+        echo "  Active cookie file: $cf"
+      fi
+      if [ -f "$YT_COOKIE_CFG" ]; then
+        echo "  Configured source:  $(cat "$YT_COOKIE_CFG" 2>/dev/null)"
+      elif [ -f "$YT_COOKIE_AUTO" ]; then
+        echo "  Auto-detected:      $(cat "$YT_COOKIE_AUTO" 2>/dev/null)"
+      fi
+      local -a bspecs=()
+      local bs=""
+      while IFS= read -r bs; do
+        [ -n "$bs" ] && bspecs+=("$bs")
+      done < <(_yt_list_browser_cookie_specs)
+      if [ "${#bspecs[@]}" -gt 0 ]; then
+        echo "  Detected browsers:  ${bspecs[*]}"
+      else
+        echo "  Detected browsers:  (none in standard paths)"
+      fi
+      echo ""
+      echo "Usage:"
+      echo "  ff youtube cookies <firefox|brave|chrome|chromium|zen|librewolf|vivaldi|edge>"
+      echo "  ff youtube cookies /path/to/cookies.txt"
+      echo "  ff youtube cookies auto      (auto-detect browser cookies & player bypass)"
+      return 0 ;;
+    auto|reset|clear)
+      rm -f "$YT_COOKIE_CFG" "$YT_COOKIE_AUTO" 2>/dev/null || true
+      echo "Reset YouTube cookies to automatic detection."
+      return 0 ;;
+    *)
+      mkdir -p "$CONFIG_DIR"
+      if [ -f "$sub" ]; then
+        local abs_c=""
+        abs_c=$(cd "$(dirname "$sub")" 2>/dev/null && pwd)/$(basename "$sub")
+        printf 'file:%s\n' "$abs_c" > "$YT_COOKIE_CFG"
+        echo "Saved YouTube cookies.txt file -> $abs_c"
+      else
+        printf '%s\n' "$sub" > "$YT_COOKIE_CFG"
+        printf '%s\n' "$sub" > "$YT_COOKIE_AUTO"
+        echo "Saved preferred YouTube cookie browser -> $sub"
+      fi
+      return 0 ;;
+  esac
 }
 
 _yt_print_missing() {
@@ -3900,8 +4192,10 @@ _tui_yt_audio_modal() {
 tui_youtube_search() {
   local yt_bin=""
   if ! yt_bin=$(_yt_find_bin); then
-    _yt_print_missing
-    return 1
+    if ! _yt_bootstrap_latest_bin || ! yt_bin=$(_yt_find_bin); then
+      _yt_print_missing
+      return 1
+    fi
   fi
 
   local query="$*"
@@ -3961,7 +4255,7 @@ tui_youtube_search() {
     local qdisp="$q"
     [ "${#qdisp}" -gt 48 ] && qdisp="${qdisp:0:45}..."
     _f_center "${C_WHITE}${C_BOLD}${qdisp}${C_RST}"
-    _f_center "${C_DIM}(fetching top ${lim} videos via ${yt_bin}...)${C_RST}"
+    _f_center "${C_DIM}(fetching top ${lim} videos via ${yt_bin##*/}...)${C_RST}"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     _frame_flush
 
@@ -3971,7 +4265,7 @@ tui_youtube_search() {
       search_target="$q"
     fi
     local raw=""
-    if [ "$yt_bin" = "yt-dlp" ]; then
+    if _yt_is_ytdlp "$yt_bin"; then
       raw=$("$yt_bin" --flat-playlist --no-warnings --skip-download \
         --print $'%(id)s\t%(title)s\t%(channel)s\t%(uploader)s\t%(duration_string)s\t%(duration)s\t%(view_count)s' \
         "$search_target" 2>/dev/null || true)
@@ -4111,13 +4405,14 @@ tui_youtube_search() {
 
     # Clickable toolbar row
     local tb_row="$_FRAME_ROW"
-    _hit_add "$tb_row" 2 13  "act:search"
-    _hit_add "$tb_row" 14 25 "act:more"
-    _hit_add "$tb_row" 26 37 "act:cached"
-    _hit_add "$tb_row" 38 49 "act:thumb"
-    _hit_add "$tb_row" 50 64 "act:player"
-    _hit_add "$tb_row" 65 "$bw" "act:quit"
-    _f_dyn_row "$bw" "  ${C_GREEN_B}[S]${C_RST} Search  ${C_CYAN_B}[M]${C_RST} More  ${C_YELLOW_B}[C]${C_RST} Cached  ${C_MAGENTA_B}[T]${C_RST} Thumb  ${C_GREEN_B}[P]${C_RST} Player Mode  ${C_RED_B}[Q]${C_RST} Back"
+    _hit_add "$tb_row" 2 12  "act:search"
+    _hit_add "$tb_row" 13 22 "act:more"
+    _hit_add "$tb_row" 23 34 "act:cached"
+    _hit_add "$tb_row" 35 45 "act:thumb"
+    _hit_add "$tb_row" 46 57 "act:player"
+    _hit_add "$tb_row" 58 67 "act:delete"
+    _hit_add "$tb_row" 68 "$bw" "act:quit"
+    _f_dyn_row "$bw" "  ${C_GREEN_B}[S]${C_RST} Search ${C_CYAN_B}[M]${C_RST} More ${C_YELLOW_B}[C]${C_RST} Cached ${C_MAGENTA_B}[T]${C_RST} Thumb ${C_GREEN_B}[P]${C_RST} Player ${C_RED_B}[D]${C_RST} Del ${C_RED_B}[Q]${C_RST} Back"
     _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
 
     if [ "$total" -eq 0 ]; then
@@ -4186,7 +4481,7 @@ tui_youtube_search() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Pick Video  [Wheel/↑↓] Scroll  [/ or s] Search  [m] More  [c] Cached  [t] Thumb  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Pick  [Wheel/↑↓] Scroll  [/ or s] Search  [c] Cached  [d] Del Saved  [p] Player  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -4252,6 +4547,29 @@ tui_youtube_search() {
           toast="No thumbnail available for this item"
         fi
         continue ;;
+      d|D|DELETE)
+        if [ "$total" -gt 0 ]; then
+          local del_vid="${yt_ids[$sel]}" del_title="${yt_titles[$sel]}" del_file=""
+          if [[ "$del_vid" == file:* ]]; then
+            del_file="${del_vid#file:}"
+          else
+            del_file=$(_yt_index_lookup "$del_vid" 2>/dev/null | head -n1 || true)
+            if [ -z "$del_file" ] || [ ! -f "$del_file" ]; then
+              local safe_n=""
+              safe_n=$(_yt_safe_filename "$del_title")
+              [ -f "$LOGOS_DIR/${safe_n}.mp4" ] && del_file="$LOGOS_DIR/${safe_n}.mp4"
+            fi
+          fi
+          if [ -n "$del_file" ] && [ -f "$del_file" ]; then
+            remove_custom_logo "${del_file##*/}" >/dev/null 2>&1 || rm -f "$del_file" 2>/dev/null || true
+            yt_cached[$sel]="0"
+            toast="Deleted cached video: ${del_file##*/}"
+            [ "$mode" = "cached" ] && { _yt_load_cached_list; printf '\033[2J\033[H'; }
+          else
+            toast="Video is not downloaded locally yet"
+          fi
+        fi
+        continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
@@ -4272,6 +4590,24 @@ tui_youtube_search() {
               if [ "$total" -gt 0 ] && [[ "${yt_ids[$sel]}" != file:* ]]; then
                 _yt_preview_thumbnail "${yt_ids[$sel]}" "${yt_titles[$sel]}"
                 printf '\033[2J\033[H'
+              fi
+              continue ;;
+            act:delete)
+              if [ "$total" -gt 0 ]; then
+                local del_vid="${yt_ids[$sel]}" del_title="${yt_titles[$sel]}" del_file=""
+                if [[ "$del_vid" == file:* ]]; then
+                  del_file="${del_vid#file:}"
+                else
+                  del_file=$(_yt_index_lookup "$del_vid" 2>/dev/null | head -n1 || true)
+                fi
+                if [ -n "$del_file" ] && [ -f "$del_file" ]; then
+                  remove_custom_logo "${del_file##*/}" >/dev/null 2>&1 || rm -f "$del_file" 2>/dev/null || true
+                  yt_cached[$sel]="0"
+                  toast="Deleted cached video: ${del_file##*/}"
+                  [ "$mode" = "cached" ] && { _yt_load_cached_list; printf '\033[2J\033[H'; }
+                else
+                  toast="Video is not downloaded locally yet"
+                fi
               fi
               continue ;;
             act:player)
@@ -4383,15 +4719,127 @@ tui_youtube_search() {
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
+# Resilient multi-stage YouTube downloader that automatically bypasses
+# "Sign in to confirm you're not a bot" using:
+#  1) Explicit cookie file / browser if configured
+#  2) android_vr / tv_embedded / ios / mweb player clients (bypasses tv samsung / visionos bot gate)
+#  3) Auto-detected installed browser cookies (Firefox, Zen, LibreWolf, Brave, Chrome, Chromium, Vivaldi, Edge across native/Flatpak/Snap)
+#  4) Auto-bootstrapped latest standalone yt-dlp binary if the distro package is outdated
+_yt_download_with_fallbacks() {
+  local yt_bin="$1" fmt="$2" out_tpl="$3" url="$4" opt_browser="${5:-}" opt_cookie_file="${6:-}"
+
+  _try_yt_dl() {
+    local bin="$1"; shift
+    rm -f "$out_tpl" "$out_tpl".* 2>/dev/null || true
+    "$bin" --no-playlist --no-warnings -f "$fmt" --merge-output-format mp4 -o "$out_tpl" "$@" "$url"
+  }
+
+  local cfile="${opt_cookie_file:-}"
+  [ -z "$cfile" ] && cfile=$(_yt_get_cookie_file 2>/dev/null || true)
+
+  # 1. Explicit cookie file if present
+  if [ -n "$cfile" ] && [ -s "$cfile" ]; then
+    if _try_yt_dl "$yt_bin" --cookies "$cfile" 2>/dev/null; then
+      return 0
+    fi
+  fi
+
+  # 2. Explicit --cookies-from-browser flag if passed
+  if [ -n "$opt_browser" ]; then
+    if _try_yt_dl "$yt_bin" --cookies-from-browser "$opt_browser"; then
+      mkdir -p "$CONFIG_DIR"
+      printf '%s\n' "$opt_browser" > "$YT_COOKIE_AUTO" 2>/dev/null || true
+      return 0
+    fi
+  fi
+
+  # 3. Cached working browser cookie spec from previous run
+  if [ -f "$YT_COOKIE_AUTO" ]; then
+    local saved_b=""
+    IFS= read -r saved_b < "$YT_COOKIE_AUTO" 2>/dev/null || true
+    if [ -n "$saved_b" ]; then
+      if _try_yt_dl "$yt_bin" --cookies-from-browser "$saved_b" 2>/dev/null; then
+        return 0
+      fi
+    fi
+  fi
+
+  # 4. Fast android_vr / tv_embedded / ios player client bypass (avoids tv samsung & visionos bot check without needing login)
+  if _yt_is_ytdlp "$yt_bin"; then
+    if _try_yt_dl "$yt_bin" --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb" 2>/dev/null; then
+      return 0
+    fi
+  fi
+
+  # 5. Auto-detect installed browsers (native, Flatpak, Snap) and try their cookies
+  if _yt_is_ytdlp "$yt_bin"; then
+    local bspec=""
+    while IFS= read -r bspec; do
+      [ -n "$bspec" ] || continue
+      echo "Trying browser cookies (${bspec%%:*})..."
+      if _try_yt_dl "$yt_bin" --cookies-from-browser "$bspec" 2>/dev/null; then
+        mkdir -p "$CONFIG_DIR"
+        printf '%s\n' "$bspec" > "$YT_COOKIE_AUTO" 2>/dev/null || true
+        return 0
+      fi
+      if _try_yt_dl "$yt_bin" --cookies-from-browser "$bspec" --extractor-args "youtube:player_client=web,mweb,tv_embedded" 2>/dev/null; then
+        mkdir -p "$CONFIG_DIR"
+        printf '%s\n' "$bspec" > "$YT_COOKIE_AUTO" 2>/dev/null || true
+        return 0
+      fi
+    done < <(_yt_list_browser_cookie_specs)
+  fi
+
+  # 6. Distro yt-dlp may be outdated (old tv samsung / visionos clients); bootstrap latest official yt-dlp binary and retry!
+  if [ "$yt_bin" != "$YT_LOCAL_BIN" ] && _yt_bootstrap_latest_bin; then
+    yt_bin="$YT_LOCAL_BIN"
+    if _try_yt_dl "$yt_bin" --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb" 2>/dev/null; then
+      return 0
+    fi
+    local bspec2=""
+    while IFS= read -r bspec2; do
+      [ -n "$bspec2" ] || continue
+      if _try_yt_dl "$yt_bin" --cookies-from-browser "$bspec2" 2>/dev/null; then
+        mkdir -p "$CONFIG_DIR"
+        printf '%s\n' "$bspec2" > "$YT_COOKIE_AUTO" 2>/dev/null || true
+        return 0
+      fi
+    done < <(_yt_list_browser_cookie_specs)
+    # Final visible attempt with fresh yt-dlp so user sees exact output if it still fails
+    if _try_yt_dl "$yt_bin"; then
+      return 0
+    fi
+  else
+    # Final attempt showing error output
+    if _try_yt_dl "$yt_bin" --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb"; then
+      return 0
+    fi
+  fi
+
+  echo ""
+  echo "Tip: YouTube requested bot verification. If you are logged into YouTube in a browser, run:"
+  echo "  ff youtube cookies firefox    (or: brave, chrome, chromium, zen, librewolf, vivaldi, edge)"
+  echo "  ff youtube cookies /path/to/cookies.txt"
+  return 1
+}
+
 set_youtube_logo() {
   case "${1:-}" in
     search|s|browse|tui|find)
       shift
       tui_youtube_search "$@"
       return $? ;;
+    cookies|cookie|auth)
+      shift
+      manage_youtube_cookies "$@"
+      return $? ;;
+    update-ytdlp|upgrade-ytdlp)
+      _yt_bootstrap_latest_bin && echo "Updated local yt-dlp -> $YT_LOCAL_BIN"
+      return $? ;;
     -h|--help|help)
-      echo "Usage: ff youtube <url> [--audio] [--play] [--player] [--fps N] [-f]"
-      echo "       ff youtube search [query]   Open interactive YouTube Search TUI"
+      echo "Usage: ff youtube <url> [--audio] [--play] [--player] [--fps N] [--cookies-from-browser BROWSER] [-f]"
+      echo "       ff youtube search [query]         Open interactive YouTube Search TUI"
+      echo "       ff youtube cookies [browser|file] Configure or auto-detect browser cookies"
       echo "  Downloads the YouTube video (<=480p mp4) into ~/.config/fastfetch/logos/"
       echo "  named after the video title, sets your OS name to the title, and sets your logo."
       echo "  Pass --player (or run 'ff logo-only') to hide all info and use it as a pure video player."
@@ -4409,7 +4857,7 @@ set_youtube_logo() {
   fi
 
   local url="" play_audio=0 auto_play=0 force_dl=0 req_fps="" player_mode=0
-  local pre_id="" pre_title="" pre_chan="" pre_dur=""
+  local pre_id="" pre_title="" pre_chan="" pre_dur="" opt_browser="" opt_cookie_file=""
   local arg=""
   while [ $# -gt 0 ]; do
     arg="$1"; shift
@@ -4424,6 +4872,10 @@ set_youtube_logo() {
       --title)    [ $# -gt 0 ] && { pre_title="$1"; shift; } ;;
       --channel)  [ $# -gt 0 ] && { pre_chan="$1"; shift; } ;;
       --duration) [ $# -gt 0 ] && { pre_dur="$1"; shift; } ;;
+      --cookies-from-browser) [ $# -gt 0 ] && { opt_browser="$1"; shift; } ;;
+      --cookies-from-browser=*) opt_browser="${arg#--cookies-from-browser=}" ;;
+      --cookies)  [ $# -gt 0 ] && { opt_cookie_file="$1"; shift; } ;;
+      --cookies=*) opt_cookie_file="${arg#--cookies=}" ;;
       -*) ;;
       *) [ -z "$url" ] && url="$arg" ;;
     esac
@@ -4437,8 +4889,10 @@ set_youtube_logo() {
 
   local yt_bin=""
   if ! yt_bin=$(_yt_find_bin); then
-    _yt_print_missing
-    return 1
+    if ! _yt_bootstrap_latest_bin || ! yt_bin=$(_yt_find_bin); then
+      _yt_print_missing
+      return 1
+    fi
   fi
 
   # Accept bare 11-char YouTube video IDs or partial URLs too
@@ -4454,12 +4908,27 @@ set_youtube_logo() {
   local vid_id="$pre_id" vid_title="$pre_title" vid_chan="$pre_chan" vid_dur="$pre_dur"
   if [ -z "$vid_title" ] || [ -z "$vid_id" ]; then
     echo "Fetching YouTube video info..."
-    if [ "$yt_bin" = "yt-dlp" ]; then
+    if _yt_is_ytdlp "$yt_bin"; then
       local -a mlines=()
       local ml=""
       while IFS= read -r ml; do
         mlines+=("$ml")
-      done < <("$yt_bin" --no-playlist --no-warnings --print id --print title --print channel --print duration_string "$url" 2>/dev/null | head -n 4 || true)
+      done < <("$yt_bin" --no-playlist --no-warnings --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb" --print id --print title --print channel --print duration_string "$url" 2>/dev/null | head -n 4 || true)
+      if [ "${#mlines[@]}" -lt 2 ]; then
+        local bsp=""
+        while IFS= read -r bsp; do
+          [ -n "$bsp" ] || continue
+          mlines=()
+          while IFS= read -r ml; do
+            mlines+=("$ml")
+          done < <("$yt_bin" --no-playlist --no-warnings --cookies-from-browser "$bsp" --print id --print title --print channel --print duration_string "$url" 2>/dev/null | head -n 4 || true)
+          if [ "${#mlines[@]}" -ge 2 ]; then
+            mkdir -p "$CONFIG_DIR"
+            printf '%s\n' "$bsp" > "$YT_COOKIE_AUTO" 2>/dev/null || true
+            break
+          fi
+        done < <(_yt_list_browser_cookie_specs)
+      fi
       [ -z "$vid_id" ]    && vid_id="${mlines[0]:-}"
       [ -z "$vid_title" ] && vid_title="${mlines[1]:-}"
       [ -z "$vid_chan" ]  && vid_chan="${mlines[2]:-}"
@@ -4471,9 +4940,21 @@ set_youtube_logo() {
       [ -z "$vid_id" ] && vid_id=$("$yt_bin" --no-playlist --get-id "$url" 2>/dev/null | head -n 1 || true)
       vid_title=$("$yt_bin" --no-playlist --get-title "$url" 2>/dev/null | head -n 1 || true)
     fi
+    # Fallback to YouTube oEmbed API for title/author if yt-dlp metadata was blocked
+    if [ -z "$vid_title" ] && command -v curl &>/dev/null; then
+      local oembed=""
+      oembed=$(curl -fsSL --connect-timeout 6 --max-time 10 "https://www.youtube.com/oembed?url=${url}&format=json" 2>/dev/null || true)
+      if [ -n "$oembed" ]; then
+        vid_title=$(printf '%s' "$oembed" | jq -r '.title // ""' 2>/dev/null || true)
+        [ -z "$vid_chan" ] && vid_chan=$(printf '%s' "$oembed" | jq -r '.author_name // ""' 2>/dev/null || true)
+      fi
+      if [ -z "$vid_id" ]; then
+        vid_id=$(printf '%s' "$url" | sed -nE 's/.*(v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11}).*/\2/p' | head -n 1)
+      fi
+    fi
   fi
   if [ -z "$vid_title" ]; then
-    echo "Error: could not read video info from '$url'. Check the URL or update yt-dlp."
+    echo "Error: could not read video info from '$url'. Check the URL or run 'ff youtube cookies firefox'."
     return 1
   fi
 
@@ -4511,7 +4992,7 @@ set_youtube_logo() {
     if command -v ffmpeg &>/dev/null; then
       fmt="bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[height<=480]/best"
     fi
-    if ! "$yt_bin" --no-playlist --no-warnings -f "$fmt" --merge-output-format mp4 -o "$tmp_dl" "$url"; then
+    if ! _yt_download_with_fallbacks "$yt_bin" "$fmt" "$tmp_dl" "$url" "$opt_browser" "$opt_cookie_file"; then
       rm -f "$tmp_dl" "$tmp_dl".* 2>/dev/null || true
       echo "Error: failed to download YouTube video."
       return 1
@@ -7249,29 +7730,29 @@ _ff_complete() {
       local _ldir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/logos"
       local _lfiles=""
       [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
-      COMPREPLY=( $(compgen -W "fit preview install random width height size padding position auto none ${_lfiles}" -- "$cur") ); return ;;
+      COMPREPLY=( $(compgen -W "fit preview install remove random width height size padding position auto none ${_lfiles}" -- "$cur") ); return ;;
     color)     COMPREPLY=( $(compgen -W "list names search theme reset" -- "$cur") ); return ;;
     theme)     COMPREPLY=( $(compgen -W "nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa random" -- "$cur") ); return ;;
-    display)   COMPREPLY=( $(compgen -W "show separator color compact reset" -- "$cur") ); return ;;
+    display)   COMPREPLY=( $(compgen -W "tui show separator color compact reset" -- "$cur") ); return ;;
     chafa)     COMPREPLY=( $(compgen -W "on off raw fit size" -- "$cur") ); return ;;
     kitty)     COMPREPLY=( $(compgen -W "on icat direct protocol off size" -- "$cur") ); return ;;
     gif|video)
       local _ldir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/logos"
       local _lfiles=""
       [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
-      COMPREPLY=( $(compgen -W "play --audio --fps ${_lfiles}" -- "$cur") ); return ;;
+      COMPREPLY=( $(compgen -W "play --audio --fps --once --no-loop --volume ${_lfiles}" -- "$cur") ); return ;;
     youtube|yt) COMPREPLY=( $(compgen -W "search --audio --play --fps -f" -- "$cur") ); return ;;
     fetch)     COMPREPLY=( $(compgen -W "tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style help" -- "$cur") ); return ;;
     neofetch)  COMPREPLY=( $(compgen -W "tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell" -- "$cur") ); return ;;
     image)     COMPREPLY=( $(compgen -W "on raw off" -- "$cur") ); return ;;
     module|var|variable) COMPREPLY=( $(compgen -W "list add remove move set eset reset show toggle" -- "$cur") ); return ;;
-    preset)    COMPREPLY=( $(compgen -W "default minimal pfetch neofetch hardware server full" -- "$cur") ); return ;;
+    preset)    COMPREPLY=( $(compgen -W "default minimal logo-only player pfetch neofetch hardware server full" -- "$cur") ); return ;;
     profile)   COMPREPLY=( $(compgen -W "list save load delete" -- "$cur") ); return ;;
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--audio --static --chafa --fps logo os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --static --chafa --fps logo logo-only player os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -7286,24 +7767,24 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--audio --static --chafa --fps logo os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(--audio --once --no-loop --volume --static --chafa --fps logo logo-only player os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
   fi
   case "${words[2]}" in
-    logo)      _values 'logo' fit preview install random width height size padding position auto none ;;
+    logo)      _values 'logo' fit preview install remove random width height size padding position auto none ;;
     color)     _values 'color' list names search theme reset ;;
-    display)   _values 'display' show separator color compact reset auto off on ;;
+    display)   _values 'display' tui show separator color compact reset auto off on ;;
     chafa)     _values 'chafa' on off raw fit size ;;
     kitty)     _values 'kitty' on icat direct protocol off size ;;
-    gif|video) _values 'gif' play --audio --fps ;;
+    gif|video) _values 'gif' play --audio --fps --once --no-loop --volume ;;
     youtube|yt) _values 'youtube' search --audio --play --fps -f ;;
     fetch)     _values 'fetch' tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style ;;
     neofetch)  _values 'neofetch' tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell ;;
     image)     _values 'image' on raw off ;;
     module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
-    preset)    _values 'preset' default minimal pfetch neofetch hardware server full ;;
+    preset)    _values 'preset' default minimal logo-only player pfetch neofetch hardware server full ;;
     profile)   _values 'profile' list save load delete ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
     update)    _values 'update' check testing --force ;;
@@ -7370,21 +7851,24 @@ complete -c ff -n '__fish_use_subcommand' -a gallery -d 'Browse built-in & custo
 complete -c ff -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c ff -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
 complete -c ff -n '__fish_use_subcommand' -l audio -d 'Play audio along with video logo'
+complete -c ff -n '__fish_use_subcommand' -l once -d 'Play video logo once and exit without looping'
+complete -c ff -n '__fish_use_subcommand' -l no-loop -d 'Play video logo once and exit without looping'
+complete -c ff -n '__fish_use_subcommand' -l volume -d 'Audio playback volume (0-100)'
 complete -c ff -n '__fish_use_subcommand' -l fps -d 'Target FPS for video playback (up to 60)'
 complete -c ff -n '__fish_use_subcommand' -l static -d 'Render animated/video logo as a static frame'
 complete -c ff -n '__fish_use_subcommand' -l chafa -d 'Force chafa rendering for this run'
-complete -c ff -n '__fish_seen_subcommand_from logo' -a 'fit preview install random width height size padding position auto none'
+complete -c ff -n '__fish_seen_subcommand_from logo' -a 'fit preview install remove random width height size padding position auto none'
 complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme reset'
-complete -c ff -n '__fish_seen_subcommand_from display' -a 'show separator color compact reset auto off on'
+complete -c ff -n '__fish_seen_subcommand_from display' -a 'tui show separator color compact reset auto off on'
 complete -c ff -n '__fish_seen_subcommand_from chafa' -a 'on off raw fit size'
 complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on icat direct protocol off size'
-complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio --fps'
+complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio --fps --once --no-loop --volume'
 complete -c ff -n '__fish_seen_subcommand_from youtube yt' -a 'search --audio --play --fps -f'
 complete -c ff -n '__fish_seen_subcommand_from fetch' -a 'tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style'
 complete -c ff -n '__fish_seen_subcommand_from neofetch' -a 'tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell'
 complete -c ff -n '__fish_seen_subcommand_from image' -a 'on raw off'
 complete -c ff -n '__fish_seen_subcommand_from module' -a 'list add remove move set eset reset show toggle'
-complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal pfetch neofetch hardware server full'
+complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal logo-only player pfetch neofetch hardware server full'
 complete -c ff -n '__fish_seen_subcommand_from profile' -a 'list save load delete'
 complete -c ff -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish install'
 complete -c ff -n '__fish_seen_subcommand_from update' -a 'check testing --force'
@@ -7451,6 +7935,7 @@ Configuration:
 Logo:
   logo [name|fit|random|auto|none]  Show/set logo, "fit", "random", "auto", or "none"
   logo install          Install bundled ASCII art logos
+  logo remove <name>    Delete a custom logo or saved YouTube video from logos/
   logo preview          Show logo details
   logo size <w>x<h>     Set exact image size in cells (e.g. 40x16; "size auto" resets)
   logo width|height <n> Set one dimension (aspect ratio kept); "auto" resets
@@ -7467,9 +7952,12 @@ Logo:
   bench [runs]          Benchmark fastfetch startup time (default: 5 runs)
   list-logos            List available built-in and custom logos
   gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty!)
-  youtube|yt search [q] Interactive YouTube Search TUI (click video -> audio prompt!)
+                        During video playback: [Space]/[p] Pause/Resume, [q]/[Enter] Exit
+  youtube|yt search [q] Interactive YouTube Search TUI (click video -> audio prompt, [d] delete)
   youtube|yt <url>      Download YouTube video as logo (named after title) & set OS name
   ff --audio            Run fastfetch and play audio along with your video logo
+  ff --once|--no-loop   Play video logo once and exit without looping
+  ff --volume <0-100>   Set audio playback volume percentage (default: 100)
   ff --fps <N>          Set target video FPS (1-60; default auto up to 60 in Kitty)
   ff --static           Render an animated/video logo as a single static frame
   kitty [on|icat|direct|off|size] [file]  Show/set native Kitty image rendering
@@ -7478,12 +7966,13 @@ Logo:
 
 Display, OS & Quick Module Setters:
   <module> "<text>"     Quick-set any module output! e.g. ff cpu "butt", ff gpu "RTX 9090",
-                        ff ram "64TB", ff kernel "6.9-nice", ff host "toaster"
+                        ff ram "64TB", ff kernel "6.9-nice", ff host "toaster",
+                        ff separator "===", ff colors circle
   <module> auto|off|on  Reset a module to real detection, hide/remove it, or enable it
                         (works on all modules: ff os off, ff title off, ff terminalfont off,
                         ff colors off, ff separator off, ff all off)
   logo-only|player      Remove all info modules so only your logo or YouTube video shows
-  display show          Show display separator, key color, and compact settings
+  display [tui|show]    Open interactive Display Settings TUI or show current settings
   display separator <s> Set key-value separator string (e.g. " -> " or "reset")
   display color <c>     Set global key & title color (name, hex, or "reset")
   display compact <on|off>  Toggle compact spacing
@@ -7522,7 +8011,7 @@ Other:
   doctor [--fix]        Check setup (pass --fix to auto-repair)
   update [check|testing|--force]  Check for / install stable or testing updates
   version               Show version
-  gallery|browse        Browse built-in & custom logos (mouse click + arrow keys + cache)
+  gallery|browse        Browse built-in & custom logos (mouse click + arrow keys + [d] delete)
   tui|interactive|menu  Open interactive TUI menu (mouse click + scroll + arrow keys + hotkeys)
   completions <shell|install>  Print or install bash, zsh, or fish completions
   help                  Show this help
@@ -7534,19 +8023,6 @@ _tui_pause() {
   _cursor_show
   echo -n "Press enter..."
   read -r _ </dev/tty 2>/dev/null || true
-}
-
-_menu_item_str() {
-  local idx="$1" sel="$2" key_lbl="$3" text="$4" is_danger="${5:-0}"
-  local kcol="$C_GREEN_B"
-  [ "$is_danger" -eq 1 ] && kcol="$C_RED_B"
-  [ "$is_danger" -eq 2 ] && kcol="$C_YELLOW_B"
-  [ "$is_danger" -eq 3 ] && kcol="$C_CYAN_B"
-  if [ "$idx" -eq "$sel" ]; then
-    printf " ${C_CYAN_B}▸${C_RST} ${kcol}${key_lbl})${C_RST}  ${C_WHITE}${C_UNDER}${text}${C_RST}"
-  else
-    printf "   ${kcol}${key_lbl})${C_RST}  ${text}"
-  fi
 }
 
 # ── TUI Popular Module Catalog Picker (Space/Enter toggle) ──
@@ -7693,7 +8169,7 @@ tui_modules_visual() {
       local m="" mf=""
       while IFS=$'\t' read -r m mf; do
         [ -n "$m" ] && { mods+=("$m"); mod_fmts+=("$mf"); }
-      done < <(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
+      done < <(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // .string // .symbol // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
       total=${#mods[@]}
       dirty=0
     fi
@@ -8063,6 +8539,147 @@ tui_presets() {
   done
 }
 
+# ── TUI Interactive Display Settings Menu ────────────────────
+tui_display() {
+  local sel=0 count=8 dirty=1 toast=""
+  local cur_sep="(default)" cur_kcol="(default)" cur_tcol="(default)" cur_comp="off" cur_csym="block"
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      IFS=$'\t' read -r cur_sep cur_kcol cur_tcol cur_comp cur_csym < <(jq_read -r '[
+        (.display.separator // "(default)"),
+        (.display.color.keys // "(default)"),
+        (.display.color.title // "(default)"),
+        (if .display.compact == true then "on" else "off" end),
+        (([.modules[]? | select((type == "object") and .type == "colors") | .symbol][0]) // "block")
+      ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '(default)\t(default)\t(default)\toff\tblock')
+      dirty=0
+    fi
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Display & Formatting Settings${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _frame_add "  ${C_DIM}Separator:${C_RST} ${C_WHITE}'${cur_sep}'${C_RST}   ${C_DIM}Compact:${C_RST} ${C_WHITE}${cur_comp}${C_RST}   ${C_DIM}Palette:${C_RST} ${C_WHITE}${cur_csym}${C_RST}"
+    _frame_add "  ${C_DIM}Key Color:${C_RST} ${C_CYAN}${cur_kcol}${C_RST}   ${C_DIM}Title Color:${C_RST} ${C_CYAN}${cur_tcol}${C_RST}"
+    _frame_add ""
+    _f_item 0 "$sel" "1" "Cycle Key-Value Separator (:  ->  ::  |  >  =>)"
+    _f_item 1 "$sel" "2" "Set Custom Separator String"
+    _f_item 2 "$sel" "3" "Set Global Key & Title Color (blue, cyan, magenta, etc.)"
+    _f_item 3 "$sel" "4" "Toggle Compact Output Mode (currently: ${cur_comp})"
+    _f_item 4 "$sel" "5" "Cycle Color Palette Symbol (block / circle / diamond / star)"
+    _f_item 5 "$sel" "6" "Set Divider Line Character (===, ---, ───, auto)"
+    _f_item 6 "$sel" "7" "Reset All Display Overrides to Default"
+    _f_item 7 "$sel" "0" "Back" 1
+    _frame_add ""
+    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[Click/Enter] Apply  [v] Live Preview  [z] Undo  [0/q/Right-Click] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    local act=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g) sel=0; continue ;;
+      END|G)  sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*)
+              sel="${_HIT_MATCH#item:}"
+              if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
+          esac
+        else
+          continue
+        fi ;;
+      ENTER)
+        if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
+      1|2|3|4|5|6|7|0|q|Q) act="$_KEY" ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
+      *) continue ;;
+    esac
+
+    _cursor_show
+    case "$act" in
+      1)
+        local next_sep=" -> "
+        case "$cur_sep" in
+          "(default)"|": ") next_sep=" -> " ;;
+          " -> ")           next_sep=" :: " ;;
+          " :: ")           next_sep=" | " ;;
+          " | ")            next_sep=" > " ;;
+          " > ")            next_sep=" => " ;;
+          *)                next_sep=": " ;;
+        esac
+        manage_display separator "$next_sep" >/dev/null 2>&1 || true
+        toast="Separator set to '${next_sep}'"
+        dirty=1 ;;
+      2)
+        local csep=""
+        read -r -p "Enter custom separator (or 'auto' to reset): " csep </dev/tty
+        if [ -n "$csep" ]; then
+          manage_display separator "$csep" >/dev/null 2>&1 || true
+          toast="Separator set to '${csep}'"
+          dirty=1
+        fi
+        printf '\033[2J\033[H' ;;
+      3)
+        local kcol="" tcol=""
+        echo -e "${C_DIM}Colors: blue, cyan, green, magenta, red, yellow, white, light_blue, light_cyan, auto${C_RST}"
+        read -r -p "Key color: " kcol </dev/tty
+        if [ -n "$kcol" ]; then
+          [ "$kcol" != "auto" ] && [ "$kcol" != "reset" ] && read -r -p "Title color (Enter for same as key): " tcol </dev/tty
+          manage_display color "$kcol" "${tcol:-$kcol}" >/dev/null 2>&1 || true
+          toast="Updated display key/title color"
+          dirty=1
+        fi
+        printf '\033[2J\033[H' ;;
+      4)
+        local ncomp="on"
+        [ "$cur_comp" = "on" ] && ncomp="off"
+        manage_display compact "$ncomp" >/dev/null 2>&1 || true
+        toast="Compact mode: ${ncomp}"
+        dirty=1 ;;
+      5)
+        local nsym="circle"
+        case "$cur_csym" in
+          block)    nsym="circle" ;;
+          circle)   nsym="diamond" ;;
+          diamond)  nsym="triangle" ;;
+          triangle) nsym="star" ;;
+          star)     nsym="background" ;;
+          *)        nsym="block" ;;
+        esac
+        set_module_text colors "$nsym" >/dev/null 2>&1 || true
+        toast="Color palette symbol: ${nsym}"
+        dirty=1 ;;
+      6)
+        local dstr=""
+        read -r -p "Divider character/string (e.g. ═, ─, =, -, or 'auto'): " dstr </dev/tty
+        if [ -n "$dstr" ]; then
+          set_module_text separator "$dstr" >/dev/null 2>&1 || true
+          toast="Divider line set to '${dstr}'"
+          dirty=1
+        fi
+        printf '\033[2J\033[H' ;;
+      7)
+        manage_display reset >/dev/null 2>&1 || true
+        toast="Display overrides reset to default"
+        dirty=1 ;;
+      0|q|Q) break ;;
+    esac
+  done
+}
+
 # ── TUI Modules Menu ────────────────────────────────────────
 tui_modules() {
   local sel=0 count=10 dirty=1 mods_line="" toast=""
@@ -8092,7 +8709,7 @@ tui_modules() {
     _f_item 4 "$sel" "5" "Move a module by position"
     _f_item 5 "$sel" "6" "Set module property"
     _f_item 6 "$sel" "7" "Easy set (key + format)"
-    _f_item 7 "$sel" "8" "Display settings (separator, key color, compact)"
+    _f_item 7 "$sel" "8" "Display settings (separator, key color, compact, palette)" 3
     _f_item 8 "$sel" "9" "Module presets & profiles (includes Logo-Only)"
     _f_item 9 "$sel" "0" "Back" 1
     _frame_add ""
@@ -8154,18 +8771,7 @@ tui_modules() {
            dirty=1
          fi
          _tui_pause; printf '\033[2J\033[H' ;;
-      8)
-        manage_display show
-        echo ""
-        local dsub="" dval=""
-        read -r -p "Setting (separator / color / compact / reset): " dsub </dev/tty
-        if [ -n "$dsub" ]; then
-          [ "$dsub" != "reset" ] && read -r -p "Value: " dval </dev/tty
-          manage_display "$dsub" "$dval"
-          dirty=1
-          _tui_pause
-        fi
-        printf '\033[2J\033[H' ;;
+      8) tui_display; dirty=1; printf '\033[2J\033[H' ;;
       9) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
       0|q|Q) break ;;
     esac
@@ -8950,13 +9556,7 @@ tui_reset() {
         fi ;;
       2) _cursor_show; reset_config; _tui_pause; printf '\033[2J\033[H' ;;
       3) _cursor_show; local name=""; read -r -p "Module name to reset: " name </dev/tty; [ -n "$name" ] && { reset_module "$name"; _tui_pause; }; printf '\033[2J\033[H' ;;
-      4)
-        _cursor_show
-        for m in title separator os host kernel uptime packages shell de wm cpu memory swap gpu disk locale break colors; do
-          [ "$(module_exists "$m")" -gt 0 ] && reset_module "$m"
-        done
-        echo "All modules reset to default"
-        _tui_pause; printf '\033[2J\033[H' ;;
+      4) apply_preset default >/dev/null 2>&1 || true; toast="All modules restored to default" ;;
       5|q|Q) _cursor_show; break ;;
     esac
   done
@@ -8982,7 +9582,7 @@ tui_quick_module() {
       qmods=("${base_qmods[@]}")
       qstate=(); qval=()
       local raw_map=""
-      raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
+      raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // .string // .symbol // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
       # Append any other active modules in the user's config so nothing is ever hidden from the list
       local mt="" mf="" qm="" exists_in_q=0
       while IFS=$'\t' read -r mt mf; do
@@ -9094,7 +9694,7 @@ tui_quick_module() {
       ENTER|e|E)
         _cursor_show
         local em="${qmods[$sel]}" et=""
-        if [ "$em" = "separator" ] || [ "$em" = "colors" ] || [ "$em" = "break" ]; then
+        if [ "$em" = "break" ]; then
           if [ "${qstate[$sel]}" -eq 1 ]; then
             quick_module_cmd "$em" off >/dev/null 2>&1 || true
             toast="Removed module: ${em}"
@@ -9103,6 +9703,20 @@ tui_quick_module() {
             toast="Added module: ${em}"
           fi
           dirty=1
+        elif [ "$em" = "separator" ]; then
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Divider string for 'separator' (e.g. '═', '─', '=', 'auto', or 'off'): ")" et </dev/tty
+          if [ -n "$et" ]; then
+            quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
+            toast="Updated separator -> ${et}"
+            dirty=1
+          fi
+        elif [ "$em" = "colors" ]; then
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Symbol for 'colors' (block, circle, diamond, triangle, star, auto, or off): ")" et </dev/tty
+          if [ -n "$et" ]; then
+            quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
+            toast="Updated colors -> ${et}"
+            dirty=1
+          fi
         else
           read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom text for '${em}' (or 'auto' to reset, 'off' to remove): ")" et </dev/tty
           if [ -n "$et" ]; then
@@ -9216,25 +9830,6 @@ tui_other_fetchers() {
 }
 
 # ── Main 2-Column TUI Menu (Zero-Fork, Mouse, Cached, Alt-Screen) ─
-_tui_2col_row() {
-  local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
-  local l_ptr=" " r_ptr=" "
-  local l_fmt="$l_txt" r_fmt="$r_txt"
-  if [ "$sel" -eq "$l_idx" ]; then
-    l_ptr="${C_CYAN_B}▸${C_RST}"
-    l_fmt="${C_WHITE}${C_UNDER}${l_txt}${C_RST}"
-  fi
-  if [ "$sel" -eq "$r_idx" ]; then
-    r_ptr="${C_CYAN_B}▸${C_RST}"
-    r_fmt="${C_WHITE}${C_UNDER}${r_txt}${C_RST}"
-  fi
-  local pad_len=$(( 20 - ${#l_txt} ))
-  [ "$pad_len" -lt 1 ] && pad_len=1
-  local spaces=""
-  printf -v spaces '%*s' "$pad_len" ""
-  printf " ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"
-}
-
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
@@ -9545,6 +10140,8 @@ gallery() {
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    elif [ "$mode" = "custom" ]; then
+      _frame_add "  ${C_DIM}[Click/Enter] preview  [↑↓/←→] move  [a]pply  [d]elete  [Tab] built-in  [/]search  [q]uit${C_RST}"
     else
       _frame_add "  ${C_DIM}[Click/Enter] preview  [Wheel/↑↓] move  [←/→] page  [a]pply  [Tab] custom  [/]search  [x]rand  [q]uit${C_RST}"
     fi
@@ -9593,6 +10190,7 @@ gallery() {
         q|Q|ESC) choice="q"; break ;;
         r|R) choice="r"; break ;;
         a|A) choice="apply_sel"; break ;;
+        d|D|DELETE) choice="delete_sel"; break ;;
         x|X) choice="random"; break ;;
         '/')
           _cursor_show
@@ -9653,6 +10251,20 @@ gallery() {
           cur_active="${logos[$idx]}"
           toast="Applied '${logos[$idx]}'!"
         fi ;;
+      delete_sel)
+        idx=$(( start + cursor ))
+        if [ "$mode" = "custom" ] && [ "$idx" -ge 0 ] && [ "$idx" -lt "$total" ]; then
+          local del_target="${logos[$idx]}"
+          remove_custom_logo "$del_target" >/dev/null 2>&1 || rm -f "$LOGOS_DIR/$del_target" 2>/dev/null || true
+          mapfile -t custom_orig < <(list_custom_logos)
+          orig=("${custom_orig[@]}")
+          logos=("${orig[@]}")
+          total=${#logos[@]}
+          [ "$cursor" -ge "$rows" ] && [ "$cursor" -gt 0 ] && cursor=$((cursor - 1))
+          toast="Deleted custom logo: ${del_target}"
+        elif [ "$mode" != "custom" ]; then
+          toast="Built-in fastfetch logos cannot be deleted (switch to [Tab] custom)"
+        fi ;;
       random)
         if [ "$total" -gt 0 ]; then
           idx=$(( RANDOM % total ))
@@ -9676,7 +10288,7 @@ gallery() {
       *)
         idx=$(( choice - 1 ))
         if [ "$idx" -ge 0 ] && [ "$idx" -lt "$total" ]; then
-          # Interactive preview loop: full color, flip prev/next, jump random, or cycle color themes live
+          # Interactive preview loop: full color, flip prev/next, jump random, play video/audio, or cycle color themes live
           local preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
           local pt_idx=0
           while true; do
@@ -9685,8 +10297,10 @@ gallery() {
             _tui_line
             _gpad "${C_BOLD}Preview ($((idx + 1))/${total}): ${C_CYAN_B}${logos[$idx]}${C_RST}"
             _tui_sep "═"
+            local gp_file="$LOGOS_DIR/${logos[$idx]}"
+            local gp_is_video=0
             if [ "$mode" = "custom" ]; then
-              local gp_file="$LOGOS_DIR/${logos[$idx]}"
+              is_video_ext "$gp_file" && gp_is_video=1
               if is_media_ext "$gp_file"; then
                 local gp_type="chafa" gp_play="" gp_dims="" gp_ax="" gp_v1="" gp_v2="" gp_mode="auto"
                 in_kitty && gp_type=$(_best_kitty_type "$gp_file")
@@ -9715,7 +10329,13 @@ gallery() {
               fastfetch --config "$CONFIG_FILE" --logo-type builtin --logo "${logos[$idx]}" --pipe false 2>&1 || true
             fi
             _tui_bot
-            echo -e "  ${C_DIM}[y/Enter] Apply  [←/→] Prev/Next  [x] Random  [c] Cycle Theme  [q/Esc] Back${C_RST}"
+            if [ "$gp_is_video" -eq 1 ]; then
+              echo -e "  ${C_DIM}[y/Enter] Apply  [v] Play Video  [a] Play + Audio  [←/→] Prev/Next  [d] Delete  [q/Esc] Back${C_RST}"
+            elif [ "$mode" = "custom" ]; then
+              echo -e "  ${C_DIM}[y/Enter] Apply  [←/→] Prev/Next  [d] Delete  [x] Random  [c] Cycle Theme  [q/Esc] Back${C_RST}"
+            else
+              echo -e "  ${C_DIM}[y/Enter] Apply  [←/→] Prev/Next  [x] Random  [c] Cycle Theme  [q/Esc] Back${C_RST}"
+            fi
             echo -n "$(echo -e "${C_CYAN_B}▸${C_RST} ")"
             _read_key
             case "$_KEY" in
@@ -9725,6 +10345,25 @@ gallery() {
                 cur_active="${logos[$idx]}"
                 toast="Applied '${logos[$idx]}'!"
                 break ;;
+              v|V)
+                if [ "$gp_is_video" -eq 1 ]; then
+                  play_gif_fetch "$gp_file" 0 "${FF_FPS:-60}"
+                fi ;;
+              a|A)
+                if [ "$gp_is_video" -eq 1 ]; then
+                  play_gif_fetch "$gp_file" 1 "${FF_FPS:-60}"
+                fi ;;
+              d|D|DELETE)
+                if [ "$mode" = "custom" ]; then
+                  local del_target="${logos[$idx]}"
+                  remove_custom_logo "$del_target" >/dev/null 2>&1 || rm -f "$gp_file" 2>/dev/null || true
+                  mapfile -t custom_orig < <(list_custom_logos)
+                  orig=("${custom_orig[@]}")
+                  logos=("${orig[@]}")
+                  total=${#logos[@]}
+                  toast="Deleted custom logo: ${del_target}"
+                  break
+                fi ;;
               RIGHT|n|N)
                 idx=$(( (idx + 1) % total ))
                 page=$(( (idx / per_page) + 1 ))
@@ -9782,6 +10421,7 @@ main() {
         padding|pad) set_logo_padding "${3:-}" "${4:-}" "${5:-}" ;;
         position|pos) set_logo_position "${3:-}" ;;
         install) install_custom_logos ;;
+        remove|rm|delete|del) remove_custom_logo "${3:-}" ;;
         random|rand) set_random_logo ;;
         "")  echo "Current logo: $(get_logo)" ;;
         *)   set_logo "$2" "${3:-}" ;;
@@ -9841,8 +10481,9 @@ main() {
       esac ;;
     display)
       case "${2:-}" in
+        tui|menu) tui_display ;;
         ""|show|status|separator|sep|color|keycolor|compact|reset)
-          manage_display "${2:-}" "${3:-}" ;;
+          manage_display "${2:-}" "${3:-}" "${4:-}" ;;
         *)
           shift; quick_module_cmd display "$@" ;;
       esac ;;
@@ -9884,20 +10525,23 @@ main() {
       esac ;;
     gif|video)
       case "${2:-}" in
-        play|preview|--audio|--fps|--fps=*|"")
+        play|preview|--audio|--once|--no-loop|--volume|--volume=*|--vol|--vol=*|--fps|--fps=*|"")
           shift
-          local _gv_file="" _gv_audio=0 _gv_fps="" _ga=""
+          local _gv_file="" _gv_audio=0 _gv_fps="" _gv_loop=1 _gv_vol="${FF_AUDIO_VOL:-100}" _ga=""
           while [ $# -gt 0 ]; do
             _ga="$1"; shift
             case "$_ga" in
               play|preview) ;;
-              --audio) _gv_audio=1 ;;
+              --audio|-a) _gv_audio=1 ;;
+              --once|--no-loop|-1) _gv_loop=0 ;;
+              --volume|--vol) [ $# -gt 0 ] && { _gv_vol="$1"; shift; } ;;
+              --volume=*|--vol=*) _gv_vol="${_ga#*=}" ;;
               --fps) [ $# -gt 0 ] && { _gv_fps="$1"; shift; } ;;
               --fps=*) _gv_fps="${_ga#--fps=}" ;;
               *) [ -z "$_gv_file" ] && _gv_file="$_ga" ;;
             esac
           done
-          play_gif_fetch "$_gv_file" "$_gv_audio" "$_gv_fps" ;;
+          FF_VIDEO_LOOP="$_gv_loop" FF_AUDIO_VOL="$_gv_vol" play_gif_fetch "$_gv_file" "$_gv_audio" "$_gv_fps" ;;
         *) set_gif "$2" ;;
       esac ;;
     image)
@@ -10012,11 +10656,17 @@ main() {
       echo "fastfetch-config $VERSION" ;;
     update)
       case "${2:-}" in
-        check) self_update check ;;
-        testing|test) self_update "" testing ;;
-        --help|-h|help) echo "Usage: ff update [check] [testing]"; echo "  update              Download and install latest stable"; echo "  update testing      Download and install latest testing build"; echo "  update check        Check for updates without installing"; echo "On a testing build, 'ff update' switches back to the stable build." ;;
+        check|--check|-c) self_update check "${3:-}" ;;
+        --force|-f|force) self_update force "${3:-}" ;;
+        testing|test)
+          case "${3:-}" in
+            --force|-f|force) self_update force testing ;;
+            check|--check|-c) self_update check testing ;;
+            *)                self_update "${3:-}" testing ;;
+          esac ;;
+        --help|-h|help) echo "Usage: ff update [check] [testing] [--force]"; echo "  update              Download and install latest stable"; echo "  update --force      Force reinstall latest stable"; echo "  update testing      Download and install latest testing build"; echo "  update check        Check for updates without installing"; echo "On a testing build, 'ff update' switches back to the stable build." ;;
         "") self_update ;;
-        *) echo "Unknown option: ${2:-}"; echo "Usage: ff update [check] [testing]" ;;
+        *) echo "Unknown option: ${2:-}"; echo "Usage: ff update [check] [testing] [--force]" ;;
       esac ;;
     tui|interactive|menu) tui_menu ;;
     gallery|browse|logos) gallery "${2:-}" ;;
@@ -10144,93 +10794,8 @@ setup_config() {
     gen_default_config > "$CONFIG_DIR/config.jsonc"
     ok "Created default config -> $CONFIG_DIR/config.jsonc"
   fi
-  install_custom_logos
+  "$BIN_DIR/fastfetch-config" logo install >/dev/null 2>&1 || true
   ok "Logos directory ready -> $LOGOS_DIR"
-}
-
-# ── Custom ASCII art logos ────────────────────────────────────
-install_custom_logos() {
-  mkdir -p "$LOGOS_DIR"
-
-  cat > "$LOGOS_DIR/dragon" << 'LOGO'
-                ___====-_  _-====___
-           _--^^^#####//      \\#####^^^--_
-        _-^##########// (    ) \\##########^-
-       -############//  |\^^/|  \\############-
-     _/############//   (@::@)   \\############\_
-    /#############((     \\//     ))#############\
-   -###############\\    (oo)    //###############-
-  -#################\\  / VV \  //#################-
- -###################\\/      \//###################-
-_#/|##########/\######(   /\   )######/\##########|\#_
-|/ |#/\#/\#/\/  \#/\##\  |  |  /##/\#/  \/\#/\#/\#| \|
-`  |/  V  V  `   V  \#\| |  | |/#/  V   '  V  V  \|  '
-   `   `  `      `   / | |  | | \   '      '  '   '
-                    (  | |  | |  )
-                   __\ | |  | | /__
-                  (vvv(VVV)(VVV)vvv)
-LOGO
-
-  cat > "$LOGOS_DIR/sword" << 'LOGO'
-      /| ________________
-O|===|* >________________>
-      \|
-LOGO
-
-  cat > "$LOGOS_DIR/robot" << 'LOGO'
-      \_/
-     (* *)
-    __)#(__
-   ( )...( )(_)
-   || |_| ||//
->==() | | ()/
-    _(___)_
-   [-]   [-]MJP
-LOGO
-
-  cat > "$LOGOS_DIR/cat" << 'LOGO'
- /\_/\
-( o.o )
- > ^ <
-LOGO
-
-  cat > "$LOGOS_DIR/pacman" << 'LOGO'
- __        ___
-/ o\      /o o\
-|   <      |   |
- \__/      |,,,|
-LOGO
-
-  cat > "$LOGOS_DIR/dog" << 'LOGO'
-            __
-      (___()'`;
-      /,    /`
-jgs   \\"--\\
-LOGO
-
-  cat > "$LOGOS_DIR/bear" << 'LOGO'
- __         __
-/  \.-"""-./  \
-\    -   -    /
- |   o   o   |
- \  .-'''-.  /
-  '-\__Y__/-'
-     `---`
-LOGO
-
-  cat > "$LOGOS_DIR/wolf" << 'LOGO'
-                    .
-                   / V\
-                 / `  /
-                <<   |
-                /    |
-              /      |
-            /        |
-          /    \  \ /
-         (      ) | |
- ________|   _/_  | |
-<__________\______)\__)
-LOGO
 }
 
 setup_path() {
