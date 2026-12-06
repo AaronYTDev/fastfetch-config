@@ -7575,17 +7575,19 @@ _ff_run_interactive_engine() {
     fastfetch --config "$CONFIG_FILE" --logo-type none --pipe 2>/dev/null > "$tmp_info_ansi" || true
   fi
   awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); sub(/\r$/, ""); if (length($0) > 0) print }' "$tmp_info_ansi" > "$tmp_info_raw"
-  jq_read -r '.modules[]? | if type == "string" then . elif (.type == "custom" and .key == "OS") then "os" else (.type // "custom") end' "$CONFIG_FILE" 2>/dev/null > "$tmp_mods" || true
+  jq_read -r '.modules[]? | if type == "string" then . elif (.type == "custom" and .key == "OS") then "os" elif .type == "custom" then ("custom:" + (.key // "")) else (.type // "custom") end' "$CONFIG_FILE" 2>/dev/null > "$tmp_mods" || true
+  local _init_cols=""
+  _init_cols=$(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // "")] | join("|")' "$CONFIG_FILE" 2>/dev/null || printf '||')
 
   local self_bin="${0}"
   [ -x "$HOME/.local/bin/fastfetch-config" ] && self_bin="$HOME/.local/bin/fastfetch-config"
 
-  python3 - "$category" "$mode" "$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods" "$CONFIG_FILE" "$self_bin" << 'PYFXENGINE'
+  python3 - "$category" "$mode" "$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods" "$CONFIG_FILE" "$self_bin" "$ACTIVE_FX_FILE" "$_init_cols" << 'PYFXENGINE'
 import math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty
 
 category = sys.argv[1]
 mode = sys.argv[2].lower()
-logo_file, info_raw_file, info_ansi_file, mods_file, cfg_file, self_bin = sys.argv[3:9]
+logo_file, info_raw_file, info_ansi_file, mods_file, cfg_file, self_bin, active_fx_file, init_cols_raw = sys.argv[3:11]
 
 def load_lines(p):
     try:
@@ -7753,15 +7755,95 @@ def poll_inputs():
             pos += 1
     return events
 
-def reload_fastfetch_info():
-    global info_lines, mod_names
+def parse_color_ansi(spec, fallback="\x1b[1;36m"):
+    s = (spec or "").strip().lower()
+    if not s:
+        return fallback
+    if s.startswith("#") and len(s) in (4, 7):
+        try:
+            hx = s[1:]
+            if len(hx) == 3:
+                hx = "".join(c * 2 for c in hx)
+            return f"\x1b[1m\x1b[38;2;{int(hx[0:2],16)};{int(hx[2:4],16)};{int(hx[4:6],16)}m"
+        except Exception:
+            return fallback
+    cmap = {
+        "black": "\x1b[1;30m", "red": "\x1b[1;31m", "green": "\x1b[1;32m",
+        "yellow": "\x1b[1;33m", "blue": "\x1b[1;34m", "magenta": "\x1b[1;35m",
+        "cyan": "\x1b[1;36m", "white": "\x1b[1;37m",
+        "light_black": "\x1b[1;90m", "light_red": "\x1b[1;91m", "light_green": "\x1b[1;92m",
+        "light_yellow": "\x1b[1;93m", "light_blue": "\x1b[1;94m", "light_magenta": "\x1b[1;95m",
+        "light_cyan": "\x1b[1;96m", "light_white": "\x1b[1;97m",
+    }
+    return cmap.get(s, fallback)
+
+_col_parts = (init_cols_raw.split("|") + ["", "", ""])[:3]
+logo_c1_ansi = parse_color_ansi(_col_parts[0], "\x1b[1;36m")
+key_c_ansi = parse_color_ansi(_col_parts[1], logo_c1_ansi)
+title_c_ansi = parse_color_ansi(_col_parts[2], "\x1b[1;32m")
+
+def read_active_fx():
     try:
-        out = subprocess.check_output(["fastfetch", "--config", cfg_file, "--logo", "none", "--pipe"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
-        raw = [re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).rstrip("\r") for l in out.splitlines() if l.strip()]
-        if raw:
-            info_lines = raw
+        if active_fx_file and os.path.isfile(active_fx_file):
+            with open(active_fx_file, "r", encoding="utf-8", errors="replace") as f:
+                v = f.read().strip().lower()
+                if v and v not in ("off", "none"):
+                    return v
     except Exception:
         pass
+    return "none"
+
+def save_active_fx(fx_name):
+    if not active_fx_file:
+        return
+    try:
+        cfg_dir = os.path.dirname(cfg_file)
+        fast_meta = os.path.join(cfg_dir, ".fast_meta")
+        if os.path.exists(fast_meta):
+            os.remove(fast_meta)
+        val = (fx_name or "").strip().lower()
+        if not val or val in ("off", "none", "clear", "reset"):
+            if os.path.exists(active_fx_file):
+                os.remove(active_fx_file)
+        else:
+            os.makedirs(os.path.dirname(active_fx_file), exist_ok=True)
+            with open(active_fx_file, "w", encoding="utf-8") as f:
+                f.write(val + "\n")
+    except Exception:
+        pass
+
+def reload_canvas_state(reload_logo=True, reload_info=True):
+    global info_lines, mod_names, logo_lines, logo_h, logo_w, logo_grid, logo_c1_ansi, key_c_ansi, title_c_ansi
+    if reload_logo:
+        try:
+            dump = subprocess.check_output([self_bin, "_interact-dump"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
+            if "\n__FF_MODS__\n" in dump or dump.endswith("\n__FF_MODS__"):
+                head_part, mod_part = dump.split("__FF_MODS__", 1)
+                head_lines = [l.rstrip("\r") for l in head_part.splitlines()]
+                if head_lines and head_lines[0].startswith("COLORS\t"):
+                    cp = (head_lines[0].split("\t") + ["", "", "", ""])[1:4]
+                    logo_c1_ansi = parse_color_ansi(cp[0], "\x1b[1;36m")
+                    key_c_ansi = parse_color_ansi(cp[1], logo_c1_ansi)
+                    title_c_ansi = parse_color_ansi(cp[2], "\x1b[1;32m")
+                    head_lines = head_lines[1:]
+                if head_lines:
+                    logo_lines = head_lines
+                    logo_h = len(logo_lines)
+                    logo_w = max(18, min(44, max((len(l) for l in logo_lines), default=12)))
+                    logo_grid = [l.ljust(logo_w)[:logo_w] for l in logo_lines]
+                mod_names = [m.strip() for m in mod_part.splitlines() if m.strip()]
+        except Exception:
+            pass
+    if reload_info:
+        try:
+            out = subprocess.check_output(["fastfetch", "--config", cfg_file, "--logo", "none", "--pipe"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
+            raw = [re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).rstrip("\r") for l in out.splitlines() if l.strip()]
+            info_lines = raw
+        except Exception:
+            pass
+
+def reload_fastfetch_info():
+    reload_canvas_state(reload_logo=True, reload_info=True)
 
 def prompt_inline_text(prompt_label, default_val=""):
     cols, rows = get_term_size()
@@ -8658,6 +8740,8 @@ def run_shader_fx(kind):
                 elif k in ("m", "M", " "):
                     kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
                     decode_start = time.monotonic()
+                    if category == "interact":
+                        save_active_fx(kind)
                 elif k in ("c", "C"):
                     palette_idx = (palette_idx + 1) % 4
                 elif k in ("r", "R"):
@@ -10289,13 +10373,76 @@ def run_2048_game():
         time.sleep(0.03)
 
 # ── MODE 10: UNIFIED INTERACTIVE CANVAS & MULTI-FX STAGE (`ff interact` / `ff sandbox`) ──
+_MOD_KEY_ALIASES = {
+    "os": "os", "osname": "os", "distro": "os",
+    "host": "host", "kernel": "kernel", "uptime": "uptime",
+    "packages": "packages", "pkgs": "packages", "shell": "shell",
+    "display": "display", "resolution": "display", "de": "de", "wm": "wm",
+    "wmtheme": "wmtheme", "theme": "theme", "icons": "icons", "font": "font",
+    "cursor": "cursor", "terminal": "terminal", "terminalfont": "terminalfont",
+    "termfont": "terminalfont", "terminalsize": "terminalsize", "terminaltheme": "terminaltheme",
+    "cpu": "cpu", "cpuusage": "cpuusage", "gpu": "gpu",
+    "memory": "memory", "ram": "memory", "swap": "swap", "disk": "disk",
+    "diskio": "diskio", "physicaldisk": "physicaldisk", "physicalmemory": "physicalmemory",
+    "battery": "battery", "poweradapter": "poweradapter",
+    "localip": "localip", "publicip": "publicip", "wifi": "wifi", "dns": "dns",
+    "datetime": "datetime", "date": "datetime", "locale": "locale",
+    "vulkan": "vulkan", "opengl": "opengl", "opencl": "opencl",
+    "users": "users", "sound": "sound", "audio": "sound",
+    "bluetooth": "bluetooth", "camera": "camera", "gamepad": "gamepad",
+    "weather": "weather", "wallpaper": "wallpaper", "player": "player", "media": "media",
+    "processes": "processes", "loadavg": "loadavg", "initsystem": "initsystem",
+    "board": "board", "bios": "bios", "chassis": "chassis", "bootmgr": "bootmgr",
+    "brightness": "brightness", "lm": "lm", "btrfs": "btrfs", "zpool": "zpool",
+}
+
+def resolve_line_module(idx):
+    if not (0 <= idx < len(info_lines)):
+        return ("", None, "")
+    cur = info_lines[idx]
+    stripped = cur.strip()
+    if ":" in cur:
+        k_p = cur.split(":", 1)[0].strip()
+        for ci, m in enumerate(mod_names):
+            if m.startswith("custom:") and m[7:].strip().lower() == k_p.lower():
+                return (m, ci, k_p)
+        base_k = re.sub(r"\s*\([^)]*\)$", "", k_p).strip()
+        norm = re.sub(r"[\s_\-]+", "", base_k.lower())
+        norm_no_num = re.sub(r"\d+$", "", norm)
+        canon = _MOD_KEY_ALIASES.get(norm) or _MOD_KEY_ALIASES.get(norm_no_num)
+        if canon:
+            for ci, m in enumerate(mod_names):
+                if m == canon:
+                    return (canon, ci, k_p)
+            return (canon, None, k_p)
+        if 0 <= idx < len(mod_names):
+            return (mod_names[idx], idx, k_p)
+        return ("", None, k_p)
+    if stripped and set(stripped) <= set("-─═=_~*.") and "separator" in mod_names:
+        return ("separator", mod_names.index("separator"), "separator")
+    if idx == 0 and ("title" in mod_names or "@" in stripped):
+        ci = mod_names.index("title") if "title" in mod_names else None
+        return ("title", ci, "title")
+    if "colors" in mod_names and (
+        "██" in cur or "●" in cur or "◆" in cur or "▲" in cur or "★" in cur
+        or idx >= len(info_lines) - 2
+    ):
+        ci = len(mod_names) - 1 - mod_names[::-1].index("colors")
+        return ("colors", ci, "colors")
+    if 0 <= idx < len(mod_names):
+        return (mod_names[idx], idx, mod_names[idx])
+    return ("", None, "")
+
 def run_interact_sandbox():
     clear_mode_screen()
     cols, rows = get_term_size()
     sel = min(2, max(0, len(info_lines) - 1))
-    toast = "Unified Canvas: Click/↑↓ line to [Enter] Edit, [s] Shader Overlay, [Tab] Cycle FX, [1-9,0] Games!"
     overlays = ["none", "rainbow", "matrix", "glitch", "fire", "wave"]
-    ov_idx = 0
+    cur_active = read_active_fx()
+    ov_idx = overlays.index(cur_active) if cur_active in overlays else 0
+    if cur_active not in overlays and cur_active != "none":
+        save_active_fx("none")
+    toast = "Unified Canvas: Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [o/t]Rand [Tab]FX - all changes apply to `ff`!"
     drops = [random.randint(-15, 30) for _ in range(250)]
     glyphs = "0123456789ABCDEF@#$%&*+"
     sparks = []
@@ -10304,6 +10451,35 @@ def run_interact_sandbox():
         hue = random.random()
         for _ in range(18):
             sparks.append([float(sx), float(sy), random.uniform(-1.6, 1.6), random.uniform(-0.8, 0.8), random.choice(["✦", "*", "+", "·"]), (hue + random.uniform(-0.08, 0.08)) % 1.0, random.randint(10, 18)])
+
+    def do_edit_line(target_idx):
+        nonlocal sel, toast
+        if not (0 <= target_idx < len(info_lines)):
+            return
+        cur_line = info_lines[target_idx]
+        mod_guess, cfg_idx, k_p = resolve_line_module(target_idx)
+        val_part = cur_line.split(":", 1)[1].strip() if ":" in cur_line else cur_line
+        label_name = mod_guess[7:] if mod_guess.startswith("custom:") else (mod_guess or k_p or f"line {target_idx + 1}")
+        hint = " (block/circle/diamond/triangle/star/off)" if mod_guess == "colors" else " (or 'auto' / 'off')"
+        new_txt = prompt_inline_text(f"Set '{label_name}'{hint}", val_part)
+        if new_txt is not None and new_txt != "":
+            if mod_guess.startswith("custom:"):
+                if new_txt.strip().lower() in ("off", "hide", "remove", "rm", "none") and cfg_idx is not None:
+                    subprocess.run([self_bin, "_interact-del-idx", str(cfg_idx)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    toast = f"Removed custom '{k_p or label_name}' from `ff`"
+                else:
+                    subprocess.run([self_bin, "_interact-custom-set", str(cfg_idx if cfg_idx is not None else -1), k_p or label_name, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    toast = f"Saved custom '{k_p or label_name}' -> {new_txt}"
+            elif mod_guess:
+                subprocess.run([self_bin, mod_guess, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                toast = f"Saved: ff {mod_guess} \"{new_txt}\" (applies to `ff`)"
+            else:
+                subprocess.run([self_bin, "_interact-custom-set", "-1", k_p or f"Line {target_idx + 1}", new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                toast = f"Saved line to config -> {new_txt}"
+            reload_canvas_state(reload_logo=True, reload_info=True)
+            sel = min(sel, max(0, len(info_lines) - 1))
+            spawn_sparks(logo_w + 10, 3 + sel)
+        clear_mode_screen()
 
     while not stop_flag:
         t0 = time.monotonic()
@@ -10323,63 +10499,73 @@ def run_interact_sandbox():
                     sel = (sel + 1) % max(1, len(info_lines))
                 elif k in ("s", "S"):
                     ov_idx = (ov_idx + 1) % len(overlays)
-                    toast = f"Live Canvas Shader: {overlays[ov_idx].upper()}"
+                    ov_name = overlays[ov_idx]
+                    save_active_fx(ov_name)
+                    toast = f"Saved `ff` shader: {ov_name.upper()} (applies on normal `ff`)" if ov_name != "none" else "Saved `ff` shader: OFF (normal fastfetch)"
                 elif k in ("o", "O"):
                     subprocess.run([self_bin, "logo", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     try:
                         l_out = subprocess.check_output([self_bin, "logo"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace").strip()
-                        toast = f"Rolled {l_out} ([z] Undo)"
+                        toast = f"Saved logo: {l_out} ([z] Undo)"
                     except Exception:
-                        toast = "Rolled random logo!"
+                        toast = "Saved random logo!"
+                    reload_canvas_state(reload_logo=True, reload_info=True)
+                    clear_mode_screen()
                     spawn_sparks(max(4, logo_w // 2), 6)
                 elif k in ("t", "T"):
                     subprocess.run([self_bin, "color", "theme", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    toast = "Applied random color theme! ([z] Undo)"
+                    reload_canvas_state(reload_logo=True, reload_info=True)
+                    toast = "Saved random color theme! ([z] Undo)"
                     spawn_sparks(max(4, logo_w // 2), 6)
+                elif k in ("+", "="):
+                    add_txt = prompt_inline_text("Add module (e.g. weather, cpu, disk, colors, custom:Key:Val)", "")
+                    if add_txt and add_txt.strip():
+                        val = add_txt.strip()
+                        if val.lower().startswith("custom:") and ":" in val[7:]:
+                            ck, cv = val[7:].split(":", 1)
+                            subprocess.run([self_bin, "_interact-custom-set", "-1", ck.strip(), cv.strip()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        else:
+                            subprocess.run([self_bin, "_interact-add", val], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_canvas_state(reload_logo=True, reload_info=True)
+                        sel = max(0, len(info_lines) - 1)
+                        toast = f"Added '{val}' to config!"
+                    clear_mode_screen()
                 elif k == "ENTER" or k in ("e", "E"):
-                    if 0 <= sel < len(info_lines):
-                        cur_line = info_lines[sel]
-                        mod_guess = mod_names[sel] if sel < len(mod_names) else ""
-                        if ":" in cur_line and not mod_guess:
-                            mod_guess = cur_line.split(":", 1)[0].strip().lower()
-                        val_part = cur_line.split(":", 1)[1].strip() if ":" in cur_line else cur_line
-                        new_txt = prompt_inline_text(f"Set '{mod_guess or 'line'}' output (or 'auto' / 'off')", val_part)
-                        if new_txt is not None and new_txt != "":
-                            if mod_guess:
-                                subprocess.run([self_bin, mod_guess, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                                reload_fastfetch_info()
-                                toast = f"Saved: ff {mod_guess} \"{new_txt}\""
-                            else:
-                                info_lines[sel] = new_txt
-                                toast = f"Updated line #{sel + 1}"
-                            spawn_sparks(info_col + 6, 3 + sel)
-                        clear_mode_screen()
+                    do_edit_line(sel)
                 elif k in ("x", "X", "DEL"):
-                    mod_guess = mod_names[sel] if sel < len(mod_names) else ""
-                    if mod_guess:
-                        subprocess.run([self_bin, mod_guess, "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        reload_fastfetch_info()
+                    mod_guess, cfg_idx, _ = resolve_line_module(sel)
+                    if cfg_idx is not None and 0 <= cfg_idx < len(mod_names):
+                        subprocess.run([self_bin, "_interact-del-idx", str(cfg_idx)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_canvas_state(reload_logo=True, reload_info=True)
                         sel = min(sel, max(0, len(info_lines) - 1))
-                        toast = f"Removed module '{mod_guess}' ([z] to undo)"
+                        toast = f"Removed '{mod_guess or 'module'}' from `ff` ([z] to undo)"
+                        spawn_sparks(info_col + 4, 3 + sel)
+                    elif mod_guess:
+                        subprocess.run([self_bin, mod_guess, "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_canvas_state(reload_logo=True, reload_info=True)
+                        sel = min(sel, max(0, len(info_lines) - 1))
+                        toast = f"Removed '{mod_guess}' from `ff` ([z] to undo)"
                         spawn_sparks(info_col + 4, 3 + sel)
                 elif k in ("z", "Z"):
                     subprocess.run([self_bin, "undo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    reload_fastfetch_info()
+                    reload_canvas_state(reload_logo=True, reload_info=True)
+                    sel = min(sel, max(0, len(info_lines) - 1))
+                    clear_mode_screen()
                     toast = "Undid last config change!"
                 elif k in ("[", "u", "U"):
-                    mod_guess = mod_names[sel] if sel < len(mod_names) else ""
-                    if mod_guess and sel > 0:
-                        subprocess.run([self_bin, "module", "move", mod_guess, str(sel)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        reload_fastfetch_info()
+                    mod_guess, cfg_idx, _ = resolve_line_module(sel)
+                    if cfg_idx is not None and cfg_idx > 0:
+                        subprocess.run([self_bin, "_interact-swap-idx", str(cfg_idx), str(cfg_idx - 1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_canvas_state(reload_logo=True, reload_info=True)
                         sel = max(0, sel - 1)
-                        toast = f"Moved '{mod_guess}' up"
+                        toast = f"Moved '{mod_guess}' up (saved to `ff`)"
                 elif k in ("]", "d", "D"):
-                    mod_guess = mod_names[sel] if sel < len(mod_names) else ""
-                    if mod_guess and sel < len(info_lines) - 1:
-                        subprocess.run([self_bin, "module", "move", mod_guess, str(sel + 2)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        reload_fastfetch_info()
-                        sel = min(len(info_lines) - 1, sel + 1)
-                        toast = f"Moved '{mod_guess}' down"
+                    mod_guess, cfg_idx, _ = resolve_line_module(sel)
+                    if cfg_idx is not None and cfg_idx < len(mod_names) - 1:
+                        subprocess.run([self_bin, "_interact-swap-idx", str(cfg_idx), str(cfg_idx + 1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_canvas_state(reload_logo=True, reload_info=True)
+                        sel = min(max(0, len(info_lines) - 1), sel + 1)
+                        toast = f"Moved '{mod_guess}' down (saved to `ff`)"
                 elif k in ("g", "G"):
                     return "hand"
                 elif k == "3":
@@ -10419,21 +10605,12 @@ def run_interact_sandbox():
                 elif btn == 65:
                     sel = (sel + 1) % max(1, len(info_lines))
                 elif st == "M" and (btn & 3) == 0:
-                    if 0 <= mr - 3 < len(info_lines) and mc >= info_col:
+                    if 0 <= mr - 3 < len(info_lines) and mc >= info_col - 2:
                         if sel == mr - 3:
-                            cur_line = info_lines[sel]
-                            mod_guess = mod_names[sel] if sel < len(mod_names) else ""
-                            val_part = cur_line.split(":", 1)[1].strip() if ":" in cur_line else cur_line
-                            new_txt = prompt_inline_text(f"Set '{mod_guess or 'line'}' output (or 'auto' / 'off')", val_part)
-                            if new_txt is not None and new_txt != "" and mod_guess:
-                                subprocess.run([self_bin, mod_guess, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                                reload_fastfetch_info()
-                                toast = f"Saved: ff {mod_guess} \"{new_txt}\""
-                                spawn_sparks(mc, mr)
-                            clear_mode_screen()
+                            do_edit_line(sel)
                         else:
                             sel = mr - 3
-                    elif mc < info_col:
+                    elif mc <= logo_w + 3:
                         return "3d"
 
         ov = overlays[ov_idx]
@@ -10445,7 +10622,7 @@ def run_interact_sandbox():
 
         out = ["\x1b[?2026h\x1b[H"]
         ov_tag = f"  \x1b[1;35m[Shader: {ov.upper()}]\x1b[0m" if ov != "none" else ""
-        out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}  \x1b[2m(Click logo->3D | Click line->Edit | [Tab] FX Stage)\x1b[0m\x1b[K\r\n")
+        out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}  \x1b[2m(All changes auto-save to `ff`)\x1b[0m\x1b[K\r\n")
         out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
 
         for r in range(max_h):
@@ -10456,14 +10633,14 @@ def run_interact_sandbox():
             raw_full = ("  " + l_str + gap_spaces + ("  " + txt if r < len(info_lines) else ""))[:cols - 2]
 
             if ov == "none":
-                line_buf = f"  \x1b[1;36m{l_str}\x1b[0m" + gap_spaces
+                line_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m" + gap_spaces
                 if r < len(info_lines):
                     bg = "\x1b[48;5;236m" if is_sel else ""
                     if ":" in txt:
                         k_p, v_p = txt.split(":", 1)
-                        line_buf += f"{ptr}{bg}\x1b[1;36m{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
+                        line_buf += f"{ptr}{bg}{key_c_ansi}{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
                     else:
-                        line_buf += f"{ptr}{bg}\x1b[1;32m{txt}\x1b[0m"
+                        line_buf += f"{ptr}{bg}{title_c_ansi}{txt}\x1b[0m"
                 out.append(line_buf + "\x1b[K\r\n")
             else:
                 if ov == "wave":
@@ -10504,7 +10681,7 @@ def run_interact_sandbox():
                         elif random.random() < 0.03:
                             rendered.append(f"{use_bg}\x1b[1;35m{random.choice(glyphs)}\x1b[0m")
                         else:
-                            rendered.append(f"{use_bg}\x1b[1;36m{ch}\x1b[0m" if c < info_col else f"{use_bg}\x1b[1;37m{ch}\x1b[0m")
+                            rendered.append(f"{use_bg}{logo_c1_ansi}{ch}\x1b[0m" if c < info_col else f"{use_bg}\x1b[1;37m{ch}\x1b[0m")
                 out.append("".join(rendered) + "\x1b[K\r\n")
 
         next_sp = []
@@ -10520,7 +10697,7 @@ def run_interact_sandbox():
         for r in range(3 + max_h, rows - 1):
             out.append(f"\x1b[{r};1H\x1b[K")
         out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mCycleFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[+/x]\x1b[0m\x1b[48;5;235mAdd/Del \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.028)
 
@@ -10587,8 +10764,12 @@ try:
                     break
                 elif res == "__NEXT_FX__":
                     cur_cat, cur_mode = "fx", fx_cycle[0]
+                    if category == "interact":
+                        save_active_fx(cur_mode)
                 elif res in fx_cycle:
                     cur_cat, cur_mode = "fx", res
+                    if category == "interact":
+                        save_active_fx(cur_mode)
                 else:
                     break
             else:
@@ -10603,6 +10784,8 @@ try:
                         cur_cat = "interact"
                     else:
                         cur_mode = fx_cycle[nxt_i]
+                        if category == "interact":
+                            save_active_fx(cur_mode)
                 else:
                     break
 finally:
@@ -14032,6 +14215,33 @@ main() {
       run_ff_game life ;;
     interact|sandbox|live)
       run_ff_interact ;;
+    _interact-dump)
+      local _ic1="" _ikc="" _itc=""
+      IFS=$'\t' read -r _ic1 _ikc _itc < <(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // "")] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '\t\t')
+      printf 'COLORS\t%s\t%s\t%s\n' "$_ic1" "$_ikc" "$_itc"
+      _capture_ff_logo_ascii
+      printf '__FF_MODS__\n'
+      jq_read -r '.modules[]? | if type == "string" then . elif (.type == "custom" and .key == "OS") then "os" elif .type == "custom" then ("custom:" + (.key // "")) else (.type // "custom") end' "$CONFIG_FILE" 2>/dev/null || true ;;
+    _interact-custom-set)
+      local _cidx="${2:--1}" _ckey="${3:-Note}" _cval="${4:-}"
+      if is_numeric "$_cidx" && [ "$_cidx" -ge 0 ]; then
+        jq_apply --argjson i "$_cidx" --arg k "$_ckey" --arg v "$_cval" \
+          'if (.modules[$i] | type) == "object" and .modules[$i].type == "custom" then .modules[$i].format = $v | (if ($k != "" and (.modules[$i].key // "") == "") then .modules[$i].key = $k else . end) else .modules[$i] = {type: "custom", key: $k, format: $v} end'
+      else
+        jq_apply --arg k "$_ckey" --arg v "$_cval" '.modules += [{type: "custom", key: $k, format: $v}]'
+      fi ;;
+    _interact-del-idx)
+      local _didx="${2:-}"
+      if is_numeric "$_didx"; then
+        jq_apply --argjson i "$_didx" 'if $i >= 0 and $i < (.modules | length) then .modules = (.modules[:$i] + .modules[$i+1:]) else . end'
+      fi ;;
+    _interact-swap-idx)
+      local _si="${2:-}" _sj="${3:-}"
+      if is_numeric "$_si" && is_numeric "$_sj"; then
+        swap_module_idx "$_si" "$_sj"
+      fi ;;
+    _interact-add)
+      [ -n "${2:-}" ] && add_module "$2" >/dev/null 2>&1 || true ;;
     gallery|browse|logos) gallery "${2:-}" ;;
     preset) apply_preset "${2:-}" ;;
     profile) manage_profile "${2:-}" "${3:-}" ;;
