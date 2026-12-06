@@ -271,6 +271,7 @@ SCALED_CACHE="$CONFIG_DIR/.scaled_logo_cache"
 SCALED_META="$CONFIG_DIR/.scaled_logo_meta"
 FAST_META="$CONFIG_DIR/.fast_meta"
 UNDO_FILE="$CONFIG_DIR/.undo_snapshot.jsonc"
+ACTIVE_FX_FILE="$CONFIG_DIR/.active_effect"
 
 # ── Color Map (175+ named colors) ───────────────────────────
 # Feel free to add your own!
@@ -1848,6 +1849,7 @@ FF_AUDIO_VOL=100
 auto_fit_and_run() {
   local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled="" play_src="" resolved=""
   local force_static=0 force_chafa=0 play_audio=0 req_fps=0 has_logo_override=0 skip_next=""
+  local run_fx="" run_game="" run_interact=0
   local -a pass_args=()
   local arg=""
   for arg in "$@"; do
@@ -1860,6 +1862,14 @@ auto_fit_and_run() {
         FF_AUDIO_VOL="$arg"
         [ "$FF_AUDIO_VOL" -gt 100 ] && FF_AUDIO_VOL=100
       fi
+      skip_next=""
+      continue
+    elif [ "$skip_next" = "fx" ]; then
+      run_fx="$arg"
+      skip_next=""
+      continue
+    elif [ "$skip_next" = "game" ]; then
+      run_game="$arg"
       skip_next=""
       continue
     fi
@@ -1878,6 +1888,17 @@ auto_fit_and_run() {
           FF_AUDIO_VOL="$_v"
           [ "$FF_AUDIO_VOL" -gt 100 ] && FF_AUDIO_VOL=100
         fi ;;
+      --fx|--effect) skip_next="fx" ;;
+      --fx=*|--effect=*) run_fx="${arg#*=}" ;;
+      --3d|--spin) run_fx="3d" ;;
+      --hand|--grab) run_fx="hand" ;;
+      --matrix) run_fx="matrix" ;;
+      --rainbow) run_fx="rainbow" ;;
+      --glitch) run_fx="glitch" ;;
+      --gravity|--physics) run_fx="gravity" ;;
+      --game|--play) skip_next="game" ;;
+      --game=*|--play=*) run_game="${arg#*=}" ;;
+      --interact|--sandbox|--live) run_interact=1 ;;
       --logo|--logo-type|--logo-type=*|--logo=*|-l)
         has_logo_override=1
         pass_args+=("$arg") ;;
@@ -1885,6 +1906,26 @@ auto_fit_and_run() {
     esac
   done
   if [ "$req_fps" -gt 120 ]; then req_fps=120; fi
+
+  if [ -t 1 ] && [ -t 0 ]; then
+    if [ "$run_interact" -eq 1 ]; then
+      run_ff_interact
+      return $?
+    elif [ -n "$run_game" ]; then
+      run_ff_game "$run_game"
+      return $?
+    elif [ -n "$run_fx" ]; then
+      run_ff_fx "$run_fx"
+      return $?
+    elif [ "$force_static" -eq 0 ] && [ -s "$ACTIVE_FX_FILE" ]; then
+      local saved_fx=""
+      IFS= read -r saved_fx < "$ACTIVE_FX_FILE" 2>/dev/null || saved_fx=""
+      if [ -n "$saved_fx" ] && [ "$saved_fx" != "off" ] && [ "$saved_fx" != "none" ]; then
+        run_ff_fx "$saved_fx"
+        return $?
+      fi
+    fi
+  fi
 
   if [ -n "${FF_CFG_LOADED:-}" ]; then
     t="$FF_CFG_TYPE"; src="$FF_CFG_SRC"; pos="$FF_CFG_POS"
@@ -7465,6 +7506,1892 @@ bench_fastfetch() {
   echo "Summary: min=${min}ms  avg=${avg}ms  max=${max}ms"
 }
 
+# ── Interactive Logo FX, 3D Extrusion, Logo Arcade Games & Interactive Output Sandbox ──
+_capture_ff_logo_ascii() {
+  local t="" src="" resolved="" art=""
+  IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t')
+  if [ -n "$src" ] && resolved=$(_resolve_logo_file "$src" 1 2>/dev/null); then
+    src="$resolved"
+  fi
+  if [ "$t" = "file" ] || [ "$t" = "builtin" ] || [ "$t" = "auto" ]; then
+    art=$(logo_art_text "${t/#auto/builtin}" "$src" 2>/dev/null || true)
+  elif is_image_type "$t" && [ -n "$src" ] && [ -f "$src" ]; then
+    if command -v chafa &>/dev/null; then
+      local psrc="$src"
+      if is_video_ext "$src"; then
+        psrc=$(_prepare_media_for_fastfetch "$src" "chafa" "static" 2>/dev/null || echo "$src")
+      fi
+      art=$(chafa --animate=off -f symbols --colors=none --size=34x16 "$psrc" 2>/dev/null | sed 's/\r//g' || true)
+    fi
+  fi
+  if [ -z "$art" ]; then
+    art=$(logo_art_text "builtin" "" 2>/dev/null || true)
+  fi
+  if [ -z "$art" ]; then
+    art=$'      /\\      \n     /  \\     \n    / /\\ \\    \n   / /__\\ \\   \n  /  ____  \\  \n /_/      \\_\\ '
+  fi
+  printf '%s\n' "$art"
+}
+
+_ff_run_interactive_engine() {
+  local category="$1" mode="$2"
+  shift 2 || true
+  if ! command -v python3 &>/dev/null; then
+    warn "python3 is recommended for 60fps interactive effects & logo games (running fallback preview)"
+    fastfetch --config "$CONFIG_FILE"
+    return 0
+  fi
+
+  local tmp_logo="" tmp_info_raw="" tmp_info_ansi="" tmp_mods=""
+  tmp_logo=$(mktemp "$CONFIG_DIR/.fx_logo.XXXXXX")
+  tmp_info_raw=$(mktemp "$CONFIG_DIR/.fx_inraw.XXXXXX")
+  tmp_info_ansi=$(mktemp "$CONFIG_DIR/.fx_inansi.XXXXXX")
+  tmp_mods=$(mktemp "$CONFIG_DIR/.fx_mods.XXXXXX")
+  CLEANUP_FILES+=("$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods")
+
+  _capture_ff_logo_ascii > "$tmp_logo"
+  fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false 2>/dev/null > "$tmp_info_ansi" || true
+  awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); sub(/\r$/, ""); print }' "$tmp_info_ansi" > "$tmp_info_raw"
+  jq_read -r '.modules[]? | if type == "string" then . elif (.type == "custom" and .key == "OS") then "os" else (.type // "custom") end' "$CONFIG_FILE" 2>/dev/null > "$tmp_mods" || true
+
+  local self_bin="${0}"
+  [ -x "$HOME/.local/bin/fastfetch-config" ] && self_bin="$HOME/.local/bin/fastfetch-config"
+
+  python3 - "$category" "$mode" "$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods" "$CONFIG_FILE" "$self_bin" << 'PYFXENGINE'
+import math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty
+
+category = sys.argv[1]
+mode = sys.argv[2].lower()
+logo_file, info_raw_file, info_ansi_file, mods_file, cfg_file, self_bin = sys.argv[3:9]
+
+def load_lines(p):
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            return [line.rstrip("\r\n") for line in f]
+    except Exception:
+        return []
+
+logo_lines = load_lines(logo_file)
+info_lines = load_lines(info_raw_file)
+info_ansi = load_lines(info_ansi_file)
+mod_names = [m.strip() for m in load_lines(mods_file) if m.strip()]
+
+if not logo_lines:
+    logo_lines = ["   /\\   ", "  /  \\  ", " / /\\ \\ ", "/_/  \\_\\"]
+if not info_lines:
+    info_lines = [
+        "user@fastfetch",
+        "--------------",
+        "OS: Linux (fastfetch-config)",
+        "Kernel: 6.12-fastfetch",
+        "CPU: Ultra-Core 60fps Engine",
+        "GPU: Terminal Graphics 24-bit",
+        "Memory: 4.20 GiB / 32.00 GiB",
+    ]
+
+# Normalize logo box dimensions
+logo_h = len(logo_lines)
+logo_w = max((len(l) for l in logo_lines), default=12)
+logo_w = max(18, min(46, logo_w))
+logo_grid = [l.ljust(logo_w)[:logo_w] for l in logo_lines]
+
+stop_flag = False
+resized_flag = False
+def _on_sig(signum, _frame):
+    global stop_flag
+    stop_flag = True
+def _on_winch(signum, _frame):
+    global resized_flag
+    resized_flag = True
+
+signal.signal(signal.SIGINT, _on_sig)
+signal.signal(signal.SIGTERM, _on_sig)
+if hasattr(signal, "SIGWINCH"):
+    signal.signal(signal.SIGWINCH, _on_winch)
+
+tty_fd = None
+old_tattr = None
+try:
+    tty_fd = os.open("/dev/tty", os.O_RDWR)
+    old_tattr = termios.tcgetattr(tty_fd)
+    tty.setraw(tty_fd)
+except Exception:
+    sys.exit(1)
+
+def write_tty(s):
+    try:
+        os.write(tty_fd, s.encode("utf-8", errors="replace"))
+    except Exception:
+        pass
+
+def enter_screen():
+    write_tty("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[2J\x1b[H")
+
+def leave_screen():
+    write_tty("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[0m")
+    if old_tattr is not None and tty_fd is not None:
+        try:
+            termios.tcsetattr(tty_fd, termios.TCSADRAIN, old_tattr)
+        except Exception:
+            pass
+
+def get_term_size():
+    sz = shutil.get_terminal_size((100, 32))
+    return max(60, sz.columns), max(20, sz.lines)
+
+def hsv_to_rgb(h, s, v):
+    h = h % 1.0
+    i = int(h * 6.0)
+    f = (h * 6.0) - i
+    p = int(255 * v * (1.0 - s))
+    q = int(255 * v * (1.0 - f * s))
+    t = int(255 * v * (1.0 - (1.0 - f) * s))
+    v255 = int(255 * v)
+    i %= 6
+    if i == 0: return v255, t, p
+    if i == 1: return q, v255, p
+    if i == 2: return p, v255, t
+    if i == 3: return p, q, v255
+    if i == 4: return t, p, v255
+    return v255, p, q
+
+def rgb_fg(r, g, b):
+    return f"\x1b[38;2;{max(0,min(255,int(r)))};{max(0,min(255,int(g)))};{max(0,min(255,int(b)))}m"
+
+def rgb_bg(r, g, b):
+    return f"\x1b[48;2;{max(0,min(255,int(r)))};{max(0,min(255,int(g)))};{max(0,min(255,int(b)))}m"
+
+mouse_re = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+
+def poll_inputs():
+    events = []
+    while True:
+        r, _, _ = select.select([tty_fd], [], [], 0)
+        if not r:
+            break
+        try:
+            data = os.read(tty_fd, 1024).decode("utf-8", errors="ignore")
+        except Exception:
+            break
+        if not data:
+            break
+        pos = 0
+        while pos < len(data):
+            m = mouse_re.match(data, pos)
+            if m:
+                btn, col, row, state = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+                events.append(("MOUSE", btn, col, row, state))
+                pos = m.end()
+                continue
+            if data.startswith("\x1b[A", pos): events.append(("KEY", "UP")); pos += 3; continue
+            if data.startswith("\x1b[B", pos): events.append(("KEY", "DOWN")); pos += 3; continue
+            if data.startswith("\x1b[C", pos): events.append(("KEY", "RIGHT")); pos += 3; continue
+            if data.startswith("\x1b[D", pos): events.append(("KEY", "LEFT")); pos += 3; continue
+            if data.startswith("\x1b[3~", pos): events.append(("KEY", "DEL")); pos += 4; continue
+            if data[pos] == "\x1b":
+                if pos + 1 == len(data):
+                    events.append(("KEY", "ESC"))
+                pos += 1
+                continue
+            ch = data[pos]
+            if ch in ("\r", "\n"):
+                events.append(("KEY", "ENTER"))
+            elif ch == "\x03":
+                events.append(("KEY", "QUIT"))
+            elif ch in ("\x7f", "\x08"):
+                events.append(("KEY", "BACKSPACE"))
+            else:
+                events.append(("KEY", ch))
+            pos += 1
+    return events
+
+def reload_fastfetch_info():
+    global info_lines, mod_names
+    try:
+        out = subprocess.check_output(["fastfetch", "--config", cfg_file, "--logo-type", "none", "--pipe", "false"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
+        raw = [re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).rstrip("\r") for l in out.splitlines()]
+        if raw:
+            info_lines = raw
+    except Exception:
+        pass
+
+def prompt_inline_text(prompt_label, default_val=""):
+    cols, rows = get_term_size()
+    buf = list(default_val)
+    while not stop_flag:
+        s = "".join(buf)
+        bar = f"\x1b[{rows-1};1H\x1b[48;5;236m\x1b[1;36m ▸ {prompt_label}: \x1b[1;37m{s}█\x1b[K\x1b[0m"
+        write_tty("\x1b[?2026h" + bar + "\x1b[?2026l")
+        r, _, _ = select.select([tty_fd], [], [], 0.05)
+        if not r:
+            continue
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("ESC", "QUIT"):
+                    return None
+                if k == "ENTER":
+                    return "".join(buf)
+                if k == "BACKSPACE":
+                    if buf:
+                        buf.pop()
+                elif len(k) == 1 and ord(k) >= 32:
+                    buf.append(k)
+    return None
+
+# ── MODE 1: INTERACTIVE GRABBER HAND (`ff fx hand` / `ff grab`) ──
+def run_hand_fx():
+    cols, rows = get_term_size()
+    target_row = min(2, max(0, len(info_lines) - 1))
+    auto_mode = True
+    hand_state = "IDLE"   # IDLE, REACHING, GRABBING, PULLING, CRUNCHING, THROWING
+    hand_x = logo_w + 1
+    grabbed_idx = -1
+    grabbed_text = ""
+    stolen_lines = {}
+    crunch_particles = []
+    shake_t = 0.0
+    auto_timer = time.monotonic() + 0.6
+    score_stolen = 0
+    info_col = logo_w + 6
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = min(logo_w + 6, max(22, cols // 2 - 10))
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("UP", "k", "K", "w", "W"):
+                    target_row = (target_row - 1) % max(1, len(info_lines))
+                    auto_mode = False
+                elif k in ("DOWN", "j", "J", "s", "S"):
+                    target_row = (target_row + 1) % max(1, len(info_lines))
+                    auto_mode = False
+                elif k in (" ", "ENTER", "g", "G"):
+                    if hand_state == "IDLE" and target_row not in stolen_lines:
+                        hand_state = "REACHING"
+                        grabbed_idx = target_row
+                        hand_x = logo_w
+                elif k in ("t", "T"):
+                    if stolen_lines:
+                        restore_i = sorted(stolen_lines.keys())[-1]
+                        grabbed_idx = restore_i
+                        grabbed_text = stolen_lines.pop(restore_i)
+                        hand_x = max(4, logo_w // 2)
+                        hand_state = "THROWING"
+                elif k in ("a", "A"):
+                    auto_mode = not auto_mode
+                    auto_timer = t0 + 0.4
+                elif k in ("r", "R"):
+                    stolen_lines.clear()
+                    hand_state = "IDLE"
+                    crunch_particles.clear()
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                line_idx = mr - 3
+                if 0 <= line_idx < len(info_lines):
+                    target_row = line_idx
+                if st == "M" and (btn & 3) == 0 and hand_state == "IDLE":
+                    if target_row in stolen_lines:
+                        grabbed_idx = target_row
+                        grabbed_text = stolen_lines.pop(target_row)
+                        hand_x = max(4, logo_w // 2)
+                        hand_state = "THROWING"
+                    else:
+                        hand_state = "REACHING"
+                        grabbed_idx = target_row
+                        hand_x = logo_w
+                        auto_mode = False
+                elif st == "M" and (btn & 3) == 2 and stolen_lines:
+                    restore_i = sorted(stolen_lines.keys())[-1]
+                    grabbed_idx = restore_i
+                    grabbed_text = stolen_lines.pop(restore_i)
+                    hand_x = max(4, logo_w // 2)
+                    hand_state = "THROWING"
+
+        if auto_mode and hand_state == "IDLE" and t0 >= auto_timer:
+            avail = [i for i in range(len(info_lines)) if i not in stolen_lines and info_lines[i].strip()]
+            if avail:
+                target_row = random.choice(avail)
+                grabbed_idx = target_row
+                hand_x = logo_w
+                hand_state = "REACHING"
+            else:
+                # Throw everything back when all lines are stolen!
+                stolen_lines.clear()
+                auto_timer = t0 + 1.0
+
+        # Update hand state machine
+        if hand_state == "REACHING":
+            hand_x += 2.6
+            if hand_x >= info_col + 2:
+                hand_x = info_col + 2
+                hand_state = "GRABBING"
+                shake_t = t0 + 0.32
+                grabbed_text = info_lines[grabbed_idx] if 0 <= grabbed_idx < len(info_lines) else ""
+                stolen_lines[grabbed_idx] = grabbed_text
+        elif hand_state == "GRABBING":
+            if t0 >= shake_t:
+                hand_state = "PULLING"
+        elif hand_state == "PULLING":
+            hand_x -= 2.4
+            if hand_x <= max(4, logo_w // 2):
+                hand_state = "CRUNCHING"
+                score_stolen += 1
+                hy = 3 + grabbed_idx
+                for _ in range(22):
+                    ch = random.choice(list(grabbed_text.strip() or "*#@%!"))
+                    crunch_particles.append([float(max(4, logo_w // 2)), float(hy), random.uniform(-1.8, 2.2), random.uniform(-0.9, 0.9), ch, random.uniform(0.0, 1.0), 18])
+                shake_t = t0 + 0.35
+        elif hand_state == "CRUNCHING":
+            if t0 >= shake_t:
+                hand_state = "IDLE"
+                auto_timer = t0 + 0.9
+        elif hand_state == "THROWING":
+            hand_x += 3.0
+            if hand_x >= info_col:
+                hand_state = "IDLE"
+                auto_timer = t0 + 0.9
+
+        # Render frame
+        out = ["\x1b[?2026h\x1b[H"]
+        hdr = f" \x1b[1;36mFASTFETCH INTERACTIVE GRABBER HAND\x1b[0m  \x1b[2m|  Stolen Specs: \x1b[1;33m{len(stolen_lines)}/{len(info_lines)}\x1b[0m  \x1b[2m|  Auto: \x1b[1;32m{'ON' if auto_mode else 'OFF'}\x1b[0m"
+        out.append(hdr + "\x1b[K\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
+
+        max_h = max(logo_h, len(info_lines)) + 2
+        for r in range(min(rows - 4, max_h)):
+            row_y = r + 3
+            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
+            # Color logo with slight pulse when crunching
+            l_col = "\x1b[1;31m" if hand_state == "CRUNCHING" else "\x1b[1;36m"
+            line_buf = f"  {l_col}{l_str}\x1b[0m"
+
+            # Draw system info line on the right
+            if r < len(info_lines):
+                is_sel = (r == target_row)
+                ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
+                if r in stolen_lines:
+                    if hand_state in ("GRABBING", "PULLING") and r == grabbed_idx:
+                        pass
+                    else:
+                        ghost = "░" * min(28, max(8, len(info_lines[r])))
+                        line_buf += f"\x1b[{info_col}G{ptr}\x1b[2;31m[SNATCHED BY LOGO] {ghost}\x1b[0m"
+                else:
+                    txt = info_lines[r][:max(10, cols - info_col - 4)]
+                    if ":" in txt:
+                        k_part, v_part = txt.split(":", 1)
+                        hl = "\x1b[48;5;236m" if is_sel else ""
+                        line_buf += f"\x1b[{info_col}G{ptr}{hl}\x1b[1;36m{k_part}:\x1b[0m{hl}\x1b[1;37m{v_part}\x1b[0m"
+                    else:
+                        hl = "\x1b[48;5;236m" if is_sel else ""
+                        line_buf += f"\x1b[{info_col}G{ptr}{hl}\x1b[1;32m{txt}\x1b[0m"
+            out.append(line_buf + "\x1b[K\r\n")
+
+        # Overlay the articulated Grabber Arm & Hand on target/grabbed row!
+        active_r = grabbed_idx if hand_state != "IDLE" else target_row
+        hy = 3 + max(0, min(rows - 5, active_r))
+        arm_start = max(4, logo_w - 2)
+        hx = int(hand_x)
+        if hand_state == "IDLE":
+            # Idle menacing claw peeking from the right edge of the logo at target_row
+            out.append(f"\x1b[{hy};{arm_start}H\x1b[1;33m═══╣🖐\x1b[0m")
+        else:
+            if hand_state == "GRABBING":
+                jitter_y = hy + random.choice([-1, 0, 1]) if random.random() < 0.5 else hy
+                hy = max(3, min(rows - 3, jitter_y))
+            arm_len = max(1, hx - arm_start)
+            arm_str = "═" * (arm_len - 1) + "╬"
+            claw = "🖐" if hand_state == "REACHING" else ("✊" if hand_state in ("GRABBING", "PULLING") else "💥")
+            out.append(f"\x1b[{hy};{arm_start}H\x1b[1;33m{arm_str}{claw}\x1b[0m")
+            if hand_state in ("GRABBING", "PULLING", "THROWING") and grabbed_text:
+                 yank_col = max(2, min(cols - 15, hx + 2))
+                 clipped = grabbed_text[:max(6, cols - yank_col - 2)]
+                 out.append(f"\x1b[{hy};{yank_col}H\x1b[48;2;180;30;60m\x1b[1;37m {clipped} \x1b[0m")
+
+        # Update & draw crunch particles inside logo
+        next_p = []
+        for p in crunch_particles:
+            p[0] += p[2]
+            p[1] += p[3]
+            p[3] += 0.08
+            p[6] -= 1
+            px, py = int(p[0]), int(p[1])
+            if p[6] > 0 and 2 <= px < cols - 1 and 3 <= py < rows - 2:
+                r_c, g_c, b_c = hsv_to_rgb(p[5], 0.9, 1.0)
+                out.append(f"\x1b[{py};{px}H{rgb_fg(r_c, g_c, b_c)}\x1b[1m{p[4]}\x1b[0m")
+                next_p.append(p)
+        crunch_particles = next_p
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/Space/Enter]\x1b[0m\x1b[48;5;235m Grab Line  \x1b[1;33m[↑/↓/Hover]\x1b[0m\x1b[48;5;235m Aim Hand  \x1b[1;32m[t/RightClick]\x1b[0m\x1b[48;5;235m Throw Back  \x1b[1;35m[a]\x1b[0m\x1b[48;5;235m Auto  \x1b[1;37m[r]\x1b[0m\x1b[48;5;235m Restore  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        dt = time.monotonic() - t0
+        if dt < 0.025:
+            time.sleep(0.025 - dt)
+
+# ── MODE 2: INTERACTIVE 3D EXTRUDED LOGO (`ff 3d` / `ff fx 3d`) ──
+def run_3d_fx():
+    # Collect 2D foreground points from user's current logo
+    pts_2d = []
+    cy = logo_h / 2.0
+    cx = logo_w / 2.0
+    for r, line in enumerate(logo_grid):
+        for c, ch in enumerate(line):
+            if ch != " ":
+                pts_2d.append(((c - cx) * 0.55, (r - cy), ch))
+
+    yaw = 0.0
+    pitch = 0.15
+    auto_spin = True
+    zoom = 1.05
+    depth_layers = 5
+    shader_mode = 0  # 0: Voxel Shaded, 1: Rainbow Chrome, 2: Neon Hologram, 3: Original Chars
+    shader_names = ["Voxel Depth (█▓▒░)", "Rainbow 3D Chrome", "Cyber Hologram", "Extruded ASCII"]
+    drag_last = None
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        box_w = min(48, max(28, logo_w + 10))
+        box_h = min(rows - 4, max(18, logo_h + 4))
+        info_col = box_w + 5
+
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("LEFT", "a", "A", "h"):
+                    yaw -= 0.14; auto_spin = False
+                elif k in ("RIGHT", "l"):
+                    yaw += 0.14; auto_spin = False
+                elif k in ("UP", "w", "W", "k"):
+                    pitch -= 0.12; auto_spin = False
+                elif k in ("DOWN", "j"):
+                    pitch += 0.12; auto_spin = False
+                elif k == " ":
+                    auto_spin = not auto_spin
+                elif k in ("+", "="):
+                    zoom = min(2.2, zoom + 0.12)
+                elif k in ("-", "_"):
+                    zoom = max(0.45, zoom - 0.12)
+                elif k in ("d", "D"):
+                    depth_layers = 2 + ((depth_layers - 1) % 8)
+                elif k in ("s", "S", "c", "C"):
+                    shader_mode = (shader_mode + 1) % len(shader_names)
+                elif k in ("r", "R"):
+                    yaw, pitch, zoom, auto_spin = 0.0, 0.15, 1.05, True
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if btn == 64:
+                    zoom = min(2.2, zoom + 0.1)
+                elif btn == 65:
+                    zoom = max(0.45, zoom - 0.1)
+                elif (btn & 32) and drag_last is not None:
+                    dx = mc - drag_last[0]
+                    dy = mr - drag_last[1]
+                    yaw += dx * 0.07
+                    pitch += dy * 0.06
+                    drag_last = (mc, mr)
+                    auto_spin = False
+                elif st == "M" and (btn & 3) == 0:
+                    drag_last = (mc, mr)
+                elif st == "m":
+                    drag_last = None
+
+        if auto_spin:
+            yaw += 0.065
+            pitch = math.sin(t0 * 0.9) * 0.28
+
+        cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+        cos_x, sin_x = math.cos(pitch), math.sin(pitch)
+
+        zbuf = [[-999.0] * box_w for _ in range(box_h)]
+        cbuf = [[" "] * box_w for _ in range(box_h)]
+        colbuf = [[""] * box_w for _ in range(box_h)]
+
+        half_w = box_w / 2.0
+        half_h = box_h / 2.0
+        shades = "·░▒▓█"
+
+        for z_idx in range(depth_layers):
+            z0 = (z_idx - (depth_layers - 1) / 2.0) * 0.75
+            is_front_or_back = (z_idx == 0 or z_idx == depth_layers - 1)
+            for x0, y0, ch in pts_2d:
+                # 3D Rotation Y then X
+                rx = x0 * cos_y + z0 * sin_y
+                rz = -x0 * sin_y + z0 * cos_y
+                ry = y0 * cos_x - rz * sin_x
+                rz2 = y0 * sin_x + rz * cos_x
+
+                fov = 26.0
+                persp = (fov / max(6.0, fov - rz2)) * zoom
+                sx = int(half_w + rx * persp * 1.85)
+                sy = int(half_h + ry * persp)
+
+                if 0 <= sx < box_w and 0 <= sy < box_h:
+                    if rz2 > zbuf[sy][sx]:
+                        zbuf[sy][sx] = rz2
+                        # Directional lighting normal approximation
+                        lum = max(0.0, min(1.0, (rz2 + 6.0) / 12.0))
+                        if is_front_or_back:
+                            lum = min(1.0, lum + 0.22)
+                        if shader_mode == 0:
+                            s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
+                            r_c, g_c, b_c = int(40 + 180 * lum), int(140 + 115 * lum), int(200 + 55 * lum)
+                            cbuf[sy][sx] = s_ch
+                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
+                        elif shader_mode == 1:
+                            s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
+                            hue = (t0 * 0.25 + (sx + sy) * 0.03) % 1.0
+                            r_c, g_c, b_c = hsv_to_rgb(hue, 0.85, 0.35 + 0.65 * lum)
+                            cbuf[sy][sx] = s_ch
+                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
+                        elif shader_mode == 2:
+                            # Cyber hologram with scanline flicker
+                            scan = 1.0 if (sy + int(t0 * 15)) % 3 != 0 else 0.55
+                            r_c, g_c, b_c = int(20 * scan), int(255 * lum * scan), int(180 * lum * scan)
+                            cbuf[sy][sx] = "▓" if is_front_or_back else "░"
+                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
+                        else:
+                            r_c, g_c, b_c = int(70 + 185 * lum), int(170 + 85 * lum), 255
+                            cbuf[sy][sx] = ch if is_front_or_back else "▒"
+                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;36mFASTFETCH 3D EXTRUDED LOGO ENGINE\x1b[0m  \x1b[2m|  Shader: \x1b[1;33m{shader_names[shader_mode]}\x1b[0m  \x1b[2m|  Depth: \x1b[1;32m{depth_layers}x\x1b[0m  \x1b[2m|  Zoom: \x1b[1;37m{zoom:.2f}x\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 94)) + "\x1b[0m\x1b[K\r\n")
+
+        total_rows = min(rows - 4, max(box_h, len(info_lines)))
+        for r in range(total_rows):
+            row_chars = []
+            if r < box_h:
+                for c in range(box_w):
+                    if cbuf[r][c] != " ":
+                        row_chars.append(f"{colbuf[r][c]}{cbuf[r][c]}\x1b[0m")
+                    else:
+                        row_chars.append(" ")
+            else:
+                row_chars.append(" " * box_w)
+            line_str = " " + "".join(row_chars)
+
+            if r < len(info_lines):
+                txt = info_lines[r][:max(10, cols - info_col - 2)]
+                if ":" in txt:
+                    k_p, v_p = txt.split(":", 1)
+                    line_str += f"\x1b[{info_col}G\x1b[1;36m{k_p}:\x1b[0m\x1b[1;37m{v_p}\x1b[0m"
+                else:
+                    line_str += f"\x1b[{info_col}G\x1b[1;32m{txt}\x1b[0m"
+            out.append(line_str + "\x1b[K\r\n")
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Drag/Arrows/WASD]\x1b[0m\x1b[48;5;235m Rotate 3D  \x1b[1;33m[Wheel/+/-]\x1b[0m\x1b[48;5;235m Zoom  \x1b[1;32m[s]\x1b[0m\x1b[48;5;235m Shader  \x1b[1;35m[d]\x1b[0m\x1b[48;5;235m Depth  \x1b[1;37m[Space]\x1b[0m\x1b[48;5;235m Pause  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        dt = time.monotonic() - t0
+        if dt < 0.022:
+            time.sleep(0.022 - dt)
+
+# ── MODE 3: CHOMP / PAC-MAN EATING YOUR OUTPUT (`ff chomp` / `ff fx chomp`) ──
+def run_chomp_fx():
+    cols, rows = get_term_size()
+    info_col = logo_w + 5
+    eaten = [set() for _ in range(len(info_lines))]
+    pac_row = min(2, max(0, len(info_lines) - 1))
+    pac_x = float(logo_w + 1)
+    bytes_eaten = 0
+    crumbs = []
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = logo_w + 5
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("UP", "w", "W", "k"):
+                    pac_row = (pac_row - 1) % max(1, len(info_lines))
+                    pac_x = float(info_col)
+                elif k in ("DOWN", "s", "S", "j"):
+                    pac_row = (pac_row + 1) % max(1, len(info_lines))
+                    pac_x = float(info_col)
+                elif k in ("r", "R"):
+                    eaten = [set() for _ in range(len(info_lines))]
+                    bytes_eaten = 0
+                    pac_x = float(logo_w + 1)
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if st == "M" and 0 <= mr - 3 < len(info_lines):
+                    pac_row = mr - 3
+                    pac_x = float(info_col)
+
+        pac_x += 1.15
+        rel_c = int(pac_x) - info_col
+        if 0 <= pac_row < len(info_lines):
+            line_len = len(info_lines[pac_row])
+            for c_idx in range(max(0, rel_c - 1), min(line_len, rel_c + 1)):
+                if c_idx not in eaten[pac_row] and info_lines[pac_row][c_idx] != " ":
+                    eaten[pac_row].add(c_idx)
+                    bytes_eaten += 1
+                    crumbs.append([float(info_col + c_idx), float(3 + pac_row), random.uniform(-0.8, -0.2), random.uniform(-0.5, 0.5), 12])
+            if rel_c > line_len + 4:
+                # Move to next uneaten line
+                uneaten_rows = [i for i in range(len(info_lines)) if len(eaten[i]) < len(info_lines[i].replace(" ", ""))]
+                if uneaten_rows:
+                    pac_row = uneaten_rows[0]
+                    pac_x = float(logo_w + 1)
+                else:
+                    eaten = [set() for _ in range(len(info_lines))]
+                    pac_row = 0
+                    pac_x = float(logo_w + 1)
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;33mFASTFETCH LOGO CHOMPER\x1b[0m  \x1b[2m|  Hardware Specs Eaten: \x1b[1;32m{bytes_eaten} B\x1b[0m  \x1b[2m|  Target Line: \x1b[1;36m#{pac_row + 1}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        max_h = min(rows - 4, max(logo_h, len(info_lines)))
+        for r in range(max_h):
+            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
+            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m"
+            if r < len(info_lines):
+                chars = []
+                for idx, ch in enumerate(info_lines[r]):
+                    if idx in eaten[r]:
+                        chars.append("\x1b[2;33m·\x1b[0m" if idx % 3 == 0 else " ")
+                    else:
+                        chars.append(f"\x1b[1;37m{ch}\x1b[0m")
+                row_buf += f"\x1b[{info_col}G" + "".join(chars)
+            out.append(row_buf + "\x1b[K\r\n")
+
+        # Draw animated Pac-Man chomper
+        mouth_open = (int(t0 * 14) % 2 == 0)
+        pac_sprite = "\x1b[1;33mᗧ\x1b[0m" if mouth_open else "\x1b[1;33m●\x1b[0m"
+        py = 3 + pac_row
+        px = max(2, min(cols - 3, int(pac_x)))
+        if 3 <= py < rows - 1:
+            out.append(f"\x1b[{py};{px}H{pac_sprite}")
+
+        next_c = []
+        for cr in crumbs:
+            cr[0] += cr[2]; cr[1] += cr[3]; cr[4] -= 1
+            if cr[4] > 0 and 2 <= int(cr[0]) < cols - 1 and 3 <= int(cr[1]) < rows - 1:
+                out.append(f"\x1b[{int(cr[1])};{int(cr[0])}H\x1b[1;33m*\x1b[0m")
+                next_c.append(cr)
+        crumbs = next_c
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [↑/↓/Click]\x1b[0m\x1b[48;5;235m Steer Chomper to Line  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Respawn Output  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.025)
+
+# ── MODE 4: LOGO LASER CANNON (`ff laser` / `ff fx laser`) ──
+def run_laser_fx():
+    cols, rows = get_term_size()
+    info_col = logo_w + 5
+    aim_row = min(2, max(0, len(info_lines) - 1))
+    firing = True
+    heat_map = {}  # (r, c) -> float heat (0..2.0, >1.4 vaporized)
+    sparks = []
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = logo_w + 5
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("UP", "w", "W", "k"):
+                    aim_row = (aim_row - 1) % max(1, len(info_lines))
+                elif k in ("DOWN", "s", "S", "j"):
+                    aim_row = (aim_row + 1) % max(1, len(info_lines))
+                elif k == " ":
+                    firing = not firing
+                elif k in ("r", "R"):
+                    heat_map.clear()
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if 0 <= mr - 3 < len(info_lines):
+                    aim_row = mr - 3
+                if st == "M" and (btn & 3) == 0:
+                    firing = True
+
+        if firing and 0 <= aim_row < len(info_lines):
+            line = info_lines[aim_row]
+            # Find first non-vaporized character on aimed row
+            hit_c = len(line)
+            for idx, ch in enumerate(line):
+                if ch != " " and heat_map.get((aim_row, idx), 0.0) < 1.5:
+                    hit_c = idx
+                    heat_map[(aim_row, idx)] = heat_map.get((aim_row, idx), 0.0) + 0.38
+                    break
+            beam_end_x = min(cols - 2, info_col + hit_c)
+            for _ in range(4):
+                sparks.append([float(beam_end_x), float(3 + aim_row), random.uniform(-1.5, 1.5), random.uniform(-0.8, 0.8), random.choice(["*", "+", "·", "×"]), 10])
+        else:
+            beam_end_x = logo_w // 2
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;31mFASTFETCH LOGO LASER CANNON\x1b[0m  \x1b[2m|  Laser: \x1b[1;33m{'FIRING' if firing else 'STANDBY'}\x1b[0m  \x1b[2m|  Target Row: \x1b[1;36m#{aim_row + 1}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[31m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        max_h = min(rows - 4, max(logo_h, len(info_lines)))
+        for r in range(max_h):
+            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
+            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m"
+            if r < len(info_lines):
+                chars = []
+                for idx, ch in enumerate(info_lines[r]):
+                    h = heat_map.get((r, idx), 0.0)
+                    if h >= 1.5:
+                        chars.append("\x1b[2;31m░\x1b[0m" if ch != " " else " ")
+                    elif h > 0.8:
+                        chars.append(f"\x1b[1;37;41m{ch}\x1b[0m")
+                    elif h > 0.2:
+                        chars.append(f"\x1b[1;33m{ch}\x1b[0m")
+                    else:
+                        chars.append(f"\x1b[1;37m{ch}\x1b[0m")
+                row_buf += f"\x1b[{info_col}G" + "".join(chars)
+            out.append(row_buf + "\x1b[K\r\n")
+
+        # Draw laser beam from logo center to target line
+        origin_x = max(4, logo_w // 2 + 2)
+        target_y = 3 + aim_row
+        if firing and 3 <= target_y < rows - 1 and beam_end_x > origin_x:
+            beam_len = beam_end_x - origin_x
+            core_ch = "═" if int(t0 * 30) % 2 == 0 else "━"
+            out.append(f"\x1b[{target_y};{origin_x}H\x1b[1;37;41m◉\x1b[0m\x1b[1;31m{core_ch * max(0, beam_len - 1)}\x1b[1;33m✸\x1b[0m")
+
+        next_s = []
+        for sp in sparks:
+            sp[0] += sp[2]; sp[1] += sp[3]; sp[3] += 0.07; sp[5] -= 1
+            if sp[5] > 0 and 2 <= int(sp[0]) < cols - 1 and 3 <= int(sp[1]) < rows - 1:
+                col_s = "\x1b[1;33m" if sp[5] > 5 else "\x1b[1;31m"
+                out.append(f"\x1b[{int(sp[1])};{int(sp[0])}H{col_s}{sp[4]}\x1b[0m")
+                next_s.append(sp)
+        sparks = next_s
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;31m [Hover/↑/↓]\x1b[0m\x1b[48;5;235m Aim Laser  \x1b[1;33m[Click/Space]\x1b[0m\x1b[48;5;235m Toggle Fire  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Repair Output  \x1b[1;37m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.025)
+
+# ── MODE 5: 2D RIGID-BODY / PARTICLE GRAVITY PHYSICS (`ff gravity` / `ff fx gravity`) ──
+def run_gravity_fx():
+    cols, rows = get_term_size()
+    info_col = logo_w + 5
+    particles = []
+    # Spawn particles from logo and system info
+    for r, line in enumerate(logo_grid):
+        for c, ch in enumerate(line):
+            if ch != " ":
+                particles.append([float(2 + c), float(3 + r), 0.0, 0.0, ch, "\x1b[1;36m", float(2 + c), float(3 + r), random.uniform(0.0, 0.45)])
+    for r, line in enumerate(info_lines):
+        for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
+            if ch != " ":
+                col = "\x1b[1;33m" if c < line.find(":") + 1 else "\x1b[1;37m"
+                particles.append([float(info_col + c), float(3 + r), 0.0, 0.0, ch, col, float(info_col + c), float(3 + r), random.uniform(0.05, 0.7)])
+
+    start_t = time.monotonic()
+    rewinding = False
+
+    def blast(bx, by):
+        nonlocal rewinding
+        rewinding = False
+        for p in particles:
+            dx = p[0] - bx
+            dy = (p[1] - by) * 2.0
+            dist = max(1.2, math.hypot(dx, dy))
+            force = min(4.5, 22.0 / dist)
+            p[2] += (dx / dist) * force + random.uniform(-0.6, 0.6)
+            p[3] += (dy / dist) * force - random.uniform(0.8, 2.2)
+            p[8] = 0.0
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        floor_y = float(rows - 2)
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k == " ":
+                    blast(cols / 2.0, floor_y - 2.0)
+                elif k in ("r", "R"):
+                    rewinding = not rewinding
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if st == "M" and (btn & 3) == 0:
+                    blast(float(mc), float(mr))
+
+        elapsed = t0 - start_t
+        grid = {}
+        for p in particles:
+            if rewinding:
+                p[0] += (p[6] - p[0]) * 0.22
+                p[1] += (p[7] - p[1]) * 0.22
+                p[2] *= 0.5
+                p[3] *= 0.5
+            elif elapsed >= p[8]:
+                p[3] += 0.14  # gravity
+                p[0] += p[2]
+                p[1] += p[3]
+                if p[1] >= floor_y:
+                    p[1] = floor_y
+                    p[3] = -p[3] * 0.58
+                    p[2] *= 0.82
+                    if abs(p[3]) < 0.18:
+                        p[3] = 0.0
+                if p[0] < 1:
+                    p[0] = 1.0; p[2] = -p[2] * 0.7
+                elif p[0] >= cols - 1:
+                    p[0] = float(cols - 2); p[2] = -p[2] * 0.7
+            gx, gy = int(round(p[0])), int(round(p[1]))
+            if 1 <= gx < cols and 3 <= gy <= rows - 2:
+                grid[(gx, gy)] = (p[5], p[4])
+
+        out = ["\x1b[?2026h\x1b[2J\x1b[H"]
+        out.append(f" \x1b[1;35mFASTFETCH 2D PARTICLE PHYSICS SANDBOX\x1b[0m  \x1b[2m|  Particles: \x1b[1;33m{len(particles)}\x1b[0m  \x1b[2m|  Mode: \x1b[1;32m{'MAGNET REWIND' if rewinding else 'GRAVITY'}\x1b[0m\r\n")
+        out.append("\x1b[35m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
+        for (gx, gy), (col, ch) in grid.items():
+            out.append(f"\x1b[{gy};{gx}H{col}{ch}\x1b[0m")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click Anywhere / Space]\x1b[0m\x1b[48;5;235m Shockwave Explosion  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Magnet Rewind to Fastfetch  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.024)
+
+# ── MODE 6: SHADERS (MATRIX / GLITCH / WAVE / RAINBOW / FIRE) ──
+def run_shader_fx(kind):
+    cols, rows = get_term_size()
+    info_col = logo_w + 5
+    palette_idx = 0
+    drops = [random.randint(-20, rows) for _ in range(250)]
+    decode_start = time.monotonic()
+    glyphs = "0123456789ABCDEF@#$%&*+<>?/|~"
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = logo_w + 5
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("c", "C"):
+                    palette_idx = (palette_idx + 1) % 4
+                elif k in ("r", "R"):
+                    decode_start = time.monotonic()
+
+        out = ["\x1b[?2026h\x1b[H"]
+        title_map = {
+            "matrix": "MATRIX DIGITAL RAIN DECODER",
+            "glitch": "CYBERPUNK CRT CHROMATIC GLITCH",
+            "wave": "60FPS SINE-WAVE RIPPLE SHADER",
+            "rainbow": "24-BIT HSV PRISM RAINBOW SHADER",
+            "fire": "THERMAL PLASMA FIRE SHADER",
+        }
+        out.append(f" \x1b[1;36mFASTFETCH {title_map.get(kind, kind.upper())}\x1b[0m  \x1b[2m|  [c] Palette  [r] Re-trigger  [q] Quit\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        max_h = min(rows - 4, max(logo_h, len(info_lines)) + 2)
+        if kind == "matrix":
+            for c_i in range(min(len(drops), cols)):
+                if c_i % 2 == 0:
+                    drops[c_i] = (drops[c_i] + 1) % (max_h + 12)
+        elapsed = t0 - decode_start
+
+        for r in range(max_h):
+            # Compose raw full line (logo + info)
+            l_part = logo_grid[r] if r < logo_h else (" " * logo_w)
+            i_part = info_lines[r] if r < len(info_lines) else ""
+            raw_line = ("  " + l_part).ljust(info_col) + i_part
+            raw_line = raw_line[:cols - 2]
+
+            if kind == "wave":
+                shift = int(round(math.sin(t0 * 5.0 + r * 0.45) * 3.0))
+                if shift > 0:
+                    raw_line = (" " * shift) + raw_line
+                elif shift < 0:
+                    raw_line = raw_line[min(len(raw_line), -shift):]
+
+            if kind == "glitch" and random.random() < 0.18:
+                slice_shift = random.choice([-4, -2, 2, 4])
+                if slice_shift > 0:
+                    raw_line = (" " * slice_shift) + raw_line
+                else:
+                    raw_line = raw_line[-slice_shift:]
+
+            rendered = []
+            for c, ch in enumerate(raw_line):
+                if kind == "matrix":
+                    d_y = drops[c % len(drops)]
+                    if ch != " ":
+                        if elapsed * 18.0 > c + r * 1.6:
+                            if palette_idx == 0: rendered.append(f"\x1b[1;32m{ch}\x1b[0m")
+                            elif palette_idx == 1: rendered.append(f"\x1b[1;36m{ch}\x1b[0m")
+                            elif palette_idx == 2: rendered.append(f"\x1b[1;31m{ch}\x1b[0m")
+                            else: rendered.append(f"\x1b[1;33m{ch}\x1b[0m")
+                        else:
+                            g_ch = random.choice(glyphs)
+                            rendered.append(f"\x1b[1;37m{g_ch}\x1b[0m")
+                    else:
+                        if r == d_y:
+                            rendered.append(f"\x1b[1;37m{random.choice(glyphs)}\x1b[0m")
+                        elif 0 < d_y - r < 6:
+                            rendered.append(f"\x1b[2;32m{random.choice(glyphs)}\x1b[0m")
+                        else:
+                            rendered.append(" ")
+                elif kind in ("rainbow", "wave"):
+                    if ch == " ":
+                        rendered.append(" ")
+                    else:
+                        hue = (c * 0.015 + r * 0.045 - t0 * 0.45 + palette_idx * 0.25) % 1.0
+                        rc, gc, bc = hsv_to_rgb(hue, 0.85, 1.0)
+                        rendered.append(f"{rgb_fg(rc, gc, bc)}{ch}\x1b[0m")
+                elif kind == "fire":
+                    if ch == " ":
+                        if r > max_h - 4 and random.random() < 0.25:
+                            rendered.append("\x1b[2;31m.\x1b[0m")
+                        else:
+                            rendered.append(" ")
+                    else:
+                        heat = max(0.0, min(1.0, (r / max(1.0, max_h - 1.0)) + math.sin(c * 0.35 + t0 * 8.0) * 0.22))
+                        rc = 255
+                        gc = int(255 * min(1.0, heat * 1.35))
+                        bc = int(180 * max(0.0, heat - 0.65) * 2.5)
+                        rendered.append(f"{rgb_fg(rc, gc, bc)}\x1b[1m{ch}\x1b[0m")
+                elif kind == "glitch":
+                    if ch == " ":
+                        rendered.append(" ")
+                    elif random.random() < 0.04:
+                        rendered.append(f"\x1b[1;35m{random.choice(glyphs)}\x1b[0m")
+                    else:
+                        col = "\x1b[1;36m" if c < info_col else "\x1b[1;37m"
+                        if random.random() < 0.08:
+                            col = "\x1b[1;31m" if (c % 2 == 0) else "\x1b[1;36m"
+                        rendered.append(f"{col}{ch}\x1b[0m")
+            out.append("".join(rendered) + "\x1b[K\r\n")
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [c]\x1b[0m\x1b[48;5;235m Cycle Color Palette  \x1b[1;33m[r]\x1b[0m\x1b[48;5;235m Replay / Scramble  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.025)
+
+# ── GAME 1: PLAYABLE SNAKE INSIDE LOGO + UNBOUNDED OUTPUT-EATING MODE (`ff game snake`) ──
+def run_snake_game():
+    cols, rows = get_term_size()
+    bw = max(24, min(38, logo_w + 4))
+    bh = max(14, min(20, logo_h + 2))
+    info_col = bw + 6
+    unbounded = False  # When True ([u]), Snake can slither out into Fastfetch info and eat your specs!
+    eaten_specs = set()
+    snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2)]
+    dx, dy = 1, 0
+    score = 0
+    high_score = 0
+    paused = False
+    game_over = False
+
+    def spawn_apple():
+        for _ in range(100):
+            ax = random.randint(1, bw - 2)
+            ay = random.randint(1, bh - 2)
+            if (ax, ay) not in snake:
+                return (ax, ay)
+        return (2, 2)
+
+    apple = spawn_apple()
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = bw + 6
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("UP", "w", "W", "k") and dy == 0:
+                    dx, dy = 0, -1
+                elif k in ("DOWN", "s", "S", "j") and dy == 0:
+                    dx, dy = 0, 1
+                elif k in ("LEFT", "a", "A", "h") and dx == 0:
+                    dx, dy = -1, 0
+                elif k in ("RIGHT", "d", "D", "l") and dx == 0:
+                    dx, dy = 1, 0
+                elif k in ("u", "U"):
+                    unbounded = not unbounded
+                elif k in ("p", "P", " "):
+                    if game_over:
+                        snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2)]
+                        dx, dy = 1, 0
+                        score = 0
+                        eaten_specs.clear()
+                        game_over = False
+                    else:
+                        paused = not paused
+                elif k in ("r", "R"):
+                    snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2)]
+                    dx, dy = 1, 0
+                    score = 0
+                    eaten_specs.clear()
+                    game_over = False
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if st == "M" and (btn & 3) == 0:
+                    hx, hy = snake[0]
+                    tx, ty = mc - 2, mr - 3
+                    if abs(tx - hx) > abs(ty - hy):
+                        if tx > hx and dx == 0: dx, dy = 1, 0
+                        elif tx < hx and dx == 0: dx, dy = -1, 0
+                    else:
+                        if ty > hy and dy == 0: dx, dy = 0, 1
+                        elif ty < hy and dy == 0: dx, dy = 0, -1
+
+        max_x = (cols - 4) if unbounded else (bw - 2)
+        max_y = max(bh - 2, min(rows - 5, len(info_lines) - 1)) if unbounded else (bh - 2)
+
+        if not paused and not game_over:
+            hx, hy = snake[0]
+            nx, ny = hx + dx, hy + dy
+            if unbounded:
+                if nx < 1: nx = max_x
+                elif nx > max_x: nx = 1
+                if ny < 0: ny = max_y
+                elif ny > max_y: ny = 0
+            else:
+                if nx < 1 or nx > bw - 2 or ny < 1 or ny > bh - 2:
+                    game_over = True
+            if not game_over and (nx, ny) in snake:
+                game_over = True
+
+            if not game_over:
+                snake.insert(0, (nx, ny))
+                grew = False
+                if (nx, ny) == apple:
+                    score += 10
+                    high_score = max(high_score, score)
+                    apple = spawn_apple()
+                    grew = True
+                # Check if Snake slithered onto a Fastfetch system info character in Unbounded Mode!
+                info_c = (nx + 2) - info_col
+                if unbounded and 0 <= ny < len(info_lines) and 0 <= info_c < len(info_lines[ny]):
+                    if (ny, info_c) not in eaten_specs and info_lines[ny][info_c] != " ":
+                        eaten_specs.add((ny, info_c))
+                        score += 5
+                        high_score = max(high_score, score)
+                        if len(eaten_specs) % 3 == 0:
+                            grew = True
+                if not grew:
+                    snake.pop()
+
+        out = ["\x1b[?2026h\x1b[H"]
+        ub_lbl = "\x1b[1;35mUNBOUNDED (EATING OUTPUT!)\x1b[0m" if unbounded else "\x1b[1;36mLOGO BOX\x1b[0m"
+        out.append(f" \x1b[1;32mFASTFETCH LOGO SNAKE\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m (Best: {high_score})  |  Mode: {ub_lbl}\x1b[K\r\n")
+        out.append("\x1b[32m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        total_h = min(rows - 4, max(bh, len(info_lines)))
+        for r in range(total_h):
+            line_buf = ""
+            if r < bh:
+                if r == 0:
+                    line_buf = "  \x1b[36m╭" + ("─" * (bw - 2)) + ("╴\x1b[0m" if unbounded else "╮\x1b[0m")
+                elif r == bh - 1:
+                    line_buf = "  \x1b[36m╰" + ("─" * (bw - 2)) + ("╴\x1b[0m" if unbounded else "╯\x1b[0m")
+                else:
+                    r_wall = " " if unbounded else "│"
+                    # faint watermark of logo inside arena
+                    wm = []
+                    for c_i in range(1, bw - 1):
+                        if r - 1 < logo_h and c_i - 1 < len(logo_grid[r - 1]) and logo_grid[r - 1][c_i - 1] != " ":
+                            wm.append(f"\x1b[2;36m{logo_grid[r - 1][c_i - 1]}\x1b[0m")
+                        else:
+                            wm.append(" ")
+                    line_buf = f"  \x1b[36m│\x1b[0m" + "".join(wm) + f"\x1b[36m{r_wall}\x1b[0m"
+            if r < len(info_lines):
+                chars = []
+                for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
+                    if (r, idx) in eaten_specs:
+                        chars.append("\x1b[2;32m·\x1b[0m")
+                    else:
+                        col = "\x1b[1;36m" if idx <= info_lines[r].find(":") else "\x1b[1;37m"
+                        chars.append(f"{col}{ch}\x1b[0m")
+                line_buf += f"\x1b[{info_col}G" + "".join(chars)
+            out.append(line_buf + "\x1b[K\r\n")
+
+        # Draw apple
+        out.append(f"\x1b[{3 + apple[1]};{2 + apple[0] + 1}H\x1b[1;31m●\x1b[0m")
+        # Draw snake
+        for idx, (sx, sy) in enumerate(snake):
+            scr_x = 2 + sx + 1
+            scr_y = 3 + sy
+            if 2 <= scr_x < cols - 1 and 3 <= scr_y < rows - 1:
+                ch = "█" if idx == 0 else "▓"
+                col = "\x1b[1;33m" if idx == 0 else "\x1b[1;32m"
+                out.append(f"\x1b[{scr_y};{scr_x}H{col}{ch}\x1b[0m")
+
+        if game_over:
+            out.append(f"\x1b[{3 + bh // 2};{4 + max(1, bw // 2 - 11)}H\x1b[41;1;37m GAME OVER! [Space/r] \x1b[0m")
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;32m [Arrows/WASD/Click]\x1b[0m\x1b[48;5;235m Steer  \x1b[1;35m[u]\x1b[0m\x1b[48;5;235m Toggle Unbounded (Eat Output!)  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Pause/Restart  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.065 if dx != 0 else 0.085)
+
+# ── GAME 2: LOGO BRICK-BREAKER / BREAKOUT (`ff game breakout`) ──
+def run_breakout_game():
+    cols, rows = get_term_size()
+    bw = max(28, min(42, logo_w + 6))
+    bh = max(18, min(24, logo_h + 6))
+    info_col = bw + 6
+    unbounded = False
+
+    def build_bricks():
+        bmap = {}
+        for r, line in enumerate(logo_grid):
+            if r + 2 >= bh - 4:
+                break
+            for c, ch in enumerate(line):
+                if ch != " " and 1 <= c + 2 < bw - 1:
+                    bmap[(c + 2, r + 2)] = ch
+        return bmap
+
+    bricks = build_bricks()
+    paddle_w = 7
+    paddle_x = float(bw // 2 - paddle_w // 2)
+    bx, by = float(bw // 2), float(bh - 4)
+    vx, vy = 0.65, -0.55
+    score = 0
+    lives = 3
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = bw + 6
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("LEFT", "a", "A", "h"):
+                    paddle_x = max(1.0, paddle_x - 3.0)
+                elif k in ("RIGHT", "d", "D", "l"):
+                    paddle_x = min(float(bw - 1 - paddle_w), paddle_x + 3.0)
+                elif k in ("u", "U"):
+                    unbounded = not unbounded
+                    if unbounded:
+                        # Add system info characters as bonus bricks!
+                        for r, line in enumerate(info_lines):
+                            if 1 <= r < bh - 2:
+                                for c, ch in enumerate(line[:max(8, cols - info_col - 4)]):
+                                    if ch != " ":
+                                        bricks[(info_col - 2 + c, r)] = ch
+                elif k in ("r", "R"):
+                    bricks = build_bricks()
+                    score = 0; lives = 3
+                    bx, by = float(bw // 2), float(bh - 4)
+                    vx, vy = 0.65, -0.55
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                paddle_x = max(1.0, min(float(bw - 1 - paddle_w), float(mc - 3 - paddle_w // 2)))
+
+        max_arena_x = (cols - 5) if unbounded else (bw - 2)
+        bx += vx
+        by += vy
+        if bx <= 1:
+            bx = 1.0; vx = abs(vx)
+        elif bx >= max_arena_x:
+            bx = float(max_arena_x); vx = -abs(vx)
+        if by <= 1:
+            by = 1.0; vy = abs(vy)
+
+        # Paddle collision
+        if int(round(by)) == bh - 2 and paddle_x - 0.8 <= bx <= paddle_x + paddle_w + 0.8 and vy > 0:
+            vy = -abs(vy)
+            offset = (bx - (paddle_x + paddle_w / 2.0)) / (paddle_w / 2.0)
+            vx = max(-1.1, min(1.1, offset * 0.95))
+
+        # Brick collision
+        cell = (int(round(bx)), int(round(by)))
+        if cell in bricks:
+            del bricks[cell]
+            vy = -vy
+            score += 15
+            if not bricks:
+                bricks = build_bricks()
+
+        if by >= bh - 1:
+            lives -= 1
+            if lives <= 0:
+                bricks = build_bricks()
+                score = 0; lives = 3
+            bx, by = paddle_x + paddle_w / 2.0, float(bh - 3)
+            vx, vy = 0.65, -0.55
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;36mFASTFETCH LOGO BRICK-BREAKER\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m  |  Bricks Left: \x1b[1;32m{len(bricks)}\x1b[0m  |  Lives: \x1b[1;31m{'♥' * lives}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        total_h = min(rows - 4, max(bh, len(info_lines)))
+        for r in range(total_h):
+            line_buf = ""
+            if r < bh:
+                if r == 0:
+                    line_buf = "  \x1b[36m╭" + ("─" * (bw - 2)) + ("╴\x1b[0m" if unbounded else "╮\x1b[0m")
+                elif r == bh - 1:
+                    line_buf = "  \x1b[36m╰" + ("─" * (bw - 2)) + "╯\x1b[0m"
+                else:
+                    r_wall = " " if unbounded else "│"
+                    line_buf = f"  \x1b[36m│\x1b[0m" + (" " * (bw - 2)) + f"\x1b[36m{r_wall}\x1b[0m"
+            if r < len(info_lines) and not unbounded:
+                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+            out.append(line_buf + "\x1b[K\r\n")
+
+        # Draw destructible logo bricks
+        for (cx, cy), ch in bricks.items():
+            scr_x = 2 + cx + 1
+            scr_y = 3 + cy
+            if 2 <= scr_x < cols - 1 and 3 <= scr_y < rows - 1:
+                hue = ((cx + cy) * 0.06) % 1.0
+                rc, gc, bc = hsv_to_rgb(hue, 0.8, 1.0)
+                out.append(f"\x1b[{scr_y};{scr_x}H{rgb_fg(rc, gc, bc)}\x1b[1m{ch}\x1b[0m")
+
+        # Draw paddle & ball
+        px_i = 2 + int(round(paddle_x)) + 1
+        out.append(f"\x1b[{3 + bh - 2};{px_i}H\x1b[1;33m{'▀' * paddle_w}\x1b[0m")
+        ball_x = max(3, min(cols - 2, 2 + int(round(bx)) + 1))
+        ball_y = max(3, min(rows - 2, 3 + int(round(by))))
+        out.append(f"\x1b[{ball_y};{ball_x}H\x1b[1;37m●\x1b[0m")
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Mouse Hover / ←/→ / A/D]\x1b[0m\x1b[48;5;235m Move Paddle  \x1b[1;35m[u]\x1b[0m\x1b[48;5;235m Smash Output Too!  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Reset  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.025)
+
+# ── GAME 3: PLAYABLE TETRIS INSIDE THE LOGO AREA (`ff game tetris`) ──
+def run_tetris_game():
+    W, H = 10, 18
+    board = [[0] * W for _ in range(H)]
+    shapes = [
+        ([[1, 1, 1, 1]], "\x1b[1;36m"),
+        ([[1, 1], [1, 1]], "\x1b[1;33m"),
+        ([[0, 1, 0], [1, 1, 1]], "\x1b[1;35m"),
+        ([[1, 0, 0], [1, 1, 1]], "\x1b[1;34m"),
+        ([[0, 0, 1], [1, 1, 1]], "\x1b[1;37m"),
+        ([[0, 1, 1], [1, 1, 0]], "\x1b[1;32m"),
+        ([[1, 1, 0], [0, 1, 1]], "\x1b[1;31m"),
+    ]
+    score = 0
+    lines_cleared = 0
+    cur_idx = random.randrange(len(shapes))
+    next_idx = random.randrange(len(shapes))
+    piece = [row[:] for row in shapes[cur_idx][0]]
+    p_col = shapes[cur_idx][1]
+    px, py = W // 2 - len(piece[0]) // 2, 0
+    last_fall = time.monotonic()
+    game_over = False
+
+    def collides(mat, cx, cy):
+        for r, row in enumerate(mat):
+            for c, val in enumerate(row):
+                if val:
+                    nx, ny = cx + c, cy + r
+                    if nx < 0 or nx >= W or ny >= H:
+                        return True
+                    if ny >= 0 and board[ny][nx]:
+                        return True
+        return False
+
+    def rotate(mat):
+        return [list(x) for x in zip(*mat[::-1])]
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = W * 2 + 10
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                if game_over:
+                    if k in ("r", "R", " ", "ENTER"):
+                        board = [[0] * W for _ in range(H)]
+                        score = 0; lines_cleared = 0; game_over = False
+                    continue
+                if k in ("LEFT", "a", "A", "h") and not collides(piece, px - 1, py):
+                    px -= 1
+                elif k in ("RIGHT", "d", "D", "l") and not collides(piece, px + 1, py):
+                    px += 1
+                elif k in ("DOWN", "s", "S", "j") and not collides(piece, px, py + 1):
+                    py += 1; score += 1
+                elif k in ("UP", "w", "W", "k"):
+                    rot = rotate(piece)
+                    if not collides(rot, px, py):
+                        piece = rot
+                elif k == " ":
+                    while not collides(piece, px, py + 1):
+                        py += 1; score += 2
+                    last_fall = 0.0
+
+        fall_delay = max(0.12, 0.48 - (lines_cleared // 5) * 0.05)
+        if not game_over and t0 - last_fall >= fall_delay:
+            last_fall = t0
+            if not collides(piece, px, py + 1):
+                py += 1
+            else:
+                for r, row in enumerate(piece):
+                    for c, val in enumerate(row):
+                        if val and 0 <= py + r < H and 0 <= px + c < W:
+                            board[py + r][px + c] = p_col
+                # Clear full rows
+                new_b = [row for row in board if not all(row)]
+                cleared = H - len(new_b)
+                if cleared > 0:
+                    lines_cleared += cleared
+                    score += cleared * cleared * 100
+                    board = [[0] * W for _ in range(cleared)] + new_b
+                cur_idx = next_idx
+                next_idx = random.randrange(len(shapes))
+                piece = [row[:] for row in shapes[cur_idx][0]]
+                p_col = shapes[cur_idx][1]
+                px, py = W // 2 - len(piece[0]) // 2, 0
+                if collides(piece, px, py):
+                    game_over = True
+
+        # Ghost piece Y
+        gy = py
+        while not collides(piece, px, gy + 1):
+            gy += 1
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;35mFASTFETCH LOGO TETRIS\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m  |  Lines: \x1b[1;32m{lines_cleared}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[35m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        total_h = min(rows - 4, max(H + 2, len(info_lines)))
+        for r in range(total_h):
+            line_buf = ""
+            if r == 0:
+                line_buf = "  \x1b[36m╭" + ("──" * W) + "╮\x1b[0m"
+            elif r == H + 1:
+                line_buf = "  \x1b[36m╰" + ("──" * W) + "╯\x1b[0m"
+            elif 1 <= r <= H:
+                br = r - 1
+                cells = []
+                for bc in range(W):
+                    cell_col = board[br][bc]
+                    # Check active piece or ghost piece
+                    pr, pc = br - py, bc - px
+                    gr, gc = br - gy, bc - px
+                    if 0 <= pr < len(piece) and 0 <= pc < len(piece[0]) and piece[pr][pc]:
+                        cells.append(f"{p_col}██\x1b[0m")
+                    elif 0 <= gr < len(piece) and 0 <= gc < len(piece[0]) and piece[gr][gc]:
+                        cells.append("\x1b[2;37m░░\x1b[0m")
+                    elif cell_col:
+                        cells.append(f"{cell_col}██\x1b[0m")
+                    else:
+                        cells.append(" ·" if (br + bc) % 2 == 0 else "  ")
+                line_buf = "  \x1b[36m│\x1b[0m" + "".join(cells) + "\x1b[36m│\x1b[0m"
+
+            if r < len(info_lines):
+                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+            out.append(line_buf + "\x1b[K\r\n")
+
+        if game_over:
+            out.append(f"\x1b[{3 + H // 2};5H\x1b[41;1;37m GAME OVER [Space] \x1b[0m")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [←/→/A/D]\x1b[0m\x1b[48;5;235m Move  \x1b[1;33m[↑/W]\x1b[0m\x1b[48;5;235m Rotate  \x1b[1;32m[↓/S]\x1b[0m\x1b[48;5;235m Soft Drop  \x1b[1;35m[Space]\x1b[0m\x1b[48;5;235m Hard Drop  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.025)
+
+# ── GAME 4: 3D RAYCASTER (DOOM / WOLF3D) INSIDE THE LOGO AREA (`ff game doom`) ──
+def run_doom_game():
+    world_map = [
+        "111111111111",
+        "100000100001",
+        "101100102201",
+        "101000000201",
+        "100003300001",
+        "102003300101",
+        "102000000101",
+        "100011000001",
+        "111111111111",
+    ]
+    px, py = 2.5, 2.5
+    pa = 0.4
+    vw, vh = 36, 18
+    shades = " ░▒▓█"
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = vw + 7
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("LEFT", "a", "A"):
+                    pa -= 0.16
+                elif k in ("RIGHT", "d", "D"):
+                    pa += 0.16
+                elif k in ("UP", "w", "W"):
+                    nx, ny = px + math.cos(pa) * 0.28, py + math.sin(pa) * 0.28
+                    if world_map[int(ny)][int(nx)] == "0":
+                        px, py = nx, ny
+                elif k in ("DOWN", "s", "S"):
+                    nx, ny = px - math.cos(pa) * 0.28, py - math.sin(pa) * 0.28
+                    if world_map[int(ny)][int(nx)] == "0":
+                        px, py = nx, ny
+
+        # Cast rays across vw columns
+        col_heights = []
+        col_types = []
+        col_dists = []
+        fov = 1.05
+        for c in range(vw):
+            ra = (pa - fov / 2.0) + (c / float(vw)) * fov
+            rx, ry = math.cos(ra), math.sin(ra)
+            dist = 0.0
+            hit = "1"
+            while dist < 12.0:
+                dist += 0.06
+                tx, ty = int(px + rx * dist), int(py + ry * dist)
+                if ty < 0 or ty >= len(world_map) or tx < 0 or tx >= len(world_map[0]):
+                    hit = "1"; break
+                if world_map[ty][tx] != "0":
+                    hit = world_map[ty][tx]; break
+            corr_d = max(0.2, dist * math.cos(ra - pa))
+            h = int(vh / corr_d)
+            col_heights.append(h)
+            col_types.append(hit)
+            col_dists.append(corr_d)
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;31mFASTFETCH 3D RAYCASTER ENGINE (INSIDE LOGO AREA)\x1b[0m  |  Pos: ({px:.1f}, {py:.1f})\x1b[K\r\n")
+        out.append("\x1b[31m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        total_h = min(rows - 4, max(vh + 2, len(info_lines)))
+        for r in range(total_h):
+            line_buf = ""
+            if r == 0:
+                line_buf = "  \x1b[31m╭" + ("─" * vw) + "╮\x1b[0m"
+            elif r == vh + 1:
+                line_buf = "  \x1b[31m╰" + ("─" * vw) + "╯\x1b[0m"
+            elif 1 <= r <= vh:
+                vr = r - 1
+                row_cells = []
+                for c in range(vw):
+                    wh = col_heights[c]
+                    top = (vh - wh) // 2
+                    bot = top + wh
+                    if vr < top:
+                        row_cells.append("\x1b[2;34m·\x1b[0m" if (vr + c) % 4 == 0 else " ")
+                    elif vr <= bot:
+                        d = col_dists[c]
+                        idx = max(1, min(4, int(5.0 - d * 0.65)))
+                        wcol = "\x1b[1;36m" if col_types[c] == "1" else ("\x1b[1;33m" if col_types[c] == "2" else "\x1b[1;31m")
+                        row_cells.append(f"{wcol}{shades[idx]}\x1b[0m")
+                    else:
+                        row_cells.append("\x1b[2;32m.\x1b[0m")
+                line_buf = "  \x1b[31m│\x1b[0m" + "".join(row_cells) + "\x1b[31m│\x1b[0m"
+
+            if r < len(info_lines):
+                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+            out.append(line_buf + "\x1b[K\r\n")
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [W/S or ↑/↓]\x1b[0m\x1b[48;5;235m Walk Forward/Back  \x1b[1;36m[A/D or ←/→]\x1b[0m\x1b[48;5;235m Turn 3D Camera  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.025)
+
+# ── GAME 5: FLAPPY LOGO (`ff game flappy`) & GAME 6: CONWAY'S LIFE (`ff game life`) ──
+def run_flappy_game():
+    bw, bh = 34, 16
+    bird_y = float(bh // 2)
+    bird_v = 0.0
+    pipes = [[bw - 2, random.randint(3, bh - 6)]]
+    score = 0
+    best = 0
+    tick = 0
+
+    while not stop_flag:
+        cols, rows = get_term_size()
+        info_col = bw + 6
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in (" ", "UP", "w", "W"):
+                    bird_v = -0.68
+            elif ev[0] == "MOUSE":
+                if ev[4] == "M":
+                    bird_v = -0.68
+
+        bird_v += 0.085
+        bird_y += bird_v
+        tick += 1
+        if tick % 2 == 0:
+            for p in pipes:
+                p[0] -= 1
+            if pipes and pipes[-1][0] < bw - 14:
+                pipes.append([bw - 2, random.randint(2, bh - 6)])
+            if pipes and pipes[0][0] < 1:
+                pipes.pop(0)
+                score += 1
+                best = max(best, score)
+
+        by_i = int(round(bird_y))
+        if by_i < 1 or by_i >= bh - 1:
+            bird_y = float(bh // 2); bird_v = 0.0; pipes = [[bw - 2, random.randint(3, bh - 6)]]; score = 0
+        for px, gap_y in pipes:
+            if px == 6 and not (gap_y <= by_i <= gap_y + 3):
+                bird_y = float(bh // 2); bird_v = 0.0; pipes = [[bw - 2, random.randint(3, bh - 6)]]; score = 0
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;33mFASTFETCH FLAPPY LOGO\x1b[0m  |  Score: \x1b[1;32m{score}\x1b[0m (Best: {best})\x1b[K\r\n")
+        out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        total_h = min(rows - 4, max(bh, len(info_lines)))
+        for r in range(total_h):
+            line_buf = ""
+            if r < bh:
+                if r == 0 or r == bh - 1:
+                    line_buf = "  \x1b[36m+" + ("-" * (bw - 2)) + "+\x1b[0m"
+                else:
+                    row_c = [" "] * (bw - 2)
+                    for px, gap_y in pipes:
+                        if 1 <= px < bw - 1 and not (gap_y <= r <= gap_y + 3):
+                            row_c[px - 1] = "\x1b[1;32m║\x1b[0m"
+                    if r == by_i:
+                        row_c[5] = "\x1b[1;33m@\x1b[0m"
+                    line_buf = "  \x1b[36m|\x1b[0m" + "".join(row_c) + "\x1b[36m|\x1b[0m"
+            if r < len(info_lines):
+                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+            out.append(line_buf + "\x1b[K\r\n")
+
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Space / Up / W / Click]\x1b[0m\x1b[48;5;235m Flap Wings  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.035)
+
+def run_life_game():
+    cols, rows = get_term_size()
+    info_col = logo_w + 5
+
+    def seed_cells():
+        live = set()
+        for r, line in enumerate(logo_grid):
+            for c, ch in enumerate(line):
+                if ch != " ":
+                    live.add((2 + c, r))
+        for r, line in enumerate(info_lines):
+            for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
+                if ch != " ":
+                    live.add((info_col + c, r))
+        return live
+
+    cells = seed_cells()
+    paused = False
+    gen = 0
+
+    while not stop_flag:
+        cols, rows = get_term_size()
+        max_h = rows - 4
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k == " ":
+                    paused = not paused
+                elif k in ("r", "R"):
+                    cells = seed_cells(); gen = 0
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if st == "M" and 3 <= mr < rows - 1:
+                    cells.add((mc, mr - 3))
+                    cells.add((mc + 1, mr - 3))
+                    cells.add((mc, mr - 2))
+
+        if not paused:
+            counts = {}
+            for (cx, cy) in cells:
+                for nx in (cx - 1, cx, cx + 1):
+                    for ny in (cy - 1, cy, cy + 1):
+                        if (nx, ny) != (cx, cy) and 1 <= nx < cols - 1 and 0 <= ny < max_h:
+                            counts[(nx, ny)] = counts.get((nx, ny), 0) + 1
+            next_cells = set()
+            for pt, cnt in counts.items():
+                if cnt == 3 or (cnt == 2 and pt in cells):
+                    next_cells.add(pt)
+            cells = next_cells
+            gen += 1
+
+        out = ["\x1b[?2026h\x1b[2J\x1b[H"]
+        out.append(f" \x1b[1;36mFASTFETCH CONWAY'S GAME OF LIFE (SEEDED BY YOUR LOGO & SPECS)\x1b[0m  |  Gen: \x1b[1;33m{gen}\x1b[0m  |  Live Cells: \x1b[1;32m{len(cells)}\x1b[0m\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
+        for (cx, cy) in cells:
+            if 1 <= cx < cols - 1 and 0 <= cy < max_h:
+                col = "\x1b[1;36m" if cx < info_col else "\x1b[1;32m"
+                out.append(f"\x1b[{3 + cy};{cx}H{col}█\x1b[0m")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Drag]\x1b[0m\x1b[48;5;235m Paint Cells  \x1b[1;32m[Space]\x1b[0m\x1b[48;5;235m Pause/Resume  \x1b[1;36m[r]\x1b[0m\x1b[48;5;235m Reset to Fastfetch Logo & Specs  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.06)
+
+# ── MODE 7: INTERACTIVE FASTFETCH OUTPUT SANDBOX (`ff interact` / `ff sandbox`) ──
+def run_interact_sandbox():
+    cols, rows = get_term_size()
+    sel = min(2, max(0, len(info_lines) - 1))
+    toast = "Click or use ↑/↓ on any Fastfetch line: [Enter] Edit text, [g] Hand Grab, [3] 3D Logo, [1-4] Play Game!"
+
+    while not stop_flag:
+        cols, rows = get_term_size()
+        info_col = logo_w + 6
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("UP", "k", "K"):
+                    sel = (sel - 1) % max(1, len(info_lines))
+                elif k in ("DOWN", "j", "J"):
+                    sel = (sel + 1) % max(1, len(info_lines))
+                elif k == "ENTER" or k in ("e", "E"):
+                    if 0 <= sel < len(info_lines):
+                        cur_line = info_lines[sel]
+                        mod_guess = mod_names[sel] if sel < len(mod_names) else ""
+                        if ":" in cur_line and not mod_guess:
+                            mod_guess = cur_line.split(":", 1)[0].strip().lower()
+                        val_part = cur_line.split(":", 1)[1].strip() if ":" in cur_line else cur_line
+                        new_txt = prompt_inline_text(f"Set '{mod_guess or 'line'}' output (or 'auto' / 'off')", val_part)
+                        if new_txt is not None and new_txt != "":
+                            if mod_guess:
+                                subprocess.run([self_bin, mod_guess, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                reload_fastfetch_info()
+                                toast = f"Saved: ff {mod_guess} \"{new_txt}\""
+                            else:
+                                info_lines[sel] = new_txt
+                                toast = f"Updated line #{sel + 1}"
+                elif k in ("x", "X", "DEL"):
+                    mod_guess = mod_names[sel] if sel < len(mod_names) else ""
+                    if mod_guess:
+                        subprocess.run([self_bin, mod_guess, "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_fastfetch_info()
+                        sel = min(sel, max(0, len(info_lines) - 1))
+                        toast = f"Removed module '{mod_guess}' ([z] to undo)"
+                elif k in ("z", "Z"):
+                    subprocess.run([self_bin, "undo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    reload_fastfetch_info()
+                    toast = "Undid last config change!"
+                elif k in ("[", "u", "U"):
+                    mod_guess = mod_names[sel] if sel < len(mod_names) else ""
+                    if mod_guess and sel > 0:
+                        subprocess.run([self_bin, "module", "move", mod_guess, str(sel)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_fastfetch_info()
+                        sel = max(0, sel - 1)
+                        toast = f"Moved '{mod_guess}' up"
+                elif k in ("]", "d", "D"):
+                    mod_guess = mod_names[sel] if sel < len(mod_names) else ""
+                    if mod_guess and sel < len(info_lines) - 1:
+                        subprocess.run([self_bin, "module", "move", mod_guess, str(sel + 2)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_fastfetch_info()
+                        sel = min(len(info_lines) - 1, sel + 1)
+                        toast = f"Moved '{mod_guess}' down"
+                elif k in ("g", "G"):
+                    run_hand_fx()
+                elif k in ("3",):
+                    run_3d_fx()
+                elif k in ("l", "L"):
+                    run_laser_fx()
+                elif k in ("c", "C"):
+                    run_chomp_fx()
+                elif k in ("p", "P"):
+                    run_gravity_fx()
+                elif k == "1":
+                    run_snake_game()
+                elif k == "2":
+                    run_breakout_game()
+                elif k == "4":
+                    run_tetris_game()
+                elif k == "5":
+                    run_doom_game()
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if btn == 64:
+                    sel = (sel - 1) % max(1, len(info_lines))
+                elif btn == 65:
+                    sel = (sel + 1) % max(1, len(info_lines))
+                elif st == "M" and (btn & 3) == 0:
+                    if 0 <= mr - 3 < len(info_lines):
+                        if sel == mr - 3 and mc >= info_col:
+                            # Clicking already-selected line opens inline editor!
+                            cur_line = info_lines[sel]
+                            mod_guess = mod_names[sel] if sel < len(mod_names) else ""
+                            val_part = cur_line.split(":", 1)[1].strip() if ":" in cur_line else cur_line
+                            new_txt = prompt_inline_text(f"Set '{mod_guess or 'line'}' output (or 'auto' / 'off')", val_part)
+                            if new_txt is not None and new_txt != "" and mod_guess:
+                                subprocess.run([self_bin, mod_guess, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                reload_fastfetch_info()
+                                toast = f"Saved: ff {mod_guess} \"{new_txt}\""
+                        else:
+                            sel = mr - 3
+                    elif mc < info_col:
+                        run_3d_fx()
+
+        out = ["\x1b[?2026h\x1b[2J\x1b[H"]
+        out.append(" \x1b[1;36mFASTFETCH INTERACTIVE OUTPUT SANDBOX\x1b[0m  \x1b[2m(Click logo for 3D Spin, Click any output line to select/edit!)\x1b[0m\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\r\n")
+
+        max_h = min(rows - 5, max(logo_h, len(info_lines)))
+        for r in range(max_h):
+            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
+            line_buf = f"  \x1b[1;36m{l_str}\x1b[0m"
+            if r < len(info_lines):
+                is_sel = (r == sel)
+                ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
+                bg = "\x1b[48;5;236m" if is_sel else ""
+                txt = info_lines[r][:max(10, cols - info_col - 4)]
+                if ":" in txt:
+                    k_p, v_p = txt.split(":", 1)
+                    line_buf += f"\x1b[{info_col}G{ptr}{bg}\x1b[1;36m{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
+                else:
+                    line_buf += f"\x1b[{info_col}G{ptr}{bg}\x1b[1;32m{txt}\x1b[0m"
+            out.append(line_buf + "\r\n")
+
+        out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/↑↓]\x1b[0m\x1b[48;5;235m Select \x1b[1;33m[Enter]\x1b[0m\x1b[48;5;235m Edit \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235m Move \x1b[1;35m[g]\x1b[0m\x1b[48;5;235m HandGrab \x1b[1;31m[l]\x1b[0m\x1b[48;5;235m Laser \x1b[1;36m[3]\x1b[0m\x1b[48;5;235m 3D \x1b[1;33m[1]\x1b[0m\x1b[48;5;235mSnake \x1b[1;33m[2]\x1b[0m\x1b[48;5;235mBreakout \x1b[1;33m[4]\x1b[0m\x1b[48;5;235mTetris \x1b[1;33m[5]\x1b[0m\x1b[48;5;235mDOOM \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.03)
+
+try:
+    enter_screen()
+    if category == "interact":
+        run_interact_sandbox()
+    elif category == "game":
+        if mode in ("snake",):
+            run_snake_game()
+        elif mode in ("breakout", "brick", "bricks", "pong"):
+            run_breakout_game()
+        elif mode in ("tetris", "blocks"):
+            run_tetris_game()
+        elif mode in ("doom", "raycaster", "3dmaze", "wolf", "dungeon"):
+            run_doom_game()
+        elif mode in ("flappy", "bird", "tux"):
+            run_flappy_game()
+        elif mode in ("life", "conway"):
+            run_life_game()
+        else:
+            run_snake_game()
+    else:
+        if mode in ("hand", "grab", "claw", "snatch"):
+            run_hand_fx()
+        elif mode in ("3d", "spin", "holo", "extrude", "cube"):
+            run_3d_fx()
+        elif mode in ("chomp", "eat", "pacman"):
+            run_chomp_fx()
+        elif mode in ("laser", "beam", "vaporize"):
+            run_laser_fx()
+        elif mode in ("gravity", "physics", "shatter", "fall"):
+            run_gravity_fx()
+        elif mode in ("matrix", "rain", "hacker"):
+            run_shader_fx("matrix")
+        elif mode in ("glitch", "cyberpunk", "crt"):
+            run_shader_fx("glitch")
+        elif mode in ("wave", "ripple", "flag"):
+            run_shader_fx("wave")
+        elif mode in ("fire", "flame", "burn"):
+            run_shader_fx("fire")
+        elif mode in ("rainbow", "prism", "rgb"):
+            run_shader_fx("rainbow")
+        else:
+            run_hand_fx()
+finally:
+    leave_screen()
+PYFXENGINE
+}
+
+run_ff_fx() {
+  local sub="${1:-}" arg2="${2:-}"
+  case "$sub" in
+    ""|tui|menu|studio)
+      tui_fx_studio
+      return $? ;;
+    list|ls)
+      echo "Available interactive Fastfetch effects ('ff fx <name>' or 'ff --fx <name>'):"
+      echo "  hand      Articulated logo hand reaches out and grabs/throws your system info lines"
+      echo "  3d        Interactive 3D extruded spinning logo with mouse-drag & arrow-key rotation"
+      echo "  chomp     Animated Pac-Man chomper charges out of the logo and eats your specs"
+      echo "  laser     Logo fires a 24-bit plasma laser beam that superheats & vaporizes output"
+      echo "  gravity   2D rigid-body particle physics (click/Space for shockwave, [r] magnet rewind)"
+      echo "  matrix    Matrix digital rain cascading & live-decoding your hardware specs"
+      echo "  glitch    Cyberpunk CRT scanline & RGB chromatic aberration glitching"
+      echo "  wave      60fps sine-wave flag ripple shader across logo & system info"
+      echo "  rainbow   60fps 24-bit diagonal HSV prism rainbow wave"
+      echo "  fire      Rising thermal plasma fire shader"
+      local cur_fx="off"
+      [ -s "$ACTIVE_FX_FILE" ] && cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
+      echo "Startup default effect: $cur_fx (change with 'ff fx set <name|off>')"
+      return 0 ;;
+    set|default|startup)
+      if [ -z "$arg2" ] || [ "$arg2" = "off" ] || [ "$arg2" = "none" ] || [ "$arg2" = "clear" ] || [ "$arg2" = "reset" ]; then
+        rm -f "$ACTIVE_FX_FILE" "$FAST_META" 2>/dev/null || true
+        echo "Default startup effect disabled (standard instant fastfetch)"
+      else
+        mkdir -p "$CONFIG_DIR"
+        printf '%s\n' "$arg2" > "$ACTIVE_FX_FILE"
+        rm -f "$FAST_META" 2>/dev/null || true
+        echo "Default startup effect set to '$arg2' (running 'ff' will now launch '$arg2'; use 'ff fx off' to reset)"
+      fi
+      return 0 ;;
+    off|none|clear|reset|disable)
+      rm -f "$ACTIVE_FX_FILE" "$FAST_META" 2>/dev/null || true
+      echo "Default startup effect disabled"
+      return 0 ;;
+    random|rand)
+      local -a fx_pool=(hand 3d chomp laser gravity matrix glitch wave rainbow fire)
+      sub="${fx_pool[$(( RANDOM % ${#fx_pool[@]} ))]}" ;;
+  esac
+  _ff_run_interactive_engine "fx" "$sub"
+}
+
+run_ff_game() {
+  local sub="${1:-}"
+  case "$sub" in
+    ""|tui|menu|arcade)
+      tui_fx_studio
+      return $? ;;
+    list|ls)
+      echo "Available playable games inside your Fastfetch logo area ('ff game <name>'):"
+      echo "  snake     Playable Snake inside the logo (press [u] to slither out and eat your system info!)"
+      echo "  breakout  Your actual Fastfetch logo becomes destructible bricks (move paddle with mouse/arrows)"
+      echo "  tetris    Full 7-tetromino colored block Tetris right inside the Fastfetch logo column"
+      echo "  doom      Real-time 60fps 3D First-Person Raycaster dungeon inside the logo area"
+      echo "  flappy    Flappy Logo/Tux inside the logo box alongside your system info"
+      echo "  life      Interactive Conway's Game of Life seeded by your logo & specs (click to paint cells)"
+      return 0 ;;
+    random|rand)
+      local -a g_pool=(snake breakout tetris doom flappy life)
+      sub="${g_pool[$(( RANDOM % ${#g_pool[@]} ))]}" ;;
+  esac
+  _ff_run_interactive_engine "game" "$sub"
+}
+
+run_ff_interact() {
+  _ff_run_interactive_engine "interact" "sandbox"
+}
+
 # ── Doctor (with --fix auto-repair) ─────────────────────────
 _doctor_nix_install() {
   local pkgs=("$@")
@@ -7709,6 +9636,40 @@ LOGO
  ________|   _/_  | |
 <__________\______)\__)
 LOGO
+
+  cat > "$LOGOS_DIR/hand" << 'LOGO'
+       _.-._
+     _| | | |
+    | | | | |
+    | | | | | _
+    |       |/ \
+    |        / /
+     \      / /
+      |    | /
+      |____|/
+LOGO
+
+  cat > "$LOGOS_DIR/cube3d" << 'LOGO'
+      +--------+
+     /        /|
+    /        / |
+   +--------+  |
+   |   +----+--+
+   |  /     | /
+   | /      |/
+   +--------+
+LOGO
+
+  cat > "$LOGOS_DIR/arcade" << 'LOGO'
+    .__________.
+    | [FAST]   |
+    | .______. |
+    | | >_   | |
+    | '------' |
+    |  (O) +   |
+    | /      \ |
+    |__________|
+LOGO
   ok "Custom logos installed in $LOGOS_DIR"
 }
 
@@ -7751,8 +9712,10 @@ _ff_complete() {
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
+    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list hand grab 3d spin chomp pacman laser gravity physics matrix glitch wave rainbow fire random set off" -- "$cur") ); return ;;
+    game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list snake breakout pong tetris doom raycaster flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --static --chafa --fps logo logo-only player os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --static --chafa --fps --fx --3d --hand --matrix --rainbow --glitch --gravity --game --interact logo logo-only player fx effect grab hand 3d chomp laser gravity matrix glitch wave rainbow fire game play arcade snake breakout tetris doom flappy interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -7990,6 +9953,25 @@ Fetch (areofyl/fetch 3D) & Neofetch Config Support:
   neofetch logo <name>  Set ascii_distro or image_source in ~/.config/neofetch/config.conf
   neofetch <mod> "<txt>" Edit print_info() in config.conf (e.g. neofetch cpu "butt" | auto)
   neofetch import [f]   Import ~/.config/neofetch/config.conf into Fastfetch (ff)
+
+Interactive Logo FX, 3D Extrusion, Arcade Games & Live Sandbox:
+  fx|effect [tui|name]  Open Arcade & FX Studio TUI or run a 60fps interactive effect:
+                        hand (logo hand grabs/throws output lines!), 3d (interactive 3D extruded
+                        spinning logo with mouse drag & arrow keys), chomp (Pac-Man eats output),
+                        laser (logo fires plasma laser at specs), gravity (2D particle physics +
+                        shockwaves), matrix, glitch, wave, rainbow, fire, random
+  fx set <name|off>     Set a persistent startup effect for 'ff' (or 'ff fx off' to reset)
+  grab|3d|chomp|laser|gravity|matrix|glitch|wave|rainbow|fire
+                        Direct shortcuts for any interactive logo effect
+  game|play|arcade [n]  Play a working 60fps game right inside your Fastfetch logo area:
+                        snake (press [u] to slither out of the logo and eat your system specs!),
+                        breakout (your logo IS the destructible brick level!),
+                        tetris (colored block Tetris in logo column),
+                        doom (3D first-person raycaster maze inside the logo!),
+                        flappy (Flappy Logo/Tux), life (Conway's Game of Life seeded by your output)
+  interact|sandbox|live Open your Fastfetch output as an interactive mouse & keyboard canvas
+                        (click/arrows to select lines, [Enter] in-place edit, [[/]] reorder,
+                        [g] summon Grabber Hand, [l] fire Laser, [3] 3D spin, [1-5] launch games)
 
 Modules & Profiles:
   module|variable|var   List all modules
@@ -9829,14 +11811,117 @@ tui_other_fetchers() {
   done
 }
 
+# ── TUI Arcade, Interactive Logo FX & 3D Studio (`G` in main TUI) ─
+tui_fx_studio() {
+  local sel=0 count=16 toast="" own_alt=0
+  if [ "$_ALT_ACTIVE" -eq 0 ]; then
+    _alt_enter
+    own_alt=1
+  else
+    printf '\033[2J\033[H'
+  fi
+  local -a fx_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "c" "d" "e" "f" "0")
+  while true; do
+    _cursor_hide
+    local cur_fx="off (instant standard)"
+    if [ -s "$ACTIVE_FX_FILE" ]; then
+      cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
+    fi
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_MAGENTA_B}${C_BOLD}Fastfetch Arcade, 3D & Interactive FX Studio${C_RST}"
+    _f_center "${C_DIM}Startup FX: ${C_YELLOW_B}${cur_fx}${C_DIM}  ([s] set selected as startup, [x] clear)${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_2col "$sel" 0 "1" "Hand Grabber FX"   8  "9" "Logo Snake Game"    "$C_YELLOW_B" "$C_CYAN_B"
+    _f_2col "$sel" 1 "2" "3D Extruded Spin"  9  "A" "Logo BrickBreaker"  "$C_YELLOW_B" "$C_CYAN_B"
+    _f_2col "$sel" 2 "3" "Pac-Man Chomper"   10 "B" "Logo Area Tetris"   "$C_YELLOW_B" "$C_CYAN_B"
+    _f_2col "$sel" 3 "4" "Logo Laser Beam"   11 "C" "3D DOOM Raycaster"  "$C_YELLOW_B" "$C_CYAN_B"
+    _f_2col "$sel" 4 "5" "Gravity Physics"   12 "D" "Flappy Logo Game"   "$C_YELLOW_B" "$C_CYAN_B"
+    _f_2col "$sel" 5 "6" "Matrix Rain"       13 "E" "Conway's Life"      "$C_YELLOW_B" "$C_CYAN_B"
+    _f_2col "$sel" 6 "7" "Cyber CRT Glitch"  14 "F" "Interactive Canvas" "$C_GREEN_B"  "$C_CYAN_B"
+    _f_2col "$sel" 7 "8" "Rainbow / Fire"    15 "0" "Back to Main Menu"  "$C_RED_B"    "$C_CYAN_B"
+    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[Click/Enter] Launch  [Arrows/Tab] Move  [s] Set Startup FX  [x] Disable Startup FX  [q] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    local act=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)
+        if [ "$sel" -lt 8 ]; then sel=$(( (sel - 1 + 8) % 8 )); else sel=$(( 8 + (sel - 8 - 1 + 8) % 8 )); fi
+        continue ;;
+      DOWN|j|J|WHEEL_DOWN)
+        if [ "$sel" -lt 8 ]; then sel=$(( (sel + 1) % 8 )); else sel=$(( 8 + (sel - 8 + 1) % 8 )); fi
+        continue ;;
+      LEFT|h)  [ "$sel" -ge 8 ] && sel=$(( sel - 8 )); continue ;;
+      RIGHT|l) [ "$sel" -lt 8 ] && sel=$(( sel + 8 )); continue ;;
+      TAB|SHIFT_TAB)
+        if [ "$sel" -lt 8 ]; then sel=$(( sel + 8 )); else sel=$(( sel - 8 )); fi
+        continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act="${fx_keys[$sel]}" ;;
+          esac
+        else
+          continue
+        fi ;;
+      s|S)
+        local -a fx_map=(hand 3d chomp laser gravity matrix glitch rainbow)
+        if [ "$sel" -lt 8 ]; then
+          run_ff_fx set "${fx_map[$sel]}" >/dev/null 2>&1 || true
+          toast="Set '${fx_map[$sel]}' as default startup effect for 'ff'!"
+        else
+          toast="Select an effect in the left column (1-8) to set as startup effect"
+        fi
+        continue ;;
+      x|X)
+        run_ff_fx off >/dev/null 2>&1 || true
+        toast="Cleared startup effect (standard instant 'ff' restored)"
+        continue ;;
+      ENTER) act="${fx_keys[$sel]}" ;;
+      MOUSE_RIGHT|q|Q|ESC) break ;;
+      *) act="$_KEY" ;;
+    esac
+
+    case "$act" in
+      1) _ff_run_interactive_engine "fx" "hand"; _alt_enter ;;
+      2) _ff_run_interactive_engine "fx" "3d"; _alt_enter ;;
+      3) _ff_run_interactive_engine "fx" "chomp"; _alt_enter ;;
+      4) _ff_run_interactive_engine "fx" "laser"; _alt_enter ;;
+      5) _ff_run_interactive_engine "fx" "gravity"; _alt_enter ;;
+      6) _ff_run_interactive_engine "fx" "matrix"; _alt_enter ;;
+      7) _ff_run_interactive_engine "fx" "glitch"; _alt_enter ;;
+      8) _ff_run_interactive_engine "fx" "rainbow"; _alt_enter ;;
+      9) _ff_run_interactive_engine "game" "snake"; _alt_enter ;;
+      a|A) _ff_run_interactive_engine "game" "breakout"; _alt_enter ;;
+      b|B) _ff_run_interactive_engine "game" "tetris"; _alt_enter ;;
+      c|C) _ff_run_interactive_engine "game" "doom"; _alt_enter ;;
+      d|D) _ff_run_interactive_engine "game" "flappy"; _alt_enter ;;
+      e|E) _ff_run_interactive_engine "game" "life"; _alt_enter ;;
+      f|F) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter ;;
+      0|q|Q) break ;;
+    esac
+  done
+  [ "$own_alt" -eq 1 ] && _alt_leave
+  _cursor_show
+  [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+}
+
 # ── Main 2-Column TUI Menu (Zero-Fork, Mouse, Cached, Alt-Screen) ─
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
-  # 2 columns x 8 rows (0..7 left column, 8..15 right column)
+  # 2 columns x 9 rows (0..8 left column, 9..17 right column)
   local sel=0 dirty=1 toast=""
   local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto"
-  local actions=("1" "2" "3" "4" "5" "p" "y" "0" "6" "7" "8" "9" "l" "n" "a" "f")
+  local actions=("1" "2" "3" "4" "5" "p" "y" "g" "0" "6" "7" "8" "9" "l" "n" "i" "a" "f")
 
   _alt_enter
   while true; do
@@ -9857,13 +11942,14 @@ tui_menu() {
     _f_center "${C_DIM}os: ${cur_os}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
     _frame_add ""
-    _f_2col "$sel" 0 "1" "Modules"          8  "6" "Images & Video"   "$C_GREEN_B"
-    _f_2col "$sel" 1 "2" "Logo"             9  "7" "Reset / Undo"     "$C_GREEN_B"
-    _f_2col "$sel" 2 "3" "OS Name"          10 "8" "Update"           "$C_GREEN_B"
-    _f_2col "$sel" 3 "4" "Colors & Themes"  11 "9" "Backup / Restore" "$C_GREEN_B"
-    _f_2col "$sel" 4 "5" "Status & Doctor"  12 "L" "Logo Gallery"     "$C_CYAN_B"
-    _f_2col "$sel" 5 "P" "Presets"          13 "N" "Fetch / Neofetch" "$C_MAGENTA_B" "$C_CYAN_B"
-    _f_2col "$sel" 6 "Y" "YouTube Search"   14 "A" "Help"             "$C_CYAN_B"    "$C_RED_B"
+    _f_2col "$sel" 0 "1" "Modules"          9  "6" "Images & Video"   "$C_GREEN_B"
+    _f_2col "$sel" 1 "2" "Logo"             10 "7" "Reset / Undo"     "$C_GREEN_B"
+    _f_2col "$sel" 2 "3" "OS Name"          11 "8" "Update"           "$C_GREEN_B"
+    _f_2col "$sel" 3 "4" "Colors & Themes"  12 "9" "Backup / Restore" "$C_GREEN_B"
+    _f_2col "$sel" 4 "5" "Status & Doctor"  13 "L" "Logo Gallery"     "$C_CYAN_B"
+    _f_2col "$sel" 5 "P" "Presets"          14 "N" "Fetch / Neofetch" "$C_MAGENTA_B" "$C_CYAN_B"
+    _f_2col "$sel" 6 "Y" "YouTube Search"   15 "I" "Live Output Edit" "$C_YELLOW_B"  "$C_RED_B"
+    _f_2col "$sel" 7 "G" "Arcade & 3D FX"   16 "A" "Help"             "$C_CYAN_B"    "$C_MAGENTA_B"
     _frame_add ""
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     local qb_row="$_FRAME_ROW"
@@ -9874,12 +11960,12 @@ tui_menu() {
     _hit_add "$qb_row" 50 59 "act:z"
     _f_row "  ${C_CYAN_B}[V]${C_RST}Preview  ${C_YELLOW_B}[S]${C_RST}QuickMod  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[E]${C_RST}Edit  ${C_GREEN_B}[Z]${C_RST}Undo"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _f_2col_box "$sel" 7 "0" "Exit" 15 "F" "Pay Respects" "$C_MAGENTA_B" "$C_RED_B"
+    _f_2col_box "$sel" 8 "0" "Exit" 17 "F" "Pay Respects" "$C_MAGENTA_B" "$C_RED_B"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/Arrows/Tab] Move  [Y] YouTube  [V] Preview  [0/q] Exit${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [G] Arcade & 3D FX  [I] Live Sandbox  [Y] YouTube  [0/q] Exit${C_RST}"
     fi
     _frame_flush
 
@@ -9889,32 +11975,32 @@ tui_menu() {
     case "$_KEY" in
       RESIZE) continue ;;
       UP|k|K|WHEEL_UP)
-        if [ "$sel" -lt 8 ]; then
-          sel=$(( (sel - 1 + 8) % 8 ))
+        if [ "$sel" -lt 9 ]; then
+          sel=$(( (sel - 1 + 9) % 9 ))
         else
-          sel=$(( 8 + (sel - 8 - 1 + 8) % 8 ))
+          sel=$(( 9 + (sel - 9 - 1 + 9) % 9 ))
         fi
         continue ;;
       DOWN|j|J|WHEEL_DOWN)
-        if [ "$sel" -lt 8 ]; then
-          sel=$(( (sel + 1) % 8 ))
+        if [ "$sel" -lt 9 ]; then
+          sel=$(( (sel + 1) % 9 ))
         else
-          sel=$(( 8 + (sel - 8 + 1) % 8 ))
+          sel=$(( 9 + (sel - 9 + 1) % 9 ))
         fi
         continue ;;
       LEFT|h)
-        [ "$sel" -ge 8 ] && sel=$(( sel - 8 ))
+        [ "$sel" -ge 9 ] && sel=$(( sel - 9 ))
         continue ;;
       RIGHT)
-        [ "$sel" -lt 8 ] && sel=$(( sel + 8 ))
+        [ "$sel" -lt 9 ] && sel=$(( sel + 9 ))
         continue ;;
       TAB|SHIFT_TAB)
-        if [ "$sel" -lt 8 ]; then sel=$(( sel + 8 )); else sel=$(( sel - 8 )); fi
+        if [ "$sel" -lt 9 ]; then sel=$(( sel + 9 )); else sel=$(( sel - 9 )); fi
         continue ;;
-      HOME|g)
+      HOME)
         sel=0; continue ;;
-      END|G)
-        sel=7; continue ;;
+      END)
+        sel=8; continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
@@ -9943,6 +12029,8 @@ tui_menu() {
       p|P) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
       l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
       y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
+      g|G) tui_fx_studio; dirty=1; printf '\033[2J\033[H' ;;
+      i|I) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
       n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
       s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H' ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
@@ -10669,6 +12757,45 @@ main() {
         *) echo "Unknown option: ${2:-}"; echo "Usage: ff update [check] [testing] [--force]" ;;
       esac ;;
     tui|interactive|menu) tui_menu ;;
+    studio|arcade) tui_fx_studio ;;
+    fx|effect|effects)
+      shift; run_ff_fx "$@" ;;
+    grab|hand|snatch)
+      run_ff_fx hand ;;
+    3d|spin|holo)
+      run_ff_fx 3d ;;
+    chomp|eat|pacman)
+      run_ff_fx chomp ;;
+    laser|beam)
+      run_ff_fx laser ;;
+    gravity|physics|shatter)
+      run_ff_fx gravity ;;
+    matrix)
+      run_ff_fx matrix ;;
+    glitch|cyberpunk)
+      run_ff_fx glitch ;;
+    wave|ripple)
+      run_ff_fx wave ;;
+    rainbow|prism)
+      run_ff_fx rainbow ;;
+    fire|flame)
+      run_ff_fx fire ;;
+    game|games|play)
+      shift; run_ff_game "$@" ;;
+    snake)
+      run_ff_game snake ;;
+    breakout|brick|pong)
+      run_ff_game breakout ;;
+    tetris)
+      run_ff_game tetris ;;
+    doom|raycaster|3dmaze)
+      run_ff_game doom ;;
+    flappy)
+      run_ff_game flappy ;;
+    life|conway)
+      run_ff_game life ;;
+    interact|sandbox|live)
+      run_ff_interact ;;
     gallery|browse|logos) gallery "${2:-}" ;;
     preset) apply_preset "${2:-}" ;;
     profile) manage_profile "${2:-}" "${3:-}" ;;

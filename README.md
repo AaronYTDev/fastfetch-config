@@ -8,17 +8,26 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 
 - Set the logo to a built-in ASCII art, a custom text file, an image (PNG, JPG, WebP, AVIF, HEIC, JXL, SVG, BMP, TIFF, ICO, etc.), an animated GIF/WebP/APNG, or a video of any length (MP4, WebM, MKV, MOV, AVI, etc.). Drop any of them straight into `~/.config/fastfetch/logos/` and pick them by name (extension optional), just like an ordinary `.txt` or `.png`.
 - Render media with native Kitty graphics automatically whenever you run `ff` in Kitty, Ghostty, WezTerm, Konsole, or Warp, or with `chafa` in any other terminal. Videos play right inside the Fastfetch logo area at up to 60fps in Kitty-compatible terminals (use `ff --fps <N>` to pick a target FPS), and `ff --audio` plays the video's audio in sync.
-- Search and browse YouTube videos interactively with `ff youtube search [query]` (or grab a URL directly with `ff youtube <url>` / `ff logo <url>`): click a video in the TUI, choose whether you want audio or not, and it downloads the video into `~/.config/fastfetch/logos/` named cleanly after the YouTube video's title, sets your OS name to the title, and sets your logo to the video.
+- Run interactive logo effects that physically interact with your Fastfetch output (`ff fx <name>` or `ff fx tui`):
+  - **Hand Grabber** (`ff grab` / `ff fx hand`): an animated articulated hand reaches out of your logo, grabs any line of your Fastfetch output that you click or pick with arrow keys, shakes it, yanks it straight into the logo, or throws it across the terminal.
+  - **Interactive 3D Extruded Logo** (`ff 3d` / `ff fx 3d`): turns your current Fastfetch logo into a real-time 3D extruded mesh next to your system info that you can rotate with mouse drag or arrow keys/WASD, zoom (`+`/`-`), adjust 3D depth (`[`/`]`), and shade with Neon, Gold, Matrix, or Classic shaders.
+  - **Pac-Man Chomper** (`ff chomp`), **Laser Cannon** (`ff laser`), **2D Gravity & Shockwave Physics** (`ff gravity`), **Matrix Digital Rain** (`ff matrix`), **Cyberpunk Glitch** (`ff glitch`), **3D Sine Wave** (`ff fx wave`), **60fps RGB Neon Wave** (`ff rainbow`), and **Doom Fire** (`ff fire`), plus persistent startup effects (`ff fx set <name|off>`).
+- Play working 60fps arcade games **right inside the Fastfetch logo area** while your real system info sits alongside it (`ff game <name>` or `ff game tui`):
+  - **Logo Snake** (`ff game snake` / `ff snake`): play Snake inside the logo box, or press `[u]` for **Unbounded Mode** to slither out of the logo and literally eat your CPU/GPU/RAM text for bonus points.
+  - **Logo Brick-Breaker** (`ff game breakout` / `ff breakout`): your actual Fastfetch logo characters become destructible colored bricks; bounce the ball with mouse or arrow keys.
+  - **Logo Tetris** (`ff game tetris`), **3D Raycaster Dungeon** (`ff game doom` - first-person 3D raycasted maze inside the logo area), **Flappy Logo** (`ff game flappy`), and **Conway's Game of Life** (`ff game life` - cellular automata seeded by your logo and system specs).
+- Interactive Live Output Sandbox (`ff interact` / `ff sandbox`): click any line of your live Fastfetch output (or use `↑`/`↓`) to edit that module's text in-place (`Enter`), reorder modules live (`[`/`]`), delete/undo (`x`/`z`), summon the Grabber Hand (`g`) or Laser (`l`) on that line, or jump straight into 3D spin (`3`) or games (`1`-`5`).
+- Search and browse YouTube videos interactively with `ff youtube search [query]` (or grab a URL directly with `ff youtube <url>` / `ff logo <url>`): click a video in the TUI, choose whether you want audio or not, and it downloads the video into `~/.config/fastfetch/logos/` named cleanly after the YouTube video's title, sets your OS name to the title, and sets your logo to the video. Also bypasses YouTube's "Sign in to confirm you're not a bot" blocks automatically via browser cookie detection (`--cookies-from-browser` or `FF_YT_BROWSER`), mobile client extraction, and an automatic Piped/Invidious fallback.
 - Quick-edit any module with a single command: `ff cpu "butt"`, `ff gpu "RTX 9090"`, `ff ram "64TB"`, `ff host "toaster"`, plus `auto`, `off`, and `on` (e.g. `ff cpu auto` restores real detection).
 - Built-in `fetch` (`areofyl/fetch` 3D spinning logos) and `neofetch` config support: run `fetch tui` or `fetch gallery` to preview logos spinning live in 3D and edit `~/.config/fetch/config` & `~/.config/fetch/logo.txt`, and run `neofetch tui` or `neofetch gallery` (or `neofetch cpu "butt"`) to edit `~/.config/neofetch/config.conf` directly (plain `fetch` and `neofetch` still run your real installed binaries transparently).
 - Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
 - Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
-- Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `pfetch`, `neofetch`, `hardware`, `server`, `full`).
+- Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `pfetch`, `neofetch`, `hardware`, `server`, `full`, `logo-only`).
 - Recolor the logo by slot, with 175+ named colors (plus hex, ANSI codes, 24-bit swatches, and 12 themes like `nord`, `catppuccin`, `dracula`, `gruvbox`, `tokyonight`, `everforest`, `kanagawa`).
 - Tweak display separators, key colors, compact mode, and save/load full named config profiles.
 - Back up, diff, undo, edit, export, import, benchmark (`ff bench`), auto-repair (`ff doctor --fix`), and reset the config (even with JSONC comments).
 - Browse fastfetch's built-in and custom logos in a cached gallery, flip through full-color previews with mouse clicks, scroll wheel, or arrow keys, test themes live, and apply one.
-- A fast, flicker-free alternate-screen TUI with full mouse click & scroll wheel support, arrow key navigation, Quick Module Editor, YouTube Search, Fetch/Neofetch hub, live preview sandbox (with live video/audio playback), interactive status hub, and number/letter hotkeys.
+- A fast, flicker-free alternate-screen TUI with full mouse click & scroll wheel support, arrow key navigation, Arcade & 3D FX Studio (`G`), Live Output Sandbox (`I`), Quick Module Editor (`S`), YouTube Search (`Y`), Fetch/Neofetch hub (`N`), live preview sandbox (with live video/audio playback), interactive status hub, and number/letter hotkeys.
 
 ## Support (or lack of it)
 
@@ -29,7 +38,8 @@ Works best on Arch Linux and Arch-based distros (CachyOS, EndeavourOS, and frien
 - bash
 - fastfetch
 - jq
-- for image/GIF/video logos: chafa, ImageMagick, ffmpeg (videos), and python3 (60fps Kitty video streaming)
+- python3 (for interactive 3D/hand/physics FX, arcade games inside the logo, and 60fps Kitty video streaming)
+- for image/GIF/video logos: chafa, ImageMagick, and ffmpeg (videos)
 - optional: `yt-dlp` for `ff youtube <url>`
 
 The installer tries to grab whatever's missing with your package manager (including Nix on NixOS). If it can't tell what distro you're on, it tells you what to install by hand.
@@ -66,6 +76,24 @@ Run `ff` on its own and you just get fastfetch. Any arguments you hand it go str
 
 ```
 ff tui                   # open the menu (mouse click/scroll, arrow keys, or hotkeys)
+ff studio                # open the Arcade, 3D & Interactive FX Studio TUI (or press G in ff tui)
+ff grab                  # Hand Grabber FX: reaches out of the logo to grab/yank/throw output text!
+ff 3d                    # Interactive 3D Extruded Logo (drag with mouse or arrow keys/WASD to spin)
+ff fx chomp              # Pac-Man chomps through your Fastfetch hardware specs
+ff fx laser              # Logo fires a plasma laser beam that vaporizes output lines
+ff fx gravity            # 2D rigid-body physics: logo & specs crumble with click shockwaves
+ff fx matrix             # Matrix digital katakana rain streaming over your logo & output
+ff fx glitch             # Cyberpunk VHS RGB-split glitch & hex corruption
+ff fx rainbow            # 60fps diagonal 24-bit RGB neon plasma wave
+ff fx fire               # Doom-style rising thermal flames burning underneath your logo
+ff fx set 3d             # run an interactive effect automatically every time you type `ff` (`off` to clear)
+ff game snake            # play Snake inside the logo area (`[u]` slithers out to eat your system info!)
+ff game breakout         # Brick-Breaker where your actual logo characters are destructible bricks
+ff game tetris           # play Tetris inside the Fastfetch logo box next to your specs
+ff game doom             # 3D first-person raycaster dungeon right inside the Fastfetch logo area
+ff game flappy           # play Flappy Bird through ASCII pipes inside the logo box
+ff game life             # Conway's Game of Life seeded by your logo & system info
+ff interact              # Live Output Sandbox: click/select any output line to edit, reorder, or zap it
 ff logo arch             # use a built-in logo
 ff logo random           # roll a random built-in logo
 ff logo ~/pic.webp       # use any image (png/jpg/webp/avif/heic/svg/...)
