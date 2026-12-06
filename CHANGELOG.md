@@ -2,6 +2,14 @@
 
 Not the world's most organized changelog, but here's roughly what changed.
 
+## V1.7.5
+
+Big media upgrade: videos no longer cut off early, you can play audio with them now, and `~/.config/fastfetch/logos/` treats every file type the same.
+
+- Unlimited-length video playback: fixed videos cutting off and looping after 5-9 seconds (removed the old 10s/60-frame cutoffs and bumped cache keys so old truncated caches don't stick around). Any video longer than 8 seconds now streams live right inside the Fastfetch logo area with a sliding-window `ffmpeg` buffer (<300KB temp usage, starts almost instantly even for multi-hour videos) using high-res `kitten icat` in Kitty or compact `chafa` in other terminals.
+- Added `ff --audio` (and `ff video play --audio`): plays the video's audio track in sync with the logo animation using whichever player you already have (`ffplay`, `mpv`, `cvlc`, `paplay`, `pw-play`, `aplay`, or `afplay` on macOS), keeps frames paced to wall-clock time so A/V stays synced, and stops cleanly on any keypress or Ctrl+C. `ff doctor` checks audio player readiness too.
+- Drop any file into `~/.config/fastfetch/logos/` and use it just like a normal `.txt` or `.png`: `.txt`, `.png`, `.jpg`, `.webp`, `.gif`, `.apng`, `.avif`, `.heic`, `.jxl`, `.svg`, `.mp4`, `.webm`, `.mkv`, `.mov`, etc. all work by filename or without the extension (`ff logo myclip`, `ff video myclip`, `ff kitty mypic`), show up with `[txt]`/`[img]`/`[gif]`/`[vid]` tags in `ff list-logos` and the TUI Logo menu, preview cleanly in the Custom Gallery and Live Preview (instant poster preview on long videos so flipping never stalls), and autocomplete in bash.
+
 ## V1.7.1
 
 Got tired of hammering number keys and watching the terminal flicker, so this update mostly makes the TUI nicer to use and fixes a pile of bugs.

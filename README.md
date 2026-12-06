@@ -6,8 +6,8 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 
 ## What it can do
 
-- Set the logo to a built-in ASCII art, a custom text file, an image (PNG, JPG, WebP, AVIF, HEIC, JXL, SVG, BMP, TIFF, ICO, etc.), an animated GIF/WebP/APNG, or a video (MP4, WebM, MKV, MOV, AVI, etc.).
-- Render media with native Kitty graphics (`kitty-icat`, `kitty-direct`, `kitty`) automatically whenever you run `ff` in Kitty, Ghostty, WezTerm, Konsole, or Warp, or with `chafa` in any other terminal. Animated GIFs, animated WebPs, and videos play right inside the Fastfetch logo area on plain `ff`.
+- Set the logo to a built-in ASCII art, a custom text file, an image (PNG, JPG, WebP, AVIF, HEIC, JXL, SVG, BMP, TIFF, ICO, etc.), an animated GIF/WebP/APNG, or a video of any length (MP4, WebM, MKV, MOV, AVI, etc.). Drop any of them straight into `~/.config/fastfetch/logos/` and pick them by name (extension optional), just like an ordinary `.txt` or `.png`.
+- Render media with native Kitty graphics (`kitty-icat`, `kitty-direct`, `kitty`) automatically whenever you run `ff` in Kitty, Ghostty, WezTerm, Konsole, or Warp, or with `chafa` in any other terminal. Animated GIFs, animated WebPs, and videos of any length play right inside the Fastfetch logo area on plain `ff`, and `ff --audio` plays the video's audio along with it.
 - Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
 - Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
 - Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
@@ -66,8 +66,10 @@ ff logo arch             # use a built-in logo
 ff logo random           # roll a random built-in logo
 ff logo ~/pic.webp       # use any image (png/jpg/webp/avif/heic/svg/...)
 ff logo ~/anim.gif       # put an animated GIF in the logo area (just run `ff`)
-ff video ~/clip.mp4      # put a looping video in the logo area (mp4/webm/mkv/mov)
+ff video ~/clip.mp4      # put a video of any length in the logo area (mp4/webm/mkv/mov)
+ff --audio               # run fastfetch and play audio along with your video logo
 ff --static              # render a GIF/video logo as a single static frame
+ff logo myclip           # pick any file in ~/.config/fastfetch/logos/ (extension optional)
 ff kitty on              # enable native Kitty image rendering
 ff logo fit              # re-fit the logo to this terminal
 ff logo position top     # move logo to left, top, or right

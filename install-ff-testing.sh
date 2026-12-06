@@ -971,7 +971,22 @@ _is_animated_media() {
   return 1
 }
 
-# Convert videos (to cached palette-optimized GIF) or exotic images/WebP (to cached PNG/GIF)
+# Return integer duration in seconds for a video file (999 if unknown, so long streaming is used safely)
+_video_duration_sec() {
+  local f="$1" dur=""
+  [ -f "$f" ] || { echo 0; return 1; }
+  if command -v ffprobe &>/dev/null; then
+    dur=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$f" 2>/dev/null \
+      | awk '{ if ($1 + 0 > 0) printf "%d", int($1 + 0.5) }' || true)
+  fi
+  if is_numeric "${dur:-}" && [ "$dur" -gt 0 ]; then
+    echo "$dur"
+  else
+    echo 999
+  fi
+}
+
+# Convert short videos (<=25s -> full cached palette-optimized GIF) or exotic images/WebP (-> cached PNG)
 # so every format works cleanly with Fastfetch & Kitty icat / chafa.
 _prepare_media_for_fastfetch() {
   local src="$1" target="${2:-chafa}" mode="${3:-auto}"
@@ -992,7 +1007,7 @@ _prepare_media_for_fastfetch() {
     fi
   }
 
-  # 1. Video files -> animated GIF (for Kitty icat) or static PNG poster (for --static / chafa)
+  # 1. Video files -> full animated GIF (for short <=8s Kitty icat clips) or static PNG poster
   if is_video_ext "$src"; then
     command -v ffmpeg &>/dev/null || { echo "$src"; return 1; }
     mkdir -p "$cache_root"
@@ -1005,12 +1020,12 @@ _prepare_media_for_fastfetch() {
       echo "$out"
       return 0
     else
-      out="$cache_root/${safe_base}_${mtime}_${fsize}_anim.gif"
+      out="$cache_root/${safe_base}_${mtime}_${fsize}_full.gif"
       if [ ! -s "$out" ]; then
         _prune_media_cache
         echo -e "${C_DIM}Preparing video logo for Kitty (cached after first run)...${C_RST}" >&2
-        ffmpeg -v error -y -t 10 -i "$src" \
-          -vf "fps=15,scale='min(480,iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+        ffmpeg -v error -y -i "$src" \
+          -vf "fps=15,scale='min(420,iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
           -loop 0 "$out" 2>/dev/null || { rm -f "$out"; echo "$src"; return 1; }
       fi
       echo "$out"
@@ -1160,11 +1175,68 @@ _set_logo_type() {
   set_logo_fit
 }
 
+# Resolve any logo file path, filename in ~/.config/fastfetch/logos/, or stem match
+# (so any .txt, .png, .webp, .gif, .mp4, etc. in ~/.config/fastfetch/logos/ works seamlessly)
+_resolve_logo_file() {
+  local raw="${1:-}" allow_stem="${2:-1}" p=""
+  p=$(_expand_path "$raw")
+  [ -z "$p" ] && return 1
+  if [ -f "$p" ]; then
+    printf '%s' "$p"
+    return 0
+  fi
+  if [ -f "$LOGOS_DIR/$p" ]; then
+    printf '%s' "$LOGOS_DIR/$p"
+    return 0
+  fi
+  local base=""
+  base=$(basename "$p")
+  if [ -n "$base" ] && [ -f "$LOGOS_DIR/$base" ]; then
+    printf '%s' "$LOGOS_DIR/$base"
+    return 0
+  fi
+  # Optional stem lookup in $LOGOS_DIR (e.g. `ff logo clip` finds `$LOGOS_DIR/clip.mp4`)
+  # Skip stem lookup if the exact name is a known built-in logo so `ff logo arch` stays built-in.
+  if [ "$allow_stem" -eq 1 ] && [[ "$p" != */* ]] && [ -d "$LOGOS_DIR" ]; then
+    local is_bi=0
+    if [ -f "$LOGOS_CACHE" ] && grep -Fxq "$p" "$LOGOS_CACHE" 2>/dev/null; then
+      is_bi=1
+    fi
+    if [ "$is_bi" -eq 0 ]; then
+      local cand=""
+      shopt -s nullglob
+      for cand in "$LOGOS_DIR/${p}".*; do
+        if [ -f "$cand" ]; then
+          shopt -u nullglob
+          printf '%s' "$cand"
+          return 0
+        fi
+      done
+      shopt -u nullglob
+    fi
+  fi
+  return 1
+}
+
+# Short human tag for any custom logo file in ~/.config/fastfetch/logos/
+_logo_kind_tag() {
+  local f="$1"
+  if is_video_ext "$f"; then
+    echo "vid"
+  elif is_gif_ext "$f"; then
+    echo "gif"
+  elif is_image_ext "$f"; then
+    echo "img"
+  else
+    echo "txt"
+  fi
+}
+
 copy_logo_into_dir() {
   mkdir -p "$LOGOS_DIR"
-  local src; src=$(_expand_path "$1")
+  local src=""
+  src=$(_resolve_logo_file "$1" 1) || { echo "File not found: $1" >&2; return 1; }
   local dest="$LOGOS_DIR/$(basename "$src")"
-  [ -f "$src" ] || { echo "File not found: $src" >&2; return 1; }
   [ "$src" -ef "$dest" ] || cp -f "$src" "$dest" || { echo "Could not copy $src" >&2; return 1; }
   echo "$dest"
 }
@@ -1220,7 +1292,7 @@ set_logo_type_by_ext() {
       if ! command -v ffmpeg &>/dev/null; then
         warn "ffmpeg is needed to play video logos (run 'ff doctor --fix' on NixOS or install ffmpeg)"
       else
-        info "Run 'ff' to play the video right in the logo area (or 'ff --static' for a single frame)."
+        info "Run 'ff' to play the video right in the logo area ('ff --audio' for sound, 'ff --static' for a single frame)."
       fi
     elif _is_animated_media "$path"; then
       echo "Animated logo set ($preferred): $label"
@@ -1239,18 +1311,17 @@ set_logo() {
   local preferred="${2:-}"
   [ -z "$name" ] && { echo "Canceled (no logo specified)"; return 0; }
 
+  local resolved=""
   if [ "$name" = "auto" ]; then
     jq_apply '.logo.type = "auto" | .logo.source = "" | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to auto-detection"
   elif [ "$name" = "none" ]; then
     jq_apply '.logo.type = "none" | .logo.source = ""'
     echo "Logo hidden (type: none)"
-  elif [ -f "$name" ]; then
-    local logo_path
-    logo_path=$(copy_logo_into_dir "$name") || return 1
+  elif resolved=$(_resolve_logo_file "$name" 1); then
+    local logo_path=""
+    logo_path=$(copy_logo_into_dir "$resolved") || return 1
     set_logo_type_by_ext "$logo_path" "$name" "$preferred"
-  elif [ -f "$LOGOS_DIR/$name" ]; then
-    set_logo_type_by_ext "$LOGOS_DIR/$name" "$name" "$preferred"
   else
     jq_apply --arg s "$name" '.logo.type = "builtin" | .logo.source = $s | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to built-in: $name"
@@ -1389,6 +1460,11 @@ logo_fit_dims() {
     IFS=$'\t' read -r ct cs < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
     [ -z "$t" ] && t="$ct"
     [ -z "$src" ] && src="$cs"
+  fi
+  if [ -n "$src" ]; then
+    local _rsrc=""
+    _rsrc=$(_resolve_logo_file "$src" 1 2>/dev/null || true)
+    [ -n "$_rsrc" ] && src="$_rsrc"
   fi
   is_image_type "$t" || return 1
 
@@ -1590,14 +1666,15 @@ set_logo_fit() {
 
 # Fast single-jq hot-path launcher for `ff`
 auto_fit_and_run() {
-  local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled="" play_src=""
-  local force_static=0 force_chafa=0 has_logo_override=0
+  local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled="" play_src="" resolved=""
+  local force_static=0 force_chafa=0 play_audio=0 has_logo_override=0
   local -a pass_args=()
   local arg=""
   for arg in "$@"; do
     case "$arg" in
       --static) force_static=1 ;;
       --chafa)  force_chafa=1 ;;
+      --audio)  play_audio=1 ;;
       --logo|--logo-type|--logo-type=*|--logo=*|-l)
         has_logo_override=1
         pass_args+=("$arg") ;;
@@ -1608,15 +1685,36 @@ auto_fit_and_run() {
   IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
   eff_t="${FF_RUNTIME_LOGO_TYPE:-$t}"
   [ "$force_chafa" -eq 1 ] && is_image_type "$eff_t" && eff_t="chafa"
-  if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
-    src="$LOGOS_DIR/$(basename "$src")"
+  if [ -n "$src" ] && resolved=$(_resolve_logo_file "$src" 1); then
+    src="$resolved"
   fi
 
   local -a extra=()
   if [ -t 1 ] && [ "$has_logo_override" -eq 0 ]; then
     if is_image_type "$eff_t" && [ -n "$src" ] && [ -f "$src" ]; then
-      # If the logo is animated (GIF, animated WebP, APNG, or video) in a non-Kitty terminal,
-      # render it animated right inside Fastfetch's logo area next to your system info!
+      # Videos with --audio (any length) or videos >8s:
+      # stream LIVE with sliding-window ffmpeg (<300KB temp usage, instant startup, full length, synced audio).
+      if [ "$force_static" -eq 0 ] && [ -t 0 ] && is_video_ext "$src"; then
+        if [ "$play_audio" -eq 1 ]; then
+          local v_mode="chafa"
+          [ "$eff_t" = "kitty-icat" ] && v_mode="kitty"
+          if _stream_video_in_logo_area "$src" "$v_mode" 1 "${pass_args[@]}"; then
+            return 0
+          fi
+        else
+          local vdur=999
+          vdur=$(_video_duration_sec "$src")
+          if [ "$vdur" -gt 8 ]; then
+            local v_mode="chafa"
+            [ "$eff_t" = "kitty-icat" ] && v_mode="kitty"
+            if _stream_video_in_logo_area "$src" "$v_mode" 0 "${pass_args[@]}"; then
+              return 0
+            fi
+          fi
+        fi
+      fi
+      # Short animated media (GIF, animated WebP, APNG, or <=8s video) in non-Kitty terminals:
+      # render cached chafa frames side-by-side right inside Fastfetch's logo area!
       if [ "$eff_t" != "kitty-icat" ] && [ "$force_static" -eq 0 ] && [ -t 0 ] && _is_animated_media "$src"; then
         if _render_gif_in_logo_area "$src" "${pass_args[@]}"; then
           return 0
@@ -1831,12 +1929,12 @@ set_kitty() {
 }
 
 set_gif() {
-  local path; path=$(_expand_path "${1:-}")
-  [ -z "$path" ] && { echo "Usage: fastfetch-config gif <file.gif|play [file.gif]>"; return 1; }
-  if [ ! -f "$path" ] && [ -f "$LOGOS_DIR/$path" ]; then
-    path="$LOGOS_DIR/$path"
+  local raw="${1:-}" path=""
+  [ -z "$raw" ] && { echo "Usage: fastfetch-config gif <file|play [--audio] [file]>"; return 1; }
+  if ! path=$(_resolve_logo_file "$raw" 1); then
+    echo "File not found: $raw"
+    return 1
   fi
-  [ -f "$path" ] || { echo "File not found: $path"; return 1; }
   local preferred=""
   if in_kitty; then
     preferred=$(_best_kitty_type "$path")
@@ -1916,7 +2014,7 @@ _render_gif_in_logo_area() {
   mtime=$(stat_mtime "$src")
   fsize=$(wc -c < "$src" 2>/dev/null | tr -d '[:space:]' || echo 0)
   safe_base=$(basename "$src" | tr -cd 'a-zA-Z0-9._-')
-  cache_dir="$gif_cache_root/${safe_base}_${mtime}_${fsize}_${bw}x${bh}"
+  cache_dir="$gif_cache_root/${safe_base}_${mtime}_${fsize}_${bw}x${bh}_v2"
 
   if [ ! -f "$cache_dir/.ready" ]; then
     mkdir -p "$gif_cache_root"
@@ -1929,8 +2027,8 @@ _render_gif_in_logo_area() {
     mkdir -p "$cache_dir"
 
     if is_video_ext "$src"; then
-      # Extract up to 10s @ 12fps from video
-      if ! ffmpeg -v error -y -t 10 -i "$src" -vf "fps=12,scale='min(320,iw)':-1:flags=lanczos" "$cache_dir/raw_%04d.png" 2>/dev/null; then
+      # Extract full short video @ 12fps (>8s videos use live streaming instead)
+      if ! ffmpeg -v error -y -i "$src" -vf "fps=12,scale='min(320,iw)':-1:flags=lanczos" "$cache_dir/raw_%04d.png" 2>/dev/null; then
         rm -rf "$cache_dir"
         return 1
       fi
@@ -1943,15 +2041,15 @@ _render_gif_in_logo_area() {
     else
       local extracted=0
       if [ -n "$im_cmd" ]; then
-        if "$im_cmd" "${src}[0-59]" -coalesce "$cache_dir/raw_%04d.png" 2>/dev/null; then
+        if "$im_cmd" "${src}[0-299]" -coalesce "$cache_dir/raw_%04d.png" 2>/dev/null; then
           extracted=1
           if [ -n "$id_cmd" ]; then
-            $id_cmd -format '%T\n' "${src}[0-59]" 2>/dev/null > "$cache_dir/delays.txt" || true
+            $id_cmd -format '%T\n' "${src}[0-299]" 2>/dev/null > "$cache_dir/delays.txt" || true
           fi
         fi
       fi
       if [ "$extracted" -eq 0 ] && [ "$has_ffmpeg" -eq 1 ]; then
-        if ffmpeg -v error -y -t 10 -i "$src" -vf "fps=12" "$cache_dir/raw_%04d.png" 2>/dev/null; then
+        if ffmpeg -v error -y -i "$src" -vf "fps=12" "$cache_dir/raw_%04d.png" 2>/dev/null; then
           extracted=1
         fi
       fi
@@ -2078,19 +2176,411 @@ _render_gif_in_logo_area() {
   return 0
 }
 
-play_gif_fetch() {
-  local src; src=$(_expand_path "${1:-}")
-  if [ -z "$src" ]; then
-    src=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+# Audio playback helpers for `ff --audio` (supports ffplay, mpv, cvlc, paplay, pw-play, aplay, afplay)
+FF_AUDIO_PIDS=()
+
+_video_has_audio() {
+  local src="$1"
+  command -v ffprobe &>/dev/null || return 0
+  local has=""
+  has=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$src" 2>/dev/null | head -n 1 || true)
+  [ -n "$has" ]
+}
+
+_detect_audio_player() {
+  if command -v ffplay &>/dev/null; then echo "ffplay"; return 0; fi
+  if command -v mpv &>/dev/null; then echo "mpv"; return 0; fi
+  if command -v cvlc &>/dev/null; then echo "cvlc"; return 0; fi
+  if command -v ffmpeg &>/dev/null; then
+    if command -v paplay &>/dev/null; then echo "paplay"; return 0; fi
+    if command -v pw-play &>/dev/null; then echo "pw-play"; return 0; fi
+    if command -v aplay &>/dev/null; then echo "aplay"; return 0; fi
   fi
-  if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
-    src="$LOGOS_DIR/$(basename "$src")"
+  if command -v afplay &>/dev/null; then echo "afplay"; return 0; fi
+  return 1
+}
+
+_now_ms() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    local t="$EPOCHREALTIME"
+    local s="${t%%.*}" us="${t#*.}"
+    us="${us}000"
+    printf '%s%s' "$s" "${us:0:3}"
+  else
+    echo 0
+  fi
+}
+
+_start_video_audio() {
+  local src="$1" sdir="$2" player=""
+  FF_AUDIO_PIDS=()
+  _video_has_audio "$src" || return 1
+  player=$(_detect_audio_player 2>/dev/null || true)
+  [ -z "$player" ] && return 2
+  case "$player" in
+    ffplay)
+      ffplay -nodisp -vn -loglevel quiet -loop 0 "$src" </dev/null >/dev/null 2>&1 &
+      FF_AUDIO_PIDS+=($!) ;;
+    mpv)
+      mpv --no-video --loop-file=inf --really-quiet --no-terminal "$src" </dev/null >/dev/null 2>&1 &
+      FF_AUDIO_PIDS+=($!) ;;
+    cvlc)
+      cvlc --no-video --loop --quiet "$src" </dev/null >/dev/null 2>&1 &
+      FF_AUDIO_PIDS+=($!) ;;
+    paplay|pw-play|aplay)
+      local fifo="$sdir/audio.pcm"
+      rm -f "$fifo" 2>/dev/null || true
+      mkfifo "$fifo" 2>/dev/null || return 2
+      ffmpeg -v error -nostdin -stream_loop -1 -i "$src" -vn -f s16le -acodec pcm_s16le -ar 44100 -ac 2 - >"$fifo" 2>/dev/null &
+      FF_AUDIO_PIDS+=($!)
+      case "$player" in
+        paplay)  paplay --raw --format=s16le --rate=44100 --channels=2 "$fifo" </dev/null >/dev/null 2>&1 & ;;
+        pw-play) pw-play --raw --format=s16 --rate=44100 --channels=2 "$fifo" </dev/null >/dev/null 2>&1 & ;;
+        aplay)   aplay -q -f S16_LE -r 44100 -c 2 -t raw "$fifo" </dev/null >/dev/null 2>&1 & ;;
+      esac
+      FF_AUDIO_PIDS+=($!) ;;
+    afplay)
+      (
+        _ap=0
+        trap 'kill "$_ap" 2>/dev/null || true; exit 0' TERM INT
+        while true; do
+          afplay "$src" </dev/null >/dev/null 2>&1 &
+          _ap=$!
+          wait "$_ap" 2>/dev/null || break
+        done
+      ) &
+      FF_AUDIO_PIDS+=($!) ;;
+  esac
+  return 0
+}
+
+_stop_video_audio() {
+  local pid=""
+  for pid in "${FF_AUDIO_PIDS[@]}"; do
+    [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
+  done
+  for pid in "${FF_AUDIO_PIDS[@]}"; do
+    [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
+  done
+  FF_AUDIO_PIDS=()
+}
+
+# Stream a video of ANY length (seconds to hours!) live right inside Fastfetch's logo area
+# with sliding-window ffmpeg backpressure (<300KB temp usage, <0.3s startup, full loop, optional audio).
+# render_mode: "kitty" (high-res kitten icat overlay) or "chafa" (any terminal).
+# play_audio: 1 to play synced audio track alongside the video, 0 for muted.
+_stream_video_in_logo_area() {
+  local src="$1" render_mode="${2:-chafa}" play_audio="${3:-0}"
+  shift 3 2>/dev/null || shift $#
+  command -v ffmpeg &>/dev/null || return 1
+  if [ "$render_mode" = "kitty" ]; then
+    has_kitten || render_mode="chafa"
+  fi
+  if [ "$render_mode" = "chafa" ]; then
+    command -v chafa &>/dev/null || return 1
+  fi
+
+  local cols="" lines="" info_w="" cw="" ch="" bw="" bh=""
+  cols=$(tput cols 2>/dev/null || echo 100)
+  lines=$(tput lines 2>/dev/null || echo 30)
+
+  local -a info_lines=()
+  local line=""
+  while IFS= read -r line; do
+    info_lines+=("$line")
+  done < <(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false "$@" 2>/dev/null)
+  local n_info=${#info_lines[@]}
+
+  info_w=$(printf '%s\n' "${info_lines[@]}" \
+    | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); if (length($0) > m) m = length($0) } END { print m+0 }')
+  [ "${info_w:-0}" -lt 20 ] && info_w=40
+
+  local pos="" pad_top="0" pad_left="0" pad_right="4" cfg_w="" cfg_h=""
+  IFS=$'\t' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
+    jq_read -r '[.logo.position // "left", (.logo.padding.top // 0 | tostring), (.logo.padding.left // 0 | tostring), (.logo.padding.right // 4 | tostring), (.logo.width // "" | tostring), (.logo.height // "" | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'left\t0\t0\t4\t\t'
+  )
+  [ -z "$pos" ] && pos="left"
+  is_numeric "$pad_top" || pad_top=0
+  is_numeric "$pad_left" || pad_left=0
+  is_numeric "$pad_right" || pad_right=4
+
+  if [ "$render_mode" = "kitty" ]; then
+    if [ "$pos" = "top" ]; then
+      cw=$(( cols - pad_left - 2 ))
+      [ "$cw" -lt 16 ] && cw=16; [ "$cw" -gt 64 ] && cw=64
+      ch=$(( lines - n_info - 5 ))
+      [ "$ch" -lt 8 ] && ch=8;   [ "$ch" -gt 28 ] && ch=28
+    else
+      cw=$(( cols - info_w - pad_left - pad_right - 2 ))
+      [ "$cw" -lt 16 ] && cw=16; [ "$cw" -gt 64 ] && cw=64
+      ch=$(( lines - pad_top - 4 ))
+      [ "$ch" -lt 8 ] && ch=8;   [ "$ch" -gt 34 ] && ch=34
+    fi
+  else
+    # Compact ~82% box for chafa
+    if [ "$pos" = "top" ]; then
+      cw=$(( (cols - pad_left - 2) * 82 / 100 ))
+      [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 48 ] && cw=48
+      ch=$(( (lines - n_info - 5) * 82 / 100 ))
+      [ "$ch" -lt 6 ] && ch=6;   [ "$ch" -gt 20 ] && ch=20
+    else
+      cw=$(( (cols - info_w - pad_left - pad_right - 2) * 82 / 100 ))
+      [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 44 ] && cw=44
+      ch=$(( (lines - pad_top - 4) * 82 / 100 ))
+      [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 24 ] && ch=24
+    fi
+  fi
+  if is_numeric "$cfg_w" && [ "$cfg_w" -lt "$cw" ]; then cw="$cfg_w"; fi
+  if is_numeric "$cfg_h" && [ "$cfg_h" -lt "$ch" ]; then ch="$cfg_h"; fi
+  read -r bw bh < <(_calc_image_box "$src" "$cw" "$ch")
+
+  local total_h=0 info_col=$(( pad_left + bw + pad_right + 1 ))
+  local left_pad_str=""
+  [ "$pad_left" -gt 0 ] && printf -v left_pad_str '%*s' "$pad_left" ""
+  if [ "$pos" = "top" ]; then
+    total_h=$(( pad_top + bh + 1 + n_info ))
+  else
+    local logo_h=$(( pad_top + bh ))
+    total_h=$(( logo_h > n_info ? logo_h : n_info ))
+  fi
+
+  local stream_dir=""
+  stream_dir=$(mktemp -d "${TMPDIR:-/tmp}/ff-vid.XXXXXX") || return 1
+
+  # Reserve output block once so terminal scrolls before we anchor cursor coordinates
+  local i=0
+  for ((i = 0; i <= total_h; i++)); do printf '\n'; done
+  printf '\033[%dA\r' $(( total_h + 1 ))
+
+  # For Kitty mode, query anchor cursor row via DSR (\033[6n) so kitten icat places exact coordinates
+  local logo_x="$pad_left" logo_y=0 icat_bin="" has_img_id=0
+  if [ "$render_mode" = "kitty" ]; then
+    local old_stty="" dsr="" row_str=""
+    old_stty=$(stty -g </dev/tty 2>/dev/null || true)
+    [ -n "$old_stty" ] && stty -echo -icanon min 0 time 3 </dev/tty 2>/dev/null || true
+    printf '\033[6n' >/dev/tty 2>/dev/null || true
+    IFS= read -r -d R -t 1 dsr </dev/tty 2>/dev/null || true
+    [ -n "$old_stty" ] && stty "$old_stty" </dev/tty 2>/dev/null || true
+    row_str="${dsr##*\[}"
+    row_str="${row_str%%;*}"
+    if is_numeric "${row_str:-}" && [ "$row_str" -ge 1 ]; then
+      logo_y=$(( row_str - 1 + pad_top ))
+      if command -v kitten &>/dev/null; then
+        icat_bin="kitten icat"
+      else
+        icat_bin="kitty +kitten icat"
+      fi
+      $icat_bin --help 2>&1 | grep -q -- '--image-id' && has_img_id=1 || true
+    else
+      # Fallback cleanly to chafa streaming if terminal didn't answer DSR
+      render_mode="chafa"
+      command -v chafa &>/dev/null || { rm -rf "$stream_dir"; return 1; }
+    fi
+  fi
+
+  local scale_w=320 fps=10
+  [ "$render_mode" = "kitty" ] && scale_w=480
+  local frame_ms=$(( 1000 / fps ))
+
+  local status_hint="  (streaming video in logo area - press any key to stop)"
+  if [ "$play_audio" -eq 1 ]; then
+    if ! _video_has_audio "$src"; then
+      status_hint="  (streaming video - no audio track found; press any key to stop)"
+    elif _detect_audio_player >/dev/null 2>&1; then
+      status_hint="  (playing video + audio in logo area - press any key to stop)"
+    else
+      status_hint="  (streaming video - install ffplay/mpv/paplay for --audio; press any key to stop)"
+    fi
+  fi
+
+  # Start background sliding-window ffmpeg producer (loops entire video of any length)
+  ffmpeg -v error -nostdin -stream_loop -1 -i "$src" \
+    -vf "fps=${fps},scale='min(${scale_w},iw)':-1:flags=lanczos" \
+    -q:v 4 "$stream_dir/f_%06d.jpg" >/dev/null 2>&1 &
+  local ff_pid=$!
+
+  local vid_stop=0 ff_paused=0 audio_started=0 audio_active=0 start_ms=0
+  _stream_cleanup() {
+    _stop_video_audio
+    kill -CONT "$ff_pid" 2>/dev/null || true
+    kill -TERM "$ff_pid" 2>/dev/null || true
+    wait "$ff_pid" 2>/dev/null || true
+    rm -rf "$stream_dir" 2>/dev/null || true
+  }
+  trap 'vid_stop=1' INT TERM HUP
+  printf '\033[?25l'
+
+  # In Kitty mode, print Fastfetch text layout ONCE; kitten icat paints the video layer independently!
+  if [ "$render_mode" = "kitty" ]; then
+    local r=0 buf=$'\033[?2026h'
+    if [ "$pos" = "top" ]; then
+      for ((r = 0; r < pad_top + bh + 1; r++)); do buf+=$'\033[K\n'; done
+      for ((r = 0; r < n_info; r++)); do buf+="${info_lines[$r]:-}"$'\033[0m\033[K\n'; done
+    else
+      for ((r = 0; r < total_h; r++)); do
+        if [ "$r" -lt "$n_info" ]; then
+          buf+=$'\033['"${info_col}G${info_lines[$r]}"$'\033[0m'
+        fi
+        buf+=$'\033[K\n'
+      done
+    fi
+    buf+=$'\033[2m'"${status_hint}"$'\033[0m\033[K'
+    buf+=$'\033[?2026l'
+    printf '%s' "$buf"
+  fi
+
+  local cur_idx=1 fcur="" fnext="" fhi="" flo="" wait_t=0 rrc=0
+  while [ "$vid_stop" -eq 0 ]; do
+    printf -v fcur  '%s/f_%06d.jpg' "$stream_dir" "$cur_idx"
+    printf -v fnext '%s/f_%06d.jpg' "$stream_dir" $(( cur_idx + 1 ))
+    printf -v fhi   '%s/f_%06d.jpg' "$stream_dir" $(( cur_idx + 12 ))
+    printf -v flo   '%s/f_%06d.jpg' "$stream_dir" $(( cur_idx + 5 ))
+
+    # Sliding-window backpressure: keep <= ~15 frames (~250KB) on disk even for a 4-hour movie
+    if [ -f "$fhi" ] && [ "$ff_paused" -eq 0 ]; then
+      kill -STOP "$ff_pid" 2>/dev/null || true
+      ff_paused=1
+    elif [ ! -f "$flo" ] && [ "$ff_paused" -eq 1 ]; then
+      kill -CONT "$ff_pid" 2>/dev/null || true
+      ff_paused=0
+    fi
+
+    # Wait until next frame exists (guarantees fcur is completely flushed) or keypress
+    wait_t=0
+    while [ "$vid_stop" -eq 0 ] && [ ! -f "$fnext" ]; do
+      if [ "$ff_paused" -eq 1 ]; then
+        kill -CONT "$ff_pid" 2>/dev/null || true
+        ff_paused=0
+      fi
+      if ! kill -0 "$ff_pid" 2>/dev/null; then
+        [ -f "$fcur" ] && break
+        vid_stop=1
+        break
+      fi
+      rrc=0
+      read -rsn1 -t 0.03 _ </dev/tty 2>/dev/null || rrc=$?
+      [ "$rrc" -eq 0 ] && { vid_stop=1; break; }
+      [ "$rrc" -eq 2 ] && sleep 0.03 2>/dev/null || true
+      wait_t=$((wait_t + 1))
+      [ "$wait_t" -gt 150 ] && { vid_stop=1; break; }
+    done
+    [ "$vid_stop" -ne 0 ] && break
+    [ -f "$fcur" ] || { cur_idx=$((cur_idx + 1)); continue; }
+
+    # Start audio at the exact moment frame 1 is ready to render so A/V starts in sync
+    if [ "$audio_started" -eq 0 ]; then
+      audio_started=1
+      start_ms=$(_now_ms)
+      if [ "$play_audio" -eq 1 ]; then
+        _start_video_audio "$src" "$stream_dir" && audio_active=1 || audio_active=0
+      fi
+    fi
+
+    if [ "$render_mode" = "kitty" ]; then
+      printf '\033[?2026h' >/dev/tty 2>/dev/null || true
+      if [ "$has_img_id" -eq 1 ]; then
+        $icat_bin --stdin=no --transfer-mode=file --image-id=42069 --place="${bw}x${bh}@${logo_x}x${logo_y}" "$fcur" >/dev/tty 2>/dev/null || true
+      else
+        $icat_bin --stdin=no --transfer-mode=file --place="${bw}x${bh}@${logo_x}x${logo_y}" "$fcur" >/dev/tty 2>/dev/null || true
+      fi
+      printf '\033[?2026l' >/dev/tty 2>/dev/null || true
+    else
+      local -a flines=()
+      local fline="" r=0 buf=$'\033[?2026h'
+      while IFS= read -r fline; do
+        flines+=("$fline")
+      done < <(chafa --animate=off -f symbols --size="${bw}x${bh}" "$fcur" 2>/dev/null | sed $'s/\033\\[K//g; s/\r//g')
+      if [ "$pos" = "top" ]; then
+        for ((r = 0; r < pad_top; r++)); do buf+=$'\033[K\n'; done
+        for ((r = 0; r < bh; r++)); do buf+="${left_pad_str}${flines[$r]:-}"$'\033[0m\033[K\n'; done
+        buf+=$'\033[K\n'
+        for ((r = 0; r < n_info; r++)); do buf+="${info_lines[$r]:-}"$'\033[0m\033[K\n'; done
+      else
+        for ((r = 0; r < total_h; r++)); do
+          local gr=$(( r - pad_top ))
+          if [ "$gr" -ge 0 ] && [ "$gr" -lt "${#flines[@]}" ]; then
+            buf+="${left_pad_str}${flines[$gr]}"$'\033[0m'
+          fi
+          if [ "$r" -lt "$n_info" ]; then
+            buf+=$'\033['"${info_col}G${info_lines[$r]}"$'\033[0m'
+          fi
+          buf+=$'\033[K\n'
+        done
+      fi
+      buf+=$'\033[2m'"${status_hint}"$'\033[0m\033[K'
+      buf+=$'\033[?2026l'
+      printf '%s' "$buf"
+    fi
+
+    rm -f "$fcur" 2>/dev/null || true
+
+    # Wall-clock frame pacing (keeps video locked in sync with audio)
+    local sleep_t="0.08"
+    if [ "$start_ms" -gt 0 ]; then
+      local now_ms=0 target_ms=0 rem_ms=0
+      now_ms=$(_now_ms)
+      target_ms=$(( start_ms + cur_idx * frame_ms ))
+      rem_ms=$(( target_ms - now_ms ))
+      if [ "$rem_ms" -gt 5 ]; then
+        [ "$rem_ms" -gt 200 ] && rem_ms=200
+        printf -v sleep_t '0.%03d' "$rem_ms"
+      else
+        sleep_t="0.005"
+        if [ "$audio_active" -eq 1 ] && [ "$rem_ms" -lt -250 ]; then
+          local fskip=""
+          printf -v fskip '%s/f_%06d.jpg' "$stream_dir" $(( cur_idx + 2 ))
+          if [ -f "$fnext" ] && [ -f "$fskip" ]; then
+            rm -f "$fnext" 2>/dev/null || true
+            cur_idx=$((cur_idx + 1))
+          fi
+        fi
+      fi
+    fi
+
+    rrc=0
+    read -rsn1 -t "$sleep_t" _ </dev/tty 2>/dev/null || rrc=$?
+    if [ "$rrc" -eq 0 ]; then
+      break
+    elif [ "$rrc" -eq 2 ]; then
+      sleep "$sleep_t" 2>/dev/null || sleep 1
+    fi
+
+    [ "$vid_stop" -ne 0 ] && break
+    [ "$render_mode" = "chafa" ] && printf '\033[%dA\r' "$total_h"
+    cur_idx=$((cur_idx + 1))
+  done
+
+  _stream_cleanup
+  printf '\r\033[K\033[?25h'
+  trap - INT TERM HUP
+  return 0
+}
+
+play_gif_fetch() {
+  local src="" raw="${1:-}" play_audio="${2:-0}"
+  if [ -z "$raw" ]; then
+    raw=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+  fi
+  if [ -n "$raw" ]; then
+    src=$(_resolve_logo_file "$raw" 1 || true)
   fi
   if [ -z "$src" ] || [ ! -f "$src" ]; then
     echo "No GIF or video logo set yet. Set one first with: ff logo /path/to/file.gif (or .mp4/.webp)"
     return 1
   fi
+  if [ "$play_audio" -eq 1 ] && is_video_ext "$src"; then
+    local v_mode="chafa"
+    in_kitty_native && has_kitten && v_mode="kitty"
+    _stream_video_in_logo_area "$src" "$v_mode" 1 && return 0
+  fi
   if in_kitty_native && has_kitten; then
+    if is_video_ext "$src"; then
+      local vdur=999
+      vdur=$(_video_duration_sec "$src")
+      if [ "$vdur" -gt 8 ]; then
+        _stream_video_in_logo_area "$src" "kitty" "$play_audio" && return 0
+      fi
+    fi
     local play_src="" dims="" axis="" bw="" bh=""
     play_src=$(_prepare_media_for_fastfetch "$src" "kitty-icat" "auto" 2>/dev/null || echo "$src")
     dims=$(logo_fit_dims kitty-icat "$src" 2>/dev/null || true)
@@ -2101,6 +2591,13 @@ play_gif_fetch() {
     [ -z "$bh" ] && bh=18
     fastfetch --config "$CONFIG_FILE" --logo-type kitty-icat --logo "$play_src" --logo-width "$bw" --logo-height "$bh" --pipe false 2>&1 || true
     return 0
+  fi
+  if is_video_ext "$src"; then
+    local vdur=999
+    vdur=$(_video_duration_sec "$src")
+    if [ "$vdur" -gt 8 ]; then
+      _stream_video_in_logo_area "$src" "chafa" "$play_audio" && return 0
+    fi
   fi
   if _render_gif_in_logo_area "$src"; then
     return 0
@@ -2122,12 +2619,12 @@ play_gif_fetch() {
 FF_IS_IMAGE=0
 FF_RUNTIME_LOGO_TYPE=""
 auto_logo_mode() {
-  local src="" t=""
+  local src="" t="" resolved=""
   IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
   FF_IS_IMAGE=0
   FF_RUNTIME_LOGO_TYPE=""
-  if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
-    src="$LOGOS_DIR/$(basename "$src")"
+  if [ -n "$src" ] && resolved=$(_resolve_logo_file "$src" 1); then
+    src="$resolved"
   fi
   if [ -n "$src" ] && [ -f "$src" ] && is_media_ext "$src"; then
     FF_IS_IMAGE=1
@@ -2154,7 +2651,7 @@ auto_logo_mode() {
           fi
           return 0 ;;
         *)
-          # In Kitty-capable terminals, ALWAYS upgrade chafa/auto to native Kitty graphics!
+          # In Kitty-capable terminals, ALWAYS upgrade chafa/auto/file to native Kitty graphics!
           FF_RUNTIME_LOGO_TYPE=$(_best_kitty_type "$src")
           return 0 ;;
       esac
@@ -2992,6 +3489,13 @@ doctor() {
   fi
   command -v ffmpeg &>/dev/null && echo "  [OK] ffmpeg found (video & extra format logos ready)" \
     || { echo "  [WARN] ffmpeg not found (optional, needed for mp4/webm/mkv video logos)"; nix_missing+=(ffmpeg); }
+  local _aplayer=""
+  _aplayer=$(_detect_audio_player 2>/dev/null || true)
+  if [ -n "$_aplayer" ]; then
+    echo "  [OK] Audio playback ready ($_aplayer) for 'ff --audio'"
+  else
+    echo "  [INFO] No audio player found (optional: install ffplay, mpv, or paplay for 'ff --audio')"
+  fi
   if [ -f /etc/NIXOS ] && [ ${#nix_missing[@]} -gt 0 ]; then
     echo "  [HINT] On NixOS: run 'ff doctor --fix' to install via nix profile, or add to configuration.nix:"
     echo "         environment.systemPackages = with pkgs; [ ${nix_missing[*]} ];"
@@ -3154,13 +3658,21 @@ _ff_complete() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   case "$prev" in
-    logo)      COMPREPLY=( $(compgen -W "fit preview install random width height size padding position auto none" -- "$cur") ); return ;;
+    logo)
+      local _ldir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/logos"
+      local _lfiles=""
+      [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
+      COMPREPLY=( $(compgen -W "fit preview install random width height size padding position auto none ${_lfiles}" -- "$cur") ); return ;;
     color)     COMPREPLY=( $(compgen -W "list names search theme reset" -- "$cur") ); return ;;
     theme)     COMPREPLY=( $(compgen -W "nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa random" -- "$cur") ); return ;;
     display)   COMPREPLY=( $(compgen -W "show separator color compact reset" -- "$cur") ); return ;;
     chafa)     COMPREPLY=( $(compgen -W "on off raw fit size" -- "$cur") ); return ;;
     kitty)     COMPREPLY=( $(compgen -W "on icat direct protocol off size" -- "$cur") ); return ;;
-    gif|video) COMPREPLY=( $(compgen -W "play" -- "$cur") ); return ;;
+    gif|video)
+      local _ldir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/logos"
+      local _lfiles=""
+      [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
+      COMPREPLY=( $(compgen -W "play --audio ${_lfiles}" -- "$cur") ); return ;;
     image)     COMPREPLY=( $(compgen -W "on raw off" -- "$cur") ); return ;;
     module|var|variable) COMPREPLY=( $(compgen -W "list add remove move set eset reset show toggle" -- "$cur") ); return ;;
     preset)    COMPREPLY=( $(compgen -W "default minimal neofetch hardware server full" -- "$cur") ); return ;;
@@ -3169,7 +3681,7 @@ _ff_complete() {
     update)    COMPREPLY=( $(compgen -W "check testing" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "logo os osname osname-logo list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--audio --static --chafa logo os osname osname-logo list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fastfetch-config
@@ -3182,7 +3694,7 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(logo os osname osname-logo list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(--audio --static --chafa logo os osname osname-logo list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -3193,7 +3705,7 @@ _ff() {
     display)   _values 'display' show separator color compact reset ;;
     chafa)     _values 'chafa' on off raw fit size ;;
     kitty)     _values 'kitty' on icat direct protocol off size ;;
-    gif|video) _values 'gif' play ;;
+    gif|video) _values 'gif' play --audio ;;
     image)     _values 'image' on raw off ;;
     module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
     preset)    _values 'preset' default minimal neofetch hardware server full ;;
@@ -3249,12 +3761,15 @@ complete -c ff -n '__fish_use_subcommand' -a tui -d 'Open the interactive TUI'
 complete -c ff -n '__fish_use_subcommand' -a gallery -d 'Browse built-in & custom logos'
 complete -c ff -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c ff -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
+complete -c ff -n '__fish_use_subcommand' -l audio -d 'Play audio along with video logo'
+complete -c ff -n '__fish_use_subcommand' -l static -d 'Render animated/video logo as a static frame'
+complete -c ff -n '__fish_use_subcommand' -l chafa -d 'Force chafa rendering for this run'
 complete -c ff -n '__fish_seen_subcommand_from logo' -a 'fit preview install random width height size padding position auto none'
 complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme reset'
 complete -c ff -n '__fish_seen_subcommand_from display' -a 'show separator color compact reset'
 complete -c ff -n '__fish_seen_subcommand_from chafa' -a 'on off raw fit size'
 complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on icat direct protocol off size'
-complete -c ff -n '__fish_seen_subcommand_from gif' -a 'play'
+complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio'
 complete -c ff -n '__fish_seen_subcommand_from image' -a 'on raw off'
 complete -c ff -n '__fish_seen_subcommand_from module' -a 'list add remove move set eset reset show toggle'
 complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal neofetch hardware server full'
@@ -3335,7 +3850,9 @@ Logo:
   random|shuffle        Roll a random logo + color theme combo and preview it
   bench [runs]          Benchmark fastfetch startup time (default: 5 runs)
   list-logos            List available built-in and custom logos
-  gif|video <file|play> Set an animated GIF/WebP/video logo (mp4/webm/mkv/mov/...)
+  gif|video <file|play> Set or play a GIF/WebP/video logo (mp4/webm/mkv/mov/...)
+  ff --audio            Run fastfetch and play audio along with your video logo
+  ff --static           Render an animated/video logo as a single static frame
   kitty [on|icat|direct|off|size] [file]  Show/set native Kitty image rendering
   chafa [on|off|raw|fit|size] [file]      Show/set chafa image rendering mode
   image [on|raw|off]    Alias for "chafa" image rendering
@@ -3905,9 +4422,9 @@ tui_logo() {
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add "  ${C_DIM}Current: ${lsrc}  (${ltype}, pos: ${lpos})${C_RST}"
     _frame_add ""
-    _f_item 0 "$sel" "1" "Enter logo name, image, or GIF path"
+    _f_item 0 "$sel" "1" "Enter logo name, image, GIF, or video"
     _f_item 1 "$sel" "2" "Roll a random built-in logo"
-    _f_item 2 "$sel" "3" "Pick from bundled custom ASCII logos"
+    _f_item 2 "$sel" "3" "Pick from logos folder (~/.config/fastfetch/logos)"
     _f_item 3 "$sel" "4" "Set logo position (left / top / right)"
     _f_item 4 "$sel" "5" "Set logo padding (right or top right left)"
     _f_item 5 "$sel" "6" "Auto-detect OS logo"
@@ -3940,7 +4457,7 @@ tui_logo() {
       1)
         _cursor_show
         local name=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, image, or GIF path (drag & drop works, or 'auto'/'none'): ")" name </dev/tty
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file in logos dir, or path (txt/png/webp/gif/mp4, or 'auto'/'none'): ")" name </dev/tty
         [ -n "$name" ] && { set_logo "$name"; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
       2)
@@ -3951,9 +4468,14 @@ tui_logo() {
       3)
         _cursor_show
         install_custom_logos >/dev/null 2>&1 || true
-        echo "Bundled custom logos: dragon, sword, robot, cat, pacman, dog, bear, wolf"
+        echo "Files in $LOGOS_DIR:"
+        local cf=""
+        while IFS= read -r cf; do
+          [ -n "$cf" ] && printf '  [%s] %s\n' "$(_logo_kind_tag "$LOGOS_DIR/$cf")" "$cf"
+        done < <(list_custom_logos)
+        echo ""
         local cname=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Pick custom logo: ")" cname </dev/tty
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Pick any logo file (extension optional): ")" cname </dev/tty
         [ -n "$cname" ] && { set_logo "$cname"; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
       4)
@@ -4037,28 +4559,30 @@ tui_chafa() {
     case "$act" in
       1)
         _cursor_show
-        local img=""
-        read -r -p "Image, GIF, WebP, or video path (drag & drop works): " img </dev/tty
-        img=$(_expand_path "$img")
-        if [ -n "$img" ] && [ -f "$img" ]; then
-          set_logo "$img"
-          dirty=1
-          _tui_pause
-        elif [ -n "$img" ]; then
-          echo -e "${C_RED}File not found: $img${C_RST}"
-          _tui_pause
+        local img="" resolved=""
+        read -r -p "Image, GIF, WebP, or video (path or name in logos folder): " img </dev/tty
+        if [ -n "$img" ]; then
+          if resolved=$(_resolve_logo_file "$img" 1); then
+            set_logo "$resolved"
+            dirty=1
+            _tui_pause
+          else
+            echo -e "${C_RED}File not found: $img${C_RST}"
+            _tui_pause
+          fi
         fi
         printf '\033[2J\033[H' ;;
       2)
         _cursor_show
-        local existing=""
+        local existing="" resolved=""
         existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+        [ -n "$existing" ] && resolved=$(_resolve_logo_file "$existing" 1 2>/dev/null || true)
+        [ -n "$resolved" ] && existing="$resolved"
         if [ -z "$existing" ] || ! is_media_ext "$existing"; then
-          local img=""
-          read -r -p "Image, GIF, or video path for Kitty (or Enter to just switch mode): " img </dev/tty
-          img=$(_expand_path "$img")
-          if [ -n "$img" ] && [ -f "$img" ]; then
-            set_kitty on "$img"
+          local img="" rimg=""
+          read -r -p "Image, GIF, or video for Kitty (or Enter to just switch mode): " img </dev/tty
+          if [ -n "$img" ] && rimg=$(_resolve_logo_file "$img" 1); then
+            set_kitty on "$rimg"
           else
             set_kitty on
           fi
@@ -4070,14 +4594,15 @@ tui_chafa() {
         printf '\033[2J\033[H' ;;
       3)
         _cursor_show
-        local existing=""
+        local existing="" resolved=""
         existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+        [ -n "$existing" ] && resolved=$(_resolve_logo_file "$existing" 1 2>/dev/null || true)
+        [ -n "$resolved" ] && existing="$resolved"
         if [ -z "$existing" ] || ! is_media_ext "$existing"; then
-          local img=""
-          read -r -p "Image, GIF, or video path for Chafa (or Enter to just switch mode): " img </dev/tty
-          img=$(_expand_path "$img")
-          if [ -n "$img" ] && [ -f "$img" ]; then
-            set_chafa on "$img"
+          local img="" rimg=""
+          read -r -p "Image, GIF, or video for Chafa (or Enter to just switch mode): " img </dev/tty
+          if [ -n "$img" ] && rimg=$(_resolve_logo_file "$img" 1); then
+            set_chafa on "$rimg"
           else
             set_chafa on
           fi
@@ -4430,12 +4955,17 @@ tui_live_preview() {
     echo ""
     if command -v fastfetch &>/dev/null; then
       auto_logo_mode
-      local pv_t="" pv_src="" pv_eff="" pv_play="" pv_dims="" pv_ax="" pv_v1="" pv_v2=""
+      local pv_t="" pv_src="" pv_rsrc="" pv_eff="" pv_play="" pv_mode="auto" pv_dims="" pv_ax="" pv_v1="" pv_v2=""
       IFS=$'\t' read -r pv_t pv_src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t')
+      [ -n "$pv_src" ] && pv_rsrc=$(_resolve_logo_file "$pv_src" 1 2>/dev/null || true)
+      [ -n "$pv_rsrc" ] && pv_src="$pv_rsrc"
       pv_eff="${FF_RUNTIME_LOGO_TYPE:-$pv_t}"
       local -a pv_extra=()
       if is_image_type "$pv_eff" && [ -n "$pv_src" ] && [ -f "$pv_src" ]; then
-        pv_play=$(_prepare_media_for_fastfetch "$pv_src" "$pv_eff" "auto" 2>/dev/null || echo "$pv_src")
+        if is_video_ext "$pv_src" && [ "$(_video_duration_sec "$pv_src")" -gt 12 ]; then
+          pv_mode="static"
+        fi
+        pv_play=$(_prepare_media_for_fastfetch "$pv_src" "$pv_eff" "$pv_mode" 2>/dev/null || echo "$pv_src")
         pv_dims=$(logo_fit_dims "$pv_eff" "$pv_src" 2>/dev/null || true)
         if [ -n "$pv_dims" ]; then
           read -r pv_ax pv_v1 pv_v2 <<< "$pv_dims"
@@ -4966,9 +5496,13 @@ gallery() {
             if [ "$mode" = "custom" ]; then
               local gp_file="$LOGOS_DIR/${logos[$idx]}"
               if is_media_ext "$gp_file"; then
-                local gp_type="chafa" gp_play="" gp_dims="" gp_ax="" gp_v1="" gp_v2=""
+                local gp_type="chafa" gp_play="" gp_dims="" gp_ax="" gp_v1="" gp_v2="" gp_mode="auto"
                 in_kitty && gp_type=$(_best_kitty_type "$gp_file")
-                gp_play=$(_prepare_media_for_fastfetch "$gp_file" "$gp_type" "auto" 2>/dev/null || echo "$gp_file")
+                # Keep gallery flipping snappy on long videos by showing an instant poster preview
+                if is_video_ext "$gp_file" && [ "$(_video_duration_sec "$gp_file")" -gt 12 ]; then
+                  gp_mode="static"
+                fi
+                gp_play=$(_prepare_media_for_fastfetch "$gp_file" "$gp_type" "$gp_mode" 2>/dev/null || echo "$gp_file")
                 gp_dims=$(logo_fit_dims "$gp_type" "$gp_file" 2>/dev/null || true)
                 local -a gp_args=(--logo-type "$gp_type" --logo "$gp_play")
                 if [ -n "$gp_dims" ]; then
@@ -5072,7 +5606,11 @@ main() {
     list-logos|list|ls)
       fastfetch --print-logos 2>&1 | head -100 || true; echo
       if ls -A "$LOGOS_DIR" &>/dev/null; then
-        echo "Custom logos in $LOGOS_DIR:"; ls "$LOGOS_DIR"
+        echo "Custom logos in $LOGOS_DIR:"
+        local _cf=""
+        while IFS= read -r _cf; do
+          [ -n "$_cf" ] && printf '  [%s] %s\n' "$(_logo_kind_tag "$LOGOS_DIR/$_cf")" "$_cf"
+        done < <(list_custom_logos)
       fi ;;
     color)
       case "${2:-}" in
@@ -5108,8 +5646,13 @@ main() {
         off|disable|auto) set_chafa off ;;
         "")
           echo "Image: $(get_image)"
-          echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [image-file]" ;;
-        *) echo "Unknown option: $2"; echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [image-file]" ;;
+          echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [file]" ;;
+        *)
+          if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
+            set_chafa on "$2"
+          else
+            echo "Unknown option: $2"; echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [file]"
+          fi ;;
       esac ;;
     kitty)
       case "${2:-}" in
@@ -5121,20 +5664,28 @@ main() {
         off|disable|auto)    set_kitty off ;;
         "")
           echo "Kitty: $(get_kitty)"
-          echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [image-file]" ;;
+          echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [file]" ;;
         *)
-          if [ -f "$(_expand_path "$2")" ] || [ -f "$LOGOS_DIR/$2" ]; then
+          if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_kitty on "$2"
           else
             echo "Unknown option: $2"
-            echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [image-file]"
+            echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [file]"
           fi ;;
       esac ;;
     gif|video)
       case "${2:-}" in
-        play|preview) play_gif_fetch "${3:-}" ;;
-        "")           play_gif_fetch ;;
-        *)            set_gif "$2" ;;
+        play|preview)
+          if [ "${3:-}" = "--audio" ]; then
+            play_gif_fetch "${4:-}" 1
+          elif [ "${4:-}" = "--audio" ]; then
+            play_gif_fetch "${3:-}" 1
+          else
+            play_gif_fetch "${3:-}" 0
+          fi ;;
+        --audio) play_gif_fetch "${3:-}" 1 ;;
+        "")      play_gif_fetch "" 0 ;;
+        *)       set_gif "$2" ;;
       esac ;;
     image)
       case "${2:-}" in
@@ -5143,7 +5694,7 @@ main() {
         off|disable|auto) set_chafa off ;;
         status|"")        echo "Image rendering: $(get_image)" ;;
         *)
-          if [ -f "$(_expand_path "$2")" ] || [ -f "$LOGOS_DIR/$2" ]; then
+          if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_logo "$2"
           else
             echo "Unknown option: $2"; echo "Usage: fastfetch-config image [on|raw|off|<file>]"
@@ -5462,11 +6013,12 @@ echo -e "${GREEN}╚════════════════════
 echo ""
 echo -e "  ${CYAN}Commands:${NC}"
 echo -e "    ff                      Run fastfetch with your config"
+echo -e "    ff --audio              Run fastfetch and play audio with your video logo"
 echo -e "    ff tui                  Open interactive TUI menu (arrow keys + hotkeys)"
 echo -e "    ff gallery              Browse built-in & custom logos (cached + arrow keys)"
 echo -e "    ff chafa [on|off|raw|fit]   Toggle chafa image rendering"
 echo -e "    ff kitty [on|icat|direct]   Toggle native Kitty image rendering"
-echo -e "    ff gif <file.gif|play>      Set or play an animated GIF logo"
+echo -e "    ff video <file|play>        Set or play a GIF/WebP/video logo"
 echo -e "    ff logo [name|random|padding|position|size]"
 echo -e "    ff display [separator|color|compact]"
 echo -e "    ff preset <name>        default/minimal/neofetch/hardware/server/full"
