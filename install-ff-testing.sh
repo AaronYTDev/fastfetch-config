@@ -7962,44 +7962,43 @@ def run_hand_fx():
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     persist_hand()
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        persist_hand()
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        persist_hand()
-                        return "__SANDBOX__"
-                    elif k in ("UP", "k", "K", "w", "W"):
-                        target_row = (target_row - 1) % max(1, len(info_lines))
-                        auto_mode = False
-                        persist_hand()
-                    elif k in ("DOWN", "j", "J", "s", "S"):
-                        target_row = (target_row + 1) % max(1, len(info_lines))
-                        auto_mode = False
-                        persist_hand()
-                    elif k in (" ", "ENTER", "g", "G"):
-                        if hand_state == "IDLE" and target_row not in stolen_lines:
-                            hand_state = "REACHING"
-                            grabbed_idx = target_row
-                            hand_x = logo_w
-                    elif k in ("t", "T"):
-                        if stolen_lines:
-                            restore_i = sorted(stolen_lines.keys())[-1]
-                            grabbed_idx = restore_i
-                            grabbed_text = stolen_lines.pop(restore_i)
-                            hand_x = max(4, logo_w // 2)
-                            hand_state = "THROWING"
-                    elif k in ("a", "A"):
-                        auto_mode = not auto_mode
-                        auto_timer = t0 + 0.4
-                        persist_hand()
-                    elif k in ("r", "R"):
-                        stolen_lines.clear()
-                        hand_state = "IDLE"
-                        crunch_particles.clear()
-                        auto_mode = True
-                        persist_hand()
-            elif ev[0] == "MOUSE" and not clean_mode:
+                elif k == "TAB" and not clean_mode:
+                    persist_hand()
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    persist_hand()
+                    return "__SANDBOX__"
+                elif k in ("UP", "k", "K", "w", "W"):
+                    target_row = (target_row - 1) % max(1, len(info_lines))
+                    auto_mode = False
+                    persist_hand()
+                elif k in ("DOWN", "j", "J", "s", "S"):
+                    target_row = (target_row + 1) % max(1, len(info_lines))
+                    auto_mode = False
+                    persist_hand()
+                elif k in (" ", "ENTER", "g", "G"):
+                    if hand_state == "IDLE" and target_row not in stolen_lines:
+                        hand_state = "REACHING"
+                        grabbed_idx = target_row
+                        hand_x = logo_w
+                elif k in ("t", "T"):
+                    if stolen_lines:
+                        restore_i = sorted(stolen_lines.keys())[-1]
+                        grabbed_idx = restore_i
+                        grabbed_text = stolen_lines.pop(restore_i)
+                        hand_x = max(4, logo_w // 2)
+                        hand_state = "THROWING"
+                elif k in ("a", "A"):
+                    auto_mode = not auto_mode
+                    auto_timer = t0 + 0.4
+                    persist_hand()
+                elif k in ("r", "R"):
+                    stolen_lines.clear()
+                    hand_state = "IDLE"
+                    crunch_particles.clear()
+                    auto_mode = True
+                    persist_hand()
+            elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 line_idx = mr - body_top
                 if 0 <= line_idx < len(info_lines):
@@ -8169,35 +8168,34 @@ def run_3d_fx():
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     persist_3d()
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        persist_3d()
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        persist_3d()
-                        return "__SANDBOX__"
-                    elif k in ("LEFT", "a", "A", "h"):
-                        yaw -= 0.14; auto_spin = False; persist_3d()
-                    elif k in ("RIGHT", "l"):
-                        yaw += 0.14; auto_spin = False; persist_3d()
-                    elif k in ("UP", "w", "W", "k"):
-                        pitch -= 0.12; auto_spin = False; persist_3d()
-                    elif k in ("DOWN", "j"):
-                        pitch += 0.12; auto_spin = False; persist_3d()
-                    elif k == " ":
-                        auto_spin = not auto_spin; persist_3d()
-                    elif k in ("+", "="):
-                        zoom = min(2.2, zoom + 0.12); persist_3d()
-                    elif k in ("-", "_"):
-                        zoom = max(0.45, zoom - 0.12); persist_3d()
-                    elif k in ("d", "D", "[", "]"):
-                        depth_layers = 2 + ((depth_layers - 1) % 8); persist_3d()
-                    elif k in ("s", "S", "c", "C"):
-                        shader_mode = (shader_mode + 1) % len(shader_names); persist_3d()
-                    elif k in ("r", "R"):
-                        yaw, pitch, zoom, depth_layers, shader_mode, auto_spin = 0.0, 0.15, 1.05, 5, 0, True
-                        persist_3d()
-            elif ev[0] == "MOUSE" and not clean_mode:
+                elif k == "TAB" and not clean_mode:
+                    persist_3d()
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    persist_3d()
+                    return "__SANDBOX__"
+                elif k in ("LEFT", "a", "A", "h"):
+                    yaw -= 0.14; auto_spin = False; persist_3d()
+                elif k in ("RIGHT", "l"):
+                    yaw += 0.14; auto_spin = False; persist_3d()
+                elif k in ("UP", "w", "W", "k"):
+                    pitch -= 0.12; auto_spin = False; persist_3d()
+                elif k in ("DOWN", "j"):
+                    pitch += 0.12; auto_spin = False; persist_3d()
+                elif k == " ":
+                    auto_spin = not auto_spin; persist_3d()
+                elif k in ("+", "="):
+                    zoom = min(2.2, zoom + 0.12); persist_3d()
+                elif k in ("-", "_"):
+                    zoom = max(0.45, zoom - 0.12); persist_3d()
+                elif k in ("d", "D", "[", "]"):
+                    depth_layers = 2 + ((depth_layers - 1) % 8); persist_3d()
+                elif k in ("s", "S", "c", "C"):
+                    shader_mode = (shader_mode + 1) % len(shader_names); persist_3d()
+                elif k in ("r", "R"):
+                    yaw, pitch, zoom, depth_layers, shader_mode, auto_spin = 0.0, 0.15, 1.05, 5, 0, True
+                    persist_3d()
+            elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if btn == 64:
                     zoom = min(2.2, zoom + 0.1); persist_3d()
@@ -8313,24 +8311,23 @@ def run_chomp_fx():
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        return "__SANDBOX__"
-                    elif k in ("UP", "w", "W", "k"):
-                        pac_row = (pac_row - 1) % max(1, len(info_lines))
-                        pac_x = float(info_col)
-                        fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
-                    elif k in ("DOWN", "s", "S", "j"):
-                        pac_row = (pac_row + 1) % max(1, len(info_lines))
-                        pac_x = float(info_col)
-                        fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
-                    elif k in ("r", "R"):
-                        eaten = [set() for _ in range(len(info_lines))]
-                        bytes_eaten = 0
-                        pac_x = float(logo_w + 1)
-            elif ev[0] == "MOUSE" and not clean_mode:
+                elif k == "TAB" and not clean_mode:
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    return "__SANDBOX__"
+                elif k in ("UP", "w", "W", "k"):
+                    pac_row = (pac_row - 1) % max(1, len(info_lines))
+                    pac_x = float(info_col)
+                    fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
+                elif k in ("DOWN", "s", "S", "j"):
+                    pac_row = (pac_row + 1) % max(1, len(info_lines))
+                    pac_x = float(info_col)
+                    fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
+                elif k in ("r", "R"):
+                    eaten = [set() for _ in range(len(info_lines))]
+                    bytes_eaten = 0
+                    pac_x = float(logo_w + 1)
+            elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M" and 0 <= mr - body_top < len(info_lines):
                     pac_row = mr - body_top
@@ -8415,29 +8412,37 @@ def run_laser_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
+                    fx_prefs["laser_row"] = aim_row
+                    fx_prefs["laser_firing"] = firing
+                    save_fx_prefs()
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        return "__SANDBOX__"
-                    elif k in ("UP", "w", "W", "k"):
-                        aim_row = (aim_row - 1) % max(1, len(info_lines))
-                        fx_prefs["laser_row"] = aim_row; save_fx_prefs()
-                    elif k in ("DOWN", "s", "S", "j"):
-                        aim_row = (aim_row + 1) % max(1, len(info_lines))
-                        fx_prefs["laser_row"] = aim_row; save_fx_prefs()
-                    elif k == " ":
-                        firing = not firing
-                        fx_prefs["laser_firing"] = firing; save_fx_prefs()
-                    elif k in ("r", "R"):
-                        heat_map.clear()
-            elif ev[0] == "MOUSE" and not clean_mode:
+                elif k == "TAB" and not clean_mode:
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    return "__SANDBOX__"
+                elif k in ("UP", "w", "W", "k"):
+                    aim_row = (aim_row - 1) % max(1, len(info_lines))
+                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
+                elif k in ("DOWN", "s", "S", "j"):
+                    aim_row = (aim_row + 1) % max(1, len(info_lines))
+                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
+                elif k == " ":
+                    firing = not firing
+                    fx_prefs["laser_firing"] = firing; save_fx_prefs()
+                elif k in ("r", "R"):
+                    heat_map.clear()
+            elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
-                if 0 <= mr - body_top < len(info_lines):
+                if btn == 64:
+                    aim_row = (aim_row - 1) % max(1, len(info_lines))
+                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
+                elif btn == 65:
+                    aim_row = (aim_row + 1) % max(1, len(info_lines))
+                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
+                elif 0 <= mr - body_top < len(info_lines):
                     aim_row = mr - body_top
                     fx_prefs["laser_row"] = aim_row
-                if st == "M" and (btn & 3) == 0:
+                if st == "M" and (btn & 3) == 0 and btn not in (64, 65):
                     firing = True
                     fx_prefs["laser_firing"] = True; save_fx_prefs()
 
@@ -8547,27 +8552,26 @@ def run_gravity_fx():
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        return "__SANDBOX__"
-                    elif k == " ":
-                        blast(cols / 2.0, float(floor_y - 2))
-                    elif k in ("g", "G"):
-                        grav_dir = -1.0 if grav_dir == 1.0 else (0.0 if grav_dir == -1.0 else 1.0)
-                        fx_prefs["grav_dir"] = grav_dir; save_fx_prefs()
-                        rewinding = False
+                elif k == "TAB" and not clean_mode:
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    return "__SANDBOX__"
+                elif k == " ":
+                    blast(cols / 2.0, float(floor_y - 2))
+                elif k in ("g", "G"):
+                    grav_dir = -1.0 if grav_dir == 1.0 else (0.0 if grav_dir == -1.0 else 1.0)
+                    fx_prefs["grav_dir"] = grav_dir; save_fx_prefs()
+                    rewinding = False
+                    for p in particles:
+                        p[9] = False
+                        p[3] += grav_dir * 0.4 + random.uniform(-0.4, 0.4)
+                elif k in ("r", "R"):
+                    rewinding = not rewinding
+                    if not rewinding:
+                        start_t = time.monotonic()
                         for p in particles:
                             p[9] = False
-                            p[3] += grav_dir * 0.4 + random.uniform(-0.4, 0.4)
-                    elif k in ("r", "R"):
-                        rewinding = not rewinding
-                        if not rewinding:
-                            start_t = time.monotonic()
-                            for p in particles:
-                                p[9] = False
-            elif ev[0] == "MOUSE" and not clean_mode:
+            elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M" and (btn & 3) == 0:
                     blast(float(mc), float(mr))
@@ -8709,21 +8713,23 @@ def run_vortex_fx():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
+                    fx_prefs["vortex_cx_rel"] = round(cx / max(1, cols), 3)
+                    fx_prefs["vortex_cy_rel"] = round(cy / max(1, rows), 3)
+                    save_fx_prefs()
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        return "__SANDBOX__"
-                    elif k in ("r", "R"):
-                        rewinding = not rewinding
-                        if not rewinding:
-                            cx, cy = cols / 2.0, rows / 2.0
-                            fx_prefs["vortex_cx_rel"] = 0.5; fx_prefs["vortex_cy_rel"] = 0.5; save_fx_prefs()
-                    elif k == " ":
-                        repel = not repel
-                        fx_prefs["vortex_repel"] = repel; save_fx_prefs()
-            elif ev[0] == "MOUSE" and not clean_mode:
+                elif k == "TAB" and not clean_mode:
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    return "__SANDBOX__"
+                elif k in ("r", "R"):
+                    rewinding = not rewinding
+                    if not rewinding:
+                        cx, cy = cols / 2.0, rows / 2.0
+                        fx_prefs["vortex_cx_rel"] = 0.5; fx_prefs["vortex_cy_rel"] = 0.5; save_fx_prefs()
+                elif k == " ":
+                    repel = not repel
+                    fx_prefs["vortex_repel"] = repel; save_fx_prefs()
+            elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 cx, cy = float(mc), float(max(body_top + 1, min(y_max, mr)))
                 if st == "M" and (btn & 3) == 0:
@@ -8793,14 +8799,13 @@ def run_fireworks_fx():
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        return "__SANDBOX__"
-                    elif k == " ":
-                        spawn_burst(random.randint(8, cols - 8), random.randint(body_top + 2, max(body_top + 3, rows - 8)))
-            elif ev[0] == "MOUSE" and not clean_mode:
+                elif k == "TAB" and not clean_mode:
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    return "__SANDBOX__"
+                elif k == " ":
+                    spawn_burst(random.randint(8, cols - 8), random.randint(body_top + 2, max(body_top + 3, rows - 8)))
+            elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M":
                     spawn_burst(mc, max(body_top + 1, min(rows - 2, mr)))
@@ -8872,21 +8877,20 @@ def run_shader_fx(kind):
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif not clean_mode:
-                    if k == "TAB":
-                        return "__NEXT__"
-                    elif k in ("i", "I"):
-                        return "__SANDBOX__"
-                    elif k in ("m", "M", " "):
-                        kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
-                        decode_start = time.monotonic()
-                        if persist_fx_route:
-                            save_active_fx(kind)
-                    elif k in ("c", "C"):
-                        palette_idx = (palette_idx + 1) % 4
-                        fx_prefs["shader_palette"] = palette_idx; save_fx_prefs()
-                    elif k in ("r", "R"):
-                        decode_start = time.monotonic()
+                elif k == "TAB" and not clean_mode:
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    return "__SANDBOX__"
+                elif k in ("m", "M", " "):
+                    kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
+                    decode_start = time.monotonic()
+                    if persist_fx_route or clean_mode:
+                        save_active_fx(kind)
+                elif k in ("c", "C"):
+                    palette_idx = (palette_idx + 1) % 4
+                    fx_prefs["shader_palette"] = palette_idx; save_fx_prefs()
+                elif k in ("r", "R"):
+                    decode_start = time.monotonic()
 
         out = ["\x1b[?2026h\x1b[H"]
         if not clean_mode:
