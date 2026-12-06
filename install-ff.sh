@@ -3856,27 +3856,58 @@ _yt_is_ytdlp() {
 # Auto-download latest official standalone yt-dlp into ~/.config/fastfetch/.bin/yt-dlp
 # when distro yt-dlp is missing or outdated and blocked by YouTube player API changes.
 _yt_bootstrap_latest_bin() {
+  local channel="${1:-latest}"
+  local repo="yt-dlp/yt-dlp"
+  [ "$channel" = "nightly" ] && repo="yt-dlp/yt-dlp-nightly-builds"
   mkdir -p "$CONFIG_DIR/.bin"
-  local arch="" url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+  local arch="" url="https://github.com/${repo}/releases/latest/download/yt-dlp"
   arch=$(uname -m 2>/dev/null || echo "")
   local os_s=""
   os_s=$(uname -s 2>/dev/null || echo "Linux")
   if [ "$os_s" = "Darwin" ]; then
-    url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+    url="https://github.com/${repo}/releases/latest/download/yt-dlp_macos"
   elif [ "$arch" = "x86_64" ] || [ "$arch" = "amd64" ]; then
-    url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+    url="https://github.com/${repo}/releases/latest/download/yt-dlp_linux"
   elif [ "$arch" = "aarch64" ] || [ "$arch" = "arm64" ]; then
-    url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64"
+    url="https://github.com/${repo}/releases/latest/download/yt-dlp_linux_aarch64"
   fi
-  echo "Updating local yt-dlp extractor ($url)..."
+  echo "Updating local yt-dlp extractor ($channel)..."
   local tmp_bin="$YT_LOCAL_BIN.tmp.$$"
   if curl -fsSL --connect-timeout 8 --max-time 45 "$url" -o "$tmp_bin" 2>/dev/null && [ -s "$tmp_bin" ]; then
     chmod +x "$tmp_bin" 2>/dev/null || true
     mv -f "$tmp_bin" "$YT_LOCAL_BIN"
+    "$YT_LOCAL_BIN" --rm-cache-dir >/dev/null 2>&1 || true
     return 0
   fi
   rm -f "$tmp_bin" 2>/dev/null || true
   return 1
+}
+
+_YT_RT_ARGS=()
+_yt_populate_runtime_args() {
+  local bin="${1:-yt-dlp}"
+  _YT_RT_ARGS=()
+  _yt_is_ytdlp "$bin" || return 0
+  local help_txt=""
+  help_txt=$("$bin" --help 2>/dev/null || true)
+  if printf '%s' "$help_txt" | grep -q -- '--remote-components'; then
+    _YT_RT_ARGS+=(--remote-components "ejs:github")
+  fi
+  if printf '%s' "$help_txt" | grep -q -- '--js-runtimes'; then
+    local js_rt=""
+    if command -v deno &>/dev/null; then
+      js_rt="deno"
+    elif command -v node &>/dev/null; then
+      js_rt="node"
+    elif command -v nodejs &>/dev/null; then
+      js_rt="node:$(command -v nodejs)"
+    elif command -v bun &>/dev/null; then
+      js_rt="bun"
+    elif command -v qjs &>/dev/null; then
+      js_rt="quickjs"
+    fi
+    [ -n "$js_rt" ] && _YT_RT_ARGS+=(--js-runtimes "$js_rt")
+  fi
 }
 
 # Detect installed browser cookie stores (supports native, Flatpak, Snap, Zen, LibreWolf, Floorp, Firefox, Brave, Chrome, Chromium, Vivaldi, Edge)
@@ -4003,9 +4034,47 @@ manage_youtube_cookies() {
         printf 'file:%s\n' "$abs_c" > "$YT_COOKIE_CFG"
         echo "Saved YouTube cookies.txt file -> $abs_c"
       else
-        printf '%s\n' "$sub" > "$YT_COOKIE_CFG"
-        printf '%s\n' "$sub" > "$YT_COOKIE_AUTO"
-        echo "Saved preferred YouTube cookie browser -> $sub"
+        local norm_b="$sub"
+        case "$sub" in
+          firefox)
+            if [ ! -d "$HOME/.mozilla/firefox" ] && [ ! -d "$HOME/Library/Application Support/Firefox" ]; then
+              if [ -d "$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox" ]; then
+                norm_b="firefox:$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox"
+              elif [ -d "$HOME/snap/firefox/common/.mozilla/firefox" ]; then
+                norm_b="firefox:$HOME/snap/firefox/common/.mozilla/firefox"
+              fi
+            fi ;;
+          zen)
+            if [ -d "$HOME/.zen" ]; then norm_b="firefox:$HOME/.zen"
+            elif [ -d "$HOME/.var/app/app.zen_browser.zen/.zen" ]; then norm_b="firefox:$HOME/.var/app/app.zen_browser.zen/.zen"
+            elif [ -d "$HOME/Library/Application Support/Zen" ]; then norm_b="firefox:$HOME/Library/Application Support/Zen"
+            fi ;;
+          librewolf)
+            if [ -d "$HOME/.librewolf" ]; then norm_b="firefox:$HOME/.librewolf"
+            elif [ -d "$HOME/.var/app/io.gitlab.librewolf-community/.librewolf" ]; then norm_b="firefox:$HOME/.var/app/io.gitlab.librewolf-community/.librewolf"
+            fi ;;
+          floorp) [ -d "$HOME/.floorp" ] && norm_b="firefox:$HOME/.floorp" ;;
+          waterfox) [ -d "$HOME/.waterfox" ] && norm_b="firefox:$HOME/.waterfox" ;;
+          brave)
+            if [ ! -d "$HOME/.config/BraveSoftware/Brave-Browser" ] && [ -d "$HOME/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser" ]; then
+              norm_b="brave:$HOME/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"
+            fi ;;
+          chrome)
+            if [ ! -d "$HOME/.config/google-chrome" ] && [ -d "$HOME/.var/app/com.google.Chrome/config/google-chrome" ]; then
+              norm_b="chrome:$HOME/.var/app/com.google.Chrome/config/google-chrome"
+            fi ;;
+          chromium)
+            if [ ! -d "$HOME/.config/chromium" ]; then
+              if [ -d "$HOME/.var/app/org.chromium.Chromium/config/chromium" ]; then
+                norm_b="chromium:$HOME/.var/app/org.chromium.Chromium/config/chromium"
+              elif [ -d "$HOME/snap/chromium/common/chromium" ]; then
+                norm_b="chromium:$HOME/snap/chromium/common/chromium"
+              fi
+            fi ;;
+        esac
+        printf '%s\n' "$norm_b" > "$YT_COOKIE_CFG"
+        printf '%s\n' "$norm_b" > "$YT_COOKIE_AUTO"
+        echo "Saved preferred YouTube cookie browser -> $norm_b"
       fi
       return 0 ;;
   esac
@@ -4793,99 +4862,188 @@ tui_youtube_search() {
 #  4) Auto-bootstrapped latest standalone yt-dlp binary if the distro package is outdated
 _yt_download_with_fallbacks() {
   local yt_bin="$1" fmt="$2" out_tpl="$3" url="$4" opt_browser="${5:-}" opt_cookie_file="${6:-}"
+  local prog_fmt="best[height<=480][ext=mp4]/18/best[ext=mp4]/best"
+  local err_log=""
+  err_log=$(mktemp "${TMPDIR:-/tmp}/ff-yt-err.XXXXXX" 2>/dev/null || echo "${TMPDIR:-/tmp}/ff-yt-err-$$.log")
+  CLEANUP_FILES+=("$err_log")
+  local cache_cleared=0
 
-  _try_yt_dl() {
-    local bin="$1"; shift
+  _try_yt_dl_fmt() {
+    local bin="$1" dl_fmt="$2"; shift 2
     rm -f "$out_tpl" "$out_tpl".* 2>/dev/null || true
-    "$bin" --no-playlist --no-warnings -f "$fmt" --merge-output-format mp4 -o "$out_tpl" "$@" "$url"
+    "$bin" --no-playlist --no-warnings -f "$dl_fmt" --merge-output-format mp4 -o "$out_tpl" "$@" "$url" 2>"$err_log"
+  }
+
+  _try_auth_combos() {
+    local bin="$1" a_flag="$2" a_val="$3"
+    # 1. Standard invocation with auth
+    if _try_yt_dl_fmt "$bin" "$fmt" "$a_flag" "$a_val"; then
+      return 0
+    fi
+    # 2. On failure (e.g. HTTP 403 / SABR / stale cipher), clear cache & add EJS + JS runtime + IPv4
+    if [ "$cache_cleared" -eq 0 ] && _yt_is_ytdlp "$bin"; then
+      "$bin" --rm-cache-dir >/dev/null 2>&1 || true
+      cache_cleared=1
+    fi
+    _yt_populate_runtime_args "$bin"
+    local -a rt_opts=("${_YT_RT_ARGS[@]+"${_YT_RT_ARGS[@]}"}")
+    if _yt_is_ytdlp "$bin"; then
+      if _try_yt_dl_fmt "$bin" "$fmt" -4 "${rt_opts[@]+"${rt_opts[@]}"}" "$a_flag" "$a_val" --extractor-args "youtube:player_client=web_embedded,web,tv"; then
+        return 0
+      fi
+      if _try_yt_dl_fmt "$bin" "$fmt" -4 "${rt_opts[@]+"${rt_opts[@]}"}" "$a_flag" "$a_val" --extractor-args "youtube:player_client=tv,mweb"; then
+        return 0
+      fi
+      if _try_yt_dl_fmt "$bin" "$fmt" -4 "${rt_opts[@]+"${rt_opts[@]}"}" "$a_flag" "$a_val"; then
+        return 0
+      fi
+      # Progressive MP4 fallback (format 18 / progressive mp4 bypasses DASH/SABR 403)
+      if _try_yt_dl_fmt "$bin" "$prog_fmt" -4 "${rt_opts[@]+"${rt_opts[@]}"}" "$a_flag" "$a_val" --extractor-args "youtube:player_client=android_vr,tv_embedded,web_embedded,tv"; then
+        return 0
+      fi
+    else
+      if _try_yt_dl_fmt "$bin" "$prog_fmt" -4 "$a_flag" "$a_val"; then
+        return 0
+      fi
+    fi
+    return 1
+  }
+
+  _try_cookieless_combos() {
+    local bin="$1"
+    _yt_is_ytdlp "$bin" || return 1
+    _yt_populate_runtime_args "$bin"
+    local -a rt_opts=("${_YT_RT_ARGS[@]+"${_YT_RT_ARGS[@]}"}")
+    if _try_yt_dl_fmt "$bin" "$fmt" -4 "${rt_opts[@]+"${rt_opts[@]}"}" --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb"; then
+      return 0
+    fi
+    if _try_yt_dl_fmt "$bin" "$prog_fmt" -4 "${rt_opts[@]+"${rt_opts[@]}"}" --extractor-args "youtube:player_client=android_vr,tv_embedded,web_embedded,tv"; then
+      return 0
+    fi
+    return 1
   }
 
   local cfile="${opt_cookie_file:-}"
   [ -z "$cfile" ] && cfile=$(_yt_get_cookie_file 2>/dev/null || true)
 
-  # 1. Explicit cookie file if present
+  local pref_b="${opt_browser:-}"
+  if [ -z "$pref_b" ] && [ -n "${FF_YT_BROWSER:-}" ]; then
+    pref_b="$FF_YT_BROWSER"
+  fi
+  if [ -z "$pref_b" ] && [ -f "$YT_COOKIE_CFG" ]; then
+    local cfg_s=""
+    IFS= read -r cfg_s < "$YT_COOKIE_CFG" 2>/dev/null || true
+    [ -n "$cfg_s" ] && [[ "$cfg_s" != file:* ]] && pref_b="$cfg_s"
+  fi
+  if [ -z "$pref_b" ] && [ -f "$YT_COOKIE_AUTO" ]; then
+    IFS= read -r pref_b < "$YT_COOKIE_AUTO" 2>/dev/null || true
+  fi
+
+  local ok=1
+  # Stage 1: Explicit cookie file
   if [ -n "$cfile" ] && [ -s "$cfile" ]; then
-    if _try_yt_dl "$yt_bin" --cookies "$cfile" 2>/dev/null; then
-      return 0
-    fi
+    if _try_auth_combos "$yt_bin" --cookies "$cfile"; then ok=0; fi
   fi
 
-  # 2. Explicit --cookies-from-browser flag if passed
-  if [ -n "$opt_browser" ]; then
-    if _try_yt_dl "$yt_bin" --cookies-from-browser "$opt_browser"; then
+  # Stage 2: Explicit / configured browser cookies
+  if [ "$ok" -ne 0 ] && [ -n "$pref_b" ]; then
+    if _try_auth_combos "$yt_bin" --cookies-from-browser "$pref_b"; then
       mkdir -p "$CONFIG_DIR"
-      printf '%s\n' "$opt_browser" > "$YT_COOKIE_AUTO" 2>/dev/null || true
-      return 0
+      printf '%s\n' "$pref_b" > "$YT_COOKIE_AUTO" 2>/dev/null || true
+      ok=0
     fi
   fi
 
-  # 3. Cached working browser cookie spec from previous run
-  if [ -f "$YT_COOKIE_AUTO" ]; then
-    local saved_b=""
-    IFS= read -r saved_b < "$YT_COOKIE_AUTO" 2>/dev/null || true
-    if [ -n "$saved_b" ]; then
-      if _try_yt_dl "$yt_bin" --cookies-from-browser "$saved_b" 2>/dev/null; then
-        return 0
-      fi
-    fi
+  # Stage 3: Fast cookieless bypass (android_vr / tv_embedded / ios + IPv4 + EJS)
+  if [ "$ok" -ne 0 ]; then
+    if _try_cookieless_combos "$yt_bin"; then ok=0; fi
   fi
 
-  # 4. Fast android_vr / tv_embedded / ios player client bypass (avoids tv samsung & visionos bot check without needing login)
-  if _yt_is_ytdlp "$yt_bin"; then
-    if _try_yt_dl "$yt_bin" --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb" 2>/dev/null; then
-      return 0
-    fi
-  fi
-
-  # 5. Auto-detect installed browsers (native, Flatpak, Snap) and try their cookies
-  if _yt_is_ytdlp "$yt_bin"; then
+  # Stage 4: Scan remaining detected browsers (native, Flatpak, Snap, Zen, LibreWolf)
+  if [ "$ok" -ne 0 ] && _yt_is_ytdlp "$yt_bin"; then
     local bspec=""
     while IFS= read -r bspec; do
       [ -n "$bspec" ] || continue
+      [ "$bspec" = "$pref_b" ] && continue
       echo "Trying browser cookies (${bspec%%:*})..."
-      if _try_yt_dl "$yt_bin" --cookies-from-browser "$bspec" 2>/dev/null; then
+      if _try_auth_combos "$yt_bin" --cookies-from-browser "$bspec"; then
         mkdir -p "$CONFIG_DIR"
         printf '%s\n' "$bspec" > "$YT_COOKIE_AUTO" 2>/dev/null || true
-        return 0
-      fi
-      if _try_yt_dl "$yt_bin" --cookies-from-browser "$bspec" --extractor-args "youtube:player_client=web,mweb,tv_embedded" 2>/dev/null; then
-        mkdir -p "$CONFIG_DIR"
-        printf '%s\n' "$bspec" > "$YT_COOKIE_AUTO" 2>/dev/null || true
-        return 0
+        ok=0
+        break
       fi
     done < <(_yt_list_browser_cookie_specs)
   fi
 
-  # 6. Distro yt-dlp may be outdated (old tv samsung / visionos clients); bootstrap latest official yt-dlp binary and retry!
-  if [ "$yt_bin" != "$YT_LOCAL_BIN" ] && _yt_bootstrap_latest_bin; then
-    yt_bin="$YT_LOCAL_BIN"
-    if _try_yt_dl "$yt_bin" --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb" 2>/dev/null; then
-      return 0
+  # Stage 5: Update local yt-dlp (even if already present; tries latest then nightly) and retry!
+  if [ "$ok" -ne 0 ]; then
+    local old_bin="$yt_bin"
+    local refreshed=0
+    if [ "$old_bin" != "$YT_LOCAL_BIN" ]; then
+      _yt_bootstrap_latest_bin latest && refreshed=1
+    else
+      # Local yt-dlp already exists and failed; refresh to nightly build directly
+      "$YT_LOCAL_BIN" --update-to nightly >/dev/null 2>&1 && refreshed=1 || { _yt_bootstrap_latest_bin nightly && refreshed=1; }
     fi
-    local bspec2=""
-    while IFS= read -r bspec2; do
-      [ -n "$bspec2" ] || continue
-      if _try_yt_dl "$yt_bin" --cookies-from-browser "$bspec2" 2>/dev/null; then
-        mkdir -p "$CONFIG_DIR"
-        printf '%s\n' "$bspec2" > "$YT_COOKIE_AUTO" 2>/dev/null || true
-        return 0
+    if [ "$refreshed" -eq 1 ]; then
+      yt_bin="$YT_LOCAL_BIN"
+      cache_cleared=0
+      [ -n "$cfile" ] && [ -s "$cfile" ] && _try_auth_combos "$yt_bin" --cookies "$cfile" && ok=0
+      [ "$ok" -ne 0 ] && [ -n "$pref_b" ] && _try_auth_combos "$yt_bin" --cookies-from-browser "$pref_b" && ok=0
+      [ "$ok" -ne 0 ] && _try_cookieless_combos "$yt_bin" && ok=0
+      if [ "$ok" -ne 0 ]; then
+        local bspec2=""
+        while IFS= read -r bspec2; do
+          [ -n "$bspec2" ] || continue
+          [ "$bspec2" = "$pref_b" ] && continue
+          if _try_auth_combos "$yt_bin" --cookies-from-browser "$bspec2"; then
+            mkdir -p "$CONFIG_DIR"
+            printf '%s\n' "$bspec2" > "$YT_COOKIE_AUTO" 2>/dev/null || true
+            ok=0
+            break
+          fi
+        done < <(_yt_list_browser_cookie_specs)
       fi
-    done < <(_yt_list_browser_cookie_specs)
-    # Final visible attempt with fresh yt-dlp so user sees exact output if it still fails
-    if _try_yt_dl "$yt_bin"; then
-      return 0
-    fi
-  else
-    # Final attempt showing error output
-    if _try_yt_dl "$yt_bin" --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb"; then
-      return 0
+      # If latest failed on a distro-upgraded binary, try nightly too once
+      if [ "$ok" -ne 0 ] && [ "$old_bin" != "$YT_LOCAL_BIN" ]; then
+        if "$YT_LOCAL_BIN" --update-to nightly >/dev/null 2>&1 || _yt_bootstrap_latest_bin nightly; then
+          cache_cleared=0
+          [ -n "$cfile" ] && [ -s "$cfile" ] && _try_auth_combos "$yt_bin" --cookies "$cfile" && ok=0
+          [ "$ok" -ne 0 ] && [ -n "$pref_b" ] && _try_auth_combos "$yt_bin" --cookies-from-browser "$pref_b" && ok=0
+          [ "$ok" -ne 0 ] && _try_cookieless_combos "$yt_bin" && ok=0
+        fi
+      fi
     fi
   fi
 
+  if [ "$ok" -eq 0 ]; then
+    rm -f "$err_log" 2>/dev/null || true
+    return 0
+  fi
+
+  local err_txt=""
+  [ -s "$err_log" ] && err_txt=$(cat "$err_log" 2>/dev/null || true)
+  rm -f "$err_log" 2>/dev/null || true
+  if [ -n "$err_txt" ]; then
+    printf '%s\n' "$err_txt" >&2
+  fi
   echo ""
-  echo "Tip: YouTube requested bot verification. If you are logged into YouTube in a browser, run:"
-  echo "  ff youtube cookies firefox    (or: brave, chrome, chromium, zen, librewolf, vivaldi, edge)"
-  echo "  ff youtube cookies /path/to/cookies.txt"
+  if printf '%s' "$err_txt" | grep -qiE "403|Forbidden"; then
+    echo "Tip: YouTube returned HTTP 403 Forbidden from googlevideo.com:"
+    if [ -n "$pref_b" ] && [[ "$pref_b" == firefox* ]]; then
+      echo "  - If Firefox is running, close Firefox completely or export cookies.txt ('ff youtube cookies /path/to/cookies.txt')"
+    elif [ -z "$cfile" ] && [ -z "$pref_b" ]; then
+      echo "  - Pass logged-in browser cookies: ff youtube cookies firefox  (or chrome/brave)"
+    fi
+    if ! command -v deno &>/dev/null && ! command -v node &>/dev/null && ! command -v nodejs &>/dev/null && ! command -v bun &>/dev/null; then
+      echo "  - Install a JS runtime ('deno' or 'nodejs') so yt-dlp can solve YouTube n-challenges"
+    fi
+    echo "  - Or force nightly extractor update: ff youtube update-ytdlp nightly"
+  else
+    echo "Tip: YouTube requested bot verification. If you are logged into YouTube in a browser, run:"
+    echo "  ff youtube cookies firefox    (or: brave, chrome, chromium, zen, librewolf, vivaldi, edge)"
+    echo "  ff youtube cookies /path/to/cookies.txt"
+  fi
   return 1
 }
 
@@ -4900,7 +5058,7 @@ set_youtube_logo() {
       manage_youtube_cookies "$@"
       return $? ;;
     update-ytdlp|upgrade-ytdlp)
-      _yt_bootstrap_latest_bin && echo "Updated local yt-dlp -> $YT_LOCAL_BIN"
+      _yt_bootstrap_latest_bin "${2:-latest}" && echo "Updated local yt-dlp -> $YT_LOCAL_BIN"
       return $? ;;
     -h|--help|help)
       echo "Usage: ff youtube <url> [--audio] [--play] [--player] [--fps N] [--cookies-from-browser BROWSER] [-f]"
@@ -4976,10 +5134,19 @@ set_youtube_logo() {
     echo "Fetching YouTube video info..."
     if _yt_is_ytdlp "$yt_bin"; then
       local -a mlines=()
-      local ml=""
-      while IFS= read -r ml; do
-        mlines+=("$ml")
-      done < <("$yt_bin" --no-playlist --no-warnings --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb" --print id --print title --print channel --print duration_string "$url" 2>/dev/null | head -n 4 || true)
+      local ml="" meta_cfile=""
+      meta_cfile="${opt_cookie_file:-}"
+      [ -z "$meta_cfile" ] && meta_cfile=$(_yt_get_cookie_file 2>/dev/null || true)
+      if [ -n "$meta_cfile" ] && [ -s "$meta_cfile" ]; then
+        while IFS= read -r ml; do
+          mlines+=("$ml")
+        done < <("$yt_bin" --no-playlist --no-warnings --cookies "$meta_cfile" --print id --print title --print channel --print duration_string "$url" 2>/dev/null | head -n 4 || true)
+      fi
+      if [ "${#mlines[@]}" -lt 2 ]; then
+        while IFS= read -r ml; do
+          mlines+=("$ml")
+        done < <("$yt_bin" --no-playlist --no-warnings --extractor-args "youtube:player_client=android_vr,tv_embedded,ios,mweb" --print id --print title --print channel --print duration_string "$url" 2>/dev/null | head -n 4 || true)
+      fi
       if [ "${#mlines[@]}" -lt 2 ]; then
         local bsp=""
         while IFS= read -r bsp; do
