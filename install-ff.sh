@@ -13116,10 +13116,10 @@ tui_fx_studio() {
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
-  # 2 columns x 6 rows (0..5 left column, 6..11 right column)
-  local sel=0 dirty=1 toast=""
+  # 2 columns x 7 rows (0..6 left column, 7..13 right column)
+  local sel=0 dirty=1 toast="" respects=0
   local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto"
-  local actions=("1" "2" "3" "4" "5" "0" "l" "y" "g" "i" "n" "a")
+  local actions=("1" "2" "3" "4" "5" "d" "0" "l" "y" "g" "i" "n" "a" "f")
 
   _alt_enter
   while true; do
@@ -13139,12 +13139,12 @@ tui_menu() {
     _f_center "${C_DIM}logo: ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype})  |  mods: ${cur_mods}${C_RST}"
     _f_center "${C_DIM}os: ${cur_os}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _f_2col_box "$sel" 0 "1" "Modules & Presets"  6  "L" "Logo Gallery"       "$C_CYAN_B"    "$C_GREEN_B"
-    _f_2col_box "$sel" 1 "2" "Logo & Media Hub"   7  "Y" "YouTube Search"     "$C_YELLOW_B"  "$C_GREEN_B"
-    _f_2col_box "$sel" 2 "3" "Colors & Themes"    8  "G" "Arcade & 3D FX"     "$C_MAGENTA_B" "$C_GREEN_B"
-    _f_2col_box "$sel" 3 "4" "OS Name & Header"   9  "I" "Interactive Canvas" "$C_RED_B"     "$C_GREEN_B"
-    _f_2col_box "$sel" 4 "5" "System & Backups"   10 "N" "Fetch 3D & Neo"     "$C_CYAN_B"    "$C_GREEN_B"
-    _f_2col_box "$sel" 5 "0" "Exit"               11 "A" "Help & CLI Docs"    "$C_CYAN_B"    "$C_RED_B"
+    _f_2col_box "$sel" 0 "1" "Modules & Presets"  7  "L" "Logo Gallery"       "$C_CYAN_B"    "$C_GREEN_B"
+    _f_2col_box "$sel" 1 "2" "Logo & Media Hub"   8  "Y" "YouTube Search"     "$C_YELLOW_B"  "$C_GREEN_B"
+    _f_2col_box "$sel" 2 "3" "Colors & Themes"    9  "G" "Arcade & 3D FX"     "$C_MAGENTA_B" "$C_GREEN_B"
+    _f_2col_box "$sel" 3 "4" "OS Name & Header"   10 "I" "Interactive Canvas" "$C_RED_B"     "$C_GREEN_B"
+    _f_2col_box "$sel" 4 "5" "System & Backups"   11 "N" "Fetch 3D & Neo"     "$C_CYAN_B"    "$C_GREEN_B"
+    _f_2col_box "$sel" 5 "D" "Display & Layout"   12 "A" "Help & CLI Docs"    "$C_CYAN_B"    "$C_GREEN_B"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     local qb_row="$_FRAME_ROW"
     _hit_add "$qb_row" 3  14 "act:v"
@@ -13153,6 +13153,8 @@ tui_menu() {
     _hit_add "$qb_row" 36 44 "act:z"
     _hit_add "$qb_row" 45 57 "act:u"
     _f_row "  ${C_CYAN_B}[V]${C_RST}Preview  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[E]${C_RST}Edit  ${C_GREEN_B}[Z]${C_RST}Undo  ${C_YELLOW_B}[U]${C_RST}Update"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_2col_box "$sel" 6 "0" "Exit (Run ff)"      13 "F" "Pay Respects"       "$C_MAGENTA_B" "$C_RED_B"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
@@ -13167,32 +13169,32 @@ tui_menu() {
     case "$_KEY" in
       RESIZE) continue ;;
       UP|k|K|WHEEL_UP)
-        if [ "$sel" -lt 6 ]; then
-          sel=$(( (sel - 1 + 6) % 6 ))
+        if [ "$sel" -lt 7 ]; then
+          sel=$(( (sel - 1 + 7) % 7 ))
         else
-          sel=$(( 6 + (sel - 6 - 1 + 6) % 6 ))
+          sel=$(( 7 + (sel - 7 - 1 + 7) % 7 ))
         fi
         continue ;;
       DOWN|j|J|WHEEL_DOWN)
-        if [ "$sel" -lt 6 ]; then
-          sel=$(( (sel + 1) % 6 ))
+        if [ "$sel" -lt 7 ]; then
+          sel=$(( (sel + 1) % 7 ))
         else
-          sel=$(( 6 + (sel - 6 + 1) % 6 ))
+          sel=$(( 7 + (sel - 7 + 1) % 7 ))
         fi
         continue ;;
       LEFT|h)
-        [ "$sel" -ge 6 ] && sel=$(( sel - 6 ))
+        [ "$sel" -ge 7 ] && sel=$(( sel - 7 ))
         continue ;;
       RIGHT)
-        [ "$sel" -lt 6 ] && sel=$(( sel + 6 ))
+        [ "$sel" -lt 7 ] && sel=$(( sel + 7 ))
         continue ;;
       TAB|SHIFT_TAB)
-        if [ "$sel" -lt 6 ]; then sel=$(( sel + 6 )); else sel=$(( sel - 6 )); fi
+        if [ "$sel" -lt 7 ]; then sel=$(( sel + 7 )); else sel=$(( sel - 7 )); fi
         continue ;;
       HOME)
         sel=0; continue ;;
       END)
-        sel=5; continue ;;
+        sel=6; continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
@@ -13244,6 +13246,15 @@ tui_menu() {
           toast="Nothing to undo yet"
         fi ;;
       a|A|'?') _cursor_show; printf '\033[2J\033[H'; usage; echo; _tui_pause; printf '\033[2J\033[H' ;;
+      f|F)
+        sel=13
+        respects=$(( respects + 1 ))
+        case "$respects" in
+          1) toast="F's in the chat. Respects paid to fastfetch-config. [o7]" ;;
+          2) toast="F's in the chat (x2). Another salute to fastfetch-config!" ;;
+          3) toast="Respects paid x3. The terminal salutes you, soldier. o7" ;;
+          *) toast="F's in the chat (x${respects}). Maximum respect achieved!" ;;
+        esac ;;
       0|q|Q|ESC)
         _alt_leave; _cursor_show
         echo -e "${C_GREEN}Goodbye!${C_RST}"; echo
