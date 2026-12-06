@@ -12827,8 +12827,25 @@ tui_live_preview() {
   done
 }
 
+# ── TUI Fetch (3D Spinning) & Neofetch Hub (`N` in main TUI) ─
+tui_other_fetchers() {
+  local sel=0 count=6 toast=""
+  local has_fetch="" has_nf=""
+  has_fetch=$(_find_real_bin fetch 2>/dev/null || true)
+  has_nf=$(_find_real_bin neofetch 2>/dev/null || true)
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    local f_st="${C_YELLOW_B}not installed${C_RST}"
+    [ -n "$has_fetch" ] && f_st="${C_GREEN_B}installed${C_RST}"
+    local n_st="${C_YELLOW_B}fallback mode${C_RST}"
+    [ -n "$has_nf" ] && n_st="${C_GREEN_B}installed${C_RST}"
+
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Fetch (3D) & Neofetch Managers${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_gpad "${C_DIM}fetch (areofyl): ${f_st}  ${C_DIM}|  neofetch: ${n_st}"
+    _f_gpad "${C_DIM}fetch (areofyl): ${f_st}${C_RST}  ${C_DIM}|  neofetch: ${n_st}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _f_item 0 "$sel" "1" "Fetch 3D Spinning Logo Gallery (live 3D spin!)" 3
     _f_item 1 "$sel" "2" "Fetch 3D Config Manager (~/.config/fetch/config)" 3
