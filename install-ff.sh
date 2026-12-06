@@ -797,16 +797,16 @@ _tui_center_str() {
   [ "$lp" -lt 0 ] && lp=0
   local rp=$(( inner - _VLEN - lp ))
   [ "$rp" -lt 0 ] && rp=0
-  printf "${C_CYAN_B}║${C_RST}%*s%b%*s${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" ""
+  printf "${C_CYAN_B}║${C_RST}%*s%b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" "" "$TUI_W"
 }
 _tui_center() { _tui_center_str "$1"; printf '\n'; }
 
 _gpad_str() {
   local vis="$1"
   _vis_len "$vis"
-  local pad=$(( 56 - _VLEN ))
+  local pad=$(( 55 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf "${C_CYAN_B}║${C_RST} %b%*s${C_CYAN_B}║${C_RST}" "$vis" "$pad" ""
+  printf "${C_CYAN_B}║${C_RST} %b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$vis" "$pad" "" "$TUI_W"
 }
 _gpad() { _gpad_str "$1"; printf '\n'; }
 
@@ -816,7 +816,7 @@ _f_row() {
   _vis_len "$text"
   local pad=$(( TUI_W - 2 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${C_CYAN_B}║${C_RST}%b%*s${C_CYAN_B}║${C_RST}" "$text" "$pad" ""
+  printf -v line "${C_CYAN_B}║${C_RST}%b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$text" "$pad" "" "$TUI_W"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -828,16 +828,16 @@ _f_center() {
   [ "$lp" -lt 0 ] && lp=0
   local rp=$(( inner - _VLEN - lp ))
   [ "$rp" -lt 0 ] && rp=0
-  printf -v line "${C_CYAN_B}║${C_RST}%*s%b%*s${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" ""
+  printf -v line "${C_CYAN_B}║${C_RST}%*s%b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" "" "$TUI_W"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_gpad() {
   local vis="$1" line=""
   _vis_len "$vis"
-  local pad=$(( 56 - _VLEN ))
+  local pad=$(( 55 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${C_CYAN_B}║${C_RST} %b%*s${C_CYAN_B}║${C_RST}" "$vis" "$pad" ""
+  printf -v line "${C_CYAN_B}║${C_RST} %b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$vis" "$pad" "" "$TUI_W"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -7530,7 +7530,7 @@ _capture_ff_logo_ascii() {
   if [ -z "$art" ]; then
     art=$'      /\\      \n     /  \\     \n    / /\\ \\    \n   / /__\\ \\   \n  /  ____  \\  \n /_/      \\_\\ '
   fi
-  printf '%s\n' "$art"
+  printf '%s\n' "$art" | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); gsub(/\$[1-9]/, ""); sub(/\r$/, ""); print }'
 }
 
 _ff_run_interactive_engine() {
@@ -7550,8 +7550,10 @@ _ff_run_interactive_engine() {
   CLEANUP_FILES+=("$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods")
 
   _capture_ff_logo_ascii > "$tmp_logo"
-  fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false 2>/dev/null > "$tmp_info_ansi" || true
-  awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); sub(/\r$/, ""); print }' "$tmp_info_ansi" > "$tmp_info_raw"
+  if ! fastfetch --config "$CONFIG_FILE" --logo none --pipe 2>/dev/null > "$tmp_info_ansi" || [ ! -s "$tmp_info_ansi" ]; then
+    fastfetch --config "$CONFIG_FILE" --logo-type none --pipe 2>/dev/null > "$tmp_info_ansi" || true
+  fi
+  awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); sub(/\r$/, ""); if (length($0) > 0) print }' "$tmp_info_ansi" > "$tmp_info_raw"
   jq_read -r '.modules[]? | if type == "string" then . elif (.type == "custom" and .key == "OS") then "os" else (.type // "custom") end' "$CONFIG_FILE" 2>/dev/null > "$tmp_mods" || true
 
   local self_bin="${0}"
@@ -7589,10 +7591,9 @@ if not info_lines:
         "Memory: 4.20 GiB / 32.00 GiB",
     ]
 
-# Normalize logo box dimensions
 logo_h = len(logo_lines)
 logo_w = max((len(l) for l in logo_lines), default=12)
-logo_w = max(18, min(46, logo_w))
+logo_w = max(18, min(44, logo_w))
 logo_grid = [l.ljust(logo_w)[:logo_w] for l in logo_lines]
 
 stop_flag = False
@@ -7627,6 +7628,9 @@ def write_tty(s):
 def enter_screen():
     write_tty("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[2J\x1b[H")
 
+def clear_mode_screen():
+    write_tty("\x1b[0m\x1b[2J\x1b[H")
+
 def leave_screen():
     write_tty("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[0m")
     if old_tattr is not None and tty_fd is not None:
@@ -7660,6 +7664,27 @@ def rgb_fg(r, g, b):
 
 def rgb_bg(r, g, b):
     return f"\x1b[48;2;{max(0,min(255,int(r)))};{max(0,min(255,int(g)))};{max(0,min(255,int(b)))}m"
+
+def format_info_line(txt, max_w, is_sel=False, ptr=""):
+    txt = txt[:max(8, max_w)]
+    hl = "\x1b[48;5;236m" if is_sel else ""
+    if ":" in txt:
+        k_p, v_p = txt.split(":", 1)
+        return f"{ptr}{hl}\x1b[1;36m{k_p}:\x1b[0m{hl}\x1b[1;37m{v_p}\x1b[0m"
+    if txt.startswith("-") or txt.startswith("─") or txt.startswith("="):
+        return f"{ptr}{hl}\x1b[2;36m{txt}\x1b[0m"
+    return f"{ptr}{hl}\x1b[1;32m{txt}\x1b[0m"
+
+def finish_frame(out, drawn_body_rows, rows, footer_str, toast_str=None):
+    # Explicitly clear every remaining row down to rows-1 so old text never bleeds through
+    start_row = 3 + drawn_body_rows
+    end_row = (rows - 1) if toast_str is not None else rows
+    for ry in range(start_row, end_row):
+        out.append(f"\x1b[{ry};1H\x1b[K")
+    if toast_str is not None:
+        out.append(f"\x1b[{rows-1};1H{toast_str}\x1b[K\x1b[0m")
+    out.append(f"\x1b[{rows};1H{footer_str}\x1b[K\x1b[0m\x1b[?2026l")
+    write_tty("".join(out))
 
 mouse_re = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
 
@@ -7708,8 +7733,8 @@ def poll_inputs():
 def reload_fastfetch_info():
     global info_lines, mod_names
     try:
-        out = subprocess.check_output(["fastfetch", "--config", cfg_file, "--logo-type", "none", "--pipe", "false"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
-        raw = [re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).rstrip("\r") for l in out.splitlines()]
+        out = subprocess.check_output(["fastfetch", "--config", cfg_file, "--logo", "none", "--pipe"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
+        raw = [re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).rstrip("\r") for l in out.splitlines() if l.strip()]
         if raw:
             info_lines = raw
     except Exception:
@@ -7741,10 +7766,11 @@ def prompt_inline_text(prompt_label, default_val=""):
 
 # ── MODE 1: INTERACTIVE GRABBER HAND (`ff fx hand` / `ff grab`) ──
 def run_hand_fx():
+    clear_mode_screen()
     cols, rows = get_term_size()
     target_row = min(2, max(0, len(info_lines) - 1))
     auto_mode = True
-    hand_state = "IDLE"   # IDLE, REACHING, GRABBING, PULLING, CRUNCHING, THROWING
+    hand_state = "IDLE"
     hand_x = logo_w + 1
     grabbed_idx = -1
     grabbed_text = ""
@@ -7752,13 +7778,13 @@ def run_hand_fx():
     crunch_particles = []
     shake_t = 0.0
     auto_timer = time.monotonic() + 0.6
-    score_stolen = 0
     info_col = logo_w + 6
 
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = min(logo_w + 6, max(22, cols // 2 - 10))
+        info_col = logo_w + 6
+        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -7820,11 +7846,9 @@ def run_hand_fx():
                 hand_x = logo_w
                 hand_state = "REACHING"
             else:
-                # Throw everything back when all lines are stolen!
                 stolen_lines.clear()
                 auto_timer = t0 + 1.0
 
-        # Update hand state machine
         if hand_state == "REACHING":
             hand_x += 2.6
             if hand_x >= info_col + 2:
@@ -7840,7 +7864,6 @@ def run_hand_fx():
             hand_x -= 2.4
             if hand_x <= max(4, logo_w // 2):
                 hand_state = "CRUNCHING"
-                score_stolen += 1
                 hy = 3 + grabbed_idx
                 for _ in range(22):
                     ch = random.choice(list(grabbed_text.strip() or "*#@%!"))
@@ -7856,21 +7879,15 @@ def run_hand_fx():
                 hand_state = "IDLE"
                 auto_timer = t0 + 0.9
 
-        # Render frame
         out = ["\x1b[?2026h\x1b[H"]
-        hdr = f" \x1b[1;36mFASTFETCH INTERACTIVE GRABBER HAND\x1b[0m  \x1b[2m|  Stolen Specs: \x1b[1;33m{len(stolen_lines)}/{len(info_lines)}\x1b[0m  \x1b[2m|  Auto: \x1b[1;32m{'ON' if auto_mode else 'OFF'}\x1b[0m"
-        out.append(hdr + "\x1b[K\r\n")
+        out.append(f" \x1b[1;36mFASTFETCH INTERACTIVE GRABBER HAND\x1b[0m  \x1b[2m|  Stolen Specs: \x1b[1;33m{len(stolen_lines)}/{len(info_lines)}\x1b[0m  \x1b[2m|  Auto: \x1b[1;32m{'ON' if auto_mode else 'OFF'}\x1b[0m\x1b[K\r\n")
         out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
 
-        max_h = max(logo_h, len(info_lines)) + 2
-        for r in range(min(rows - 4, max_h)):
-            row_y = r + 3
+        max_h = min(rows - 4, max(logo_h, len(info_lines)) + 2)
+        for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            # Color logo with slight pulse when crunching
             l_col = "\x1b[1;31m" if hand_state == "CRUNCHING" else "\x1b[1;36m"
-            line_buf = f"  {l_col}{l_str}\x1b[0m"
-
-            # Draw system info line on the right
+            line_buf = f"  {l_col}{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
                 is_sel = (r == target_row)
                 ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
@@ -7879,25 +7896,16 @@ def run_hand_fx():
                         pass
                     else:
                         ghost = "░" * min(28, max(8, len(info_lines[r])))
-                        line_buf += f"\x1b[{info_col}G{ptr}\x1b[2;31m[SNATCHED BY LOGO] {ghost}\x1b[0m"
+                        line_buf += f"{ptr}\x1b[2;31m[SNATCHED BY LOGO] {ghost}\x1b[0m"
                 else:
-                    txt = info_lines[r][:max(10, cols - info_col - 4)]
-                    if ":" in txt:
-                        k_part, v_part = txt.split(":", 1)
-                        hl = "\x1b[48;5;236m" if is_sel else ""
-                        line_buf += f"\x1b[{info_col}G{ptr}{hl}\x1b[1;36m{k_part}:\x1b[0m{hl}\x1b[1;37m{v_part}\x1b[0m"
-                    else:
-                        hl = "\x1b[48;5;236m" if is_sel else ""
-                        line_buf += f"\x1b[{info_col}G{ptr}{hl}\x1b[1;32m{txt}\x1b[0m"
+                    line_buf += format_info_line(info_lines[r], cols - info_col - 4, is_sel, ptr)
             out.append(line_buf + "\x1b[K\r\n")
 
-        # Overlay the articulated Grabber Arm & Hand on target/grabbed row!
         active_r = grabbed_idx if hand_state != "IDLE" else target_row
         hy = 3 + max(0, min(rows - 5, active_r))
         arm_start = max(4, logo_w - 2)
         hx = int(hand_x)
         if hand_state == "IDLE":
-            # Idle menacing claw peeking from the right edge of the logo at target_row
             out.append(f"\x1b[{hy};{arm_start}H\x1b[1;33m═══╣🖐\x1b[0m")
         else:
             if hand_state == "GRABBING":
@@ -7908,17 +7916,13 @@ def run_hand_fx():
             claw = "🖐" if hand_state == "REACHING" else ("✊" if hand_state in ("GRABBING", "PULLING") else "💥")
             out.append(f"\x1b[{hy};{arm_start}H\x1b[1;33m{arm_str}{claw}\x1b[0m")
             if hand_state in ("GRABBING", "PULLING", "THROWING") and grabbed_text:
-                 yank_col = max(2, min(cols - 15, hx + 2))
-                 clipped = grabbed_text[:max(6, cols - yank_col - 2)]
-                 out.append(f"\x1b[{hy};{yank_col}H\x1b[48;2;180;30;60m\x1b[1;37m {clipped} \x1b[0m")
+                yank_col = max(2, min(cols - 15, hx + 2))
+                clipped = grabbed_text[:max(6, cols - yank_col - 2)]
+                out.append(f"\x1b[{hy};{yank_col}H\x1b[48;2;180;30;60m\x1b[1;37m {clipped} \x1b[0m")
 
-        # Update & draw crunch particles inside logo
         next_p = []
         for p in crunch_particles:
-            p[0] += p[2]
-            p[1] += p[3]
-            p[3] += 0.08
-            p[6] -= 1
+            p[0] += p[2]; p[1] += p[3]; p[3] += 0.08; p[6] -= 1
             px, py = int(p[0]), int(p[1])
             if p[6] > 0 and 2 <= px < cols - 1 and 3 <= py < rows - 2:
                 r_c, g_c, b_c = hsv_to_rgb(p[5], 0.9, 1.0)
@@ -7926,16 +7930,15 @@ def run_hand_fx():
                 next_p.append(p)
         crunch_particles = next_p
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/Space/Enter]\x1b[0m\x1b[48;5;235m Grab Line  \x1b[1;33m[↑/↓/Hover]\x1b[0m\x1b[48;5;235m Aim Hand  \x1b[1;32m[t/RightClick]\x1b[0m\x1b[48;5;235m Throw Back  \x1b[1;35m[a]\x1b[0m\x1b[48;5;235m Auto  \x1b[1;37m[r]\x1b[0m\x1b[48;5;235m Restore  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;36m [Click/Space]\x1b[0m\x1b[48;5;235m Grab Line  \x1b[1;33m[↑/↓]\x1b[0m\x1b[48;5;235m Aim Hand  \x1b[1;32m[t/RightClick]\x1b[0m\x1b[48;5;235m Throw Back  \x1b[1;35m[a]\x1b[0m\x1b[48;5;235m Auto  \x1b[1;37m[r]\x1b[0m\x1b[48;5;235m Restore  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, max_h, rows, footer)
         dt = time.monotonic() - t0
         if dt < 0.025:
             time.sleep(0.025 - dt)
 
 # ── MODE 2: INTERACTIVE 3D EXTRUDED LOGO (`ff 3d` / `ff fx 3d`) ──
 def run_3d_fx():
-    # Collect 2D foreground points from user's current logo
+    clear_mode_screen()
     pts_2d = []
     cy = logo_h / 2.0
     cx = logo_w / 2.0
@@ -7949,16 +7952,17 @@ def run_3d_fx():
     auto_spin = True
     zoom = 1.05
     depth_layers = 5
-    shader_mode = 0  # 0: Voxel Shaded, 1: Rainbow Chrome, 2: Neon Hologram, 3: Original Chars
+    shader_mode = 0
     shader_names = ["Voxel Depth (█▓▒░)", "Rainbow 3D Chrome", "Cyber Hologram", "Extruded ASCII"]
     drag_last = None
 
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        box_w = min(48, max(28, logo_w + 10))
+        box_w = min(46, max(28, logo_w + 8))
         box_h = min(rows - 4, max(18, logo_h + 4))
         info_col = box_w + 5
+        gap_spaces = "   "
 
         for ev in poll_inputs():
             if ev[0] == "KEY":
@@ -7979,7 +7983,7 @@ def run_3d_fx():
                     zoom = min(2.2, zoom + 0.12)
                 elif k in ("-", "_"):
                     zoom = max(0.45, zoom - 0.12)
-                elif k in ("d", "D"):
+                elif k in ("d", "D", "[", "]"):
                     depth_layers = 2 + ((depth_layers - 1) % 8)
                 elif k in ("s", "S", "c", "C"):
                     shader_mode = (shader_mode + 1) % len(shader_names)
@@ -7992,10 +7996,8 @@ def run_3d_fx():
                 elif btn == 65:
                     zoom = max(0.45, zoom - 0.1)
                 elif (btn & 32) and drag_last is not None:
-                    dx = mc - drag_last[0]
-                    dy = mr - drag_last[1]
-                    yaw += dx * 0.07
-                    pitch += dy * 0.06
+                    yaw += (mc - drag_last[0]) * 0.07
+                    pitch += (mr - drag_last[1]) * 0.06
                     drag_last = (mc, mr)
                     auto_spin = False
                 elif st == "M" and (btn & 3) == 0:
@@ -8009,7 +8011,6 @@ def run_3d_fx():
 
         cos_y, sin_y = math.cos(yaw), math.sin(yaw)
         cos_x, sin_x = math.cos(pitch), math.sin(pitch)
-
         zbuf = [[-999.0] * box_w for _ in range(box_h)]
         cbuf = [[" "] * box_w for _ in range(box_h)]
         colbuf = [[""] * box_w for _ in range(box_h)]
@@ -8022,45 +8023,36 @@ def run_3d_fx():
             z0 = (z_idx - (depth_layers - 1) / 2.0) * 0.75
             is_front_or_back = (z_idx == 0 or z_idx == depth_layers - 1)
             for x0, y0, ch in pts_2d:
-                # 3D Rotation Y then X
                 rx = x0 * cos_y + z0 * sin_y
                 rz = -x0 * sin_y + z0 * cos_y
                 ry = y0 * cos_x - rz * sin_x
                 rz2 = y0 * sin_x + rz * cos_x
-
                 fov = 26.0
                 persp = (fov / max(6.0, fov - rz2)) * zoom
                 sx = int(half_w + rx * persp * 1.85)
                 sy = int(half_h + ry * persp)
-
-                if 0 <= sx < box_w and 0 <= sy < box_h:
-                    if rz2 > zbuf[sy][sx]:
-                        zbuf[sy][sx] = rz2
-                        # Directional lighting normal approximation
-                        lum = max(0.0, min(1.0, (rz2 + 6.0) / 12.0))
-                        if is_front_or_back:
-                            lum = min(1.0, lum + 0.22)
-                        if shader_mode == 0:
-                            s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
-                            r_c, g_c, b_c = int(40 + 180 * lum), int(140 + 115 * lum), int(200 + 55 * lum)
-                            cbuf[sy][sx] = s_ch
-                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
-                        elif shader_mode == 1:
-                            s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
-                            hue = (t0 * 0.25 + (sx + sy) * 0.03) % 1.0
-                            r_c, g_c, b_c = hsv_to_rgb(hue, 0.85, 0.35 + 0.65 * lum)
-                            cbuf[sy][sx] = s_ch
-                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
-                        elif shader_mode == 2:
-                            # Cyber hologram with scanline flicker
-                            scan = 1.0 if (sy + int(t0 * 15)) % 3 != 0 else 0.55
-                            r_c, g_c, b_c = int(20 * scan), int(255 * lum * scan), int(180 * lum * scan)
-                            cbuf[sy][sx] = "▓" if is_front_or_back else "░"
-                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
-                        else:
-                            r_c, g_c, b_c = int(70 + 185 * lum), int(170 + 85 * lum), 255
-                            cbuf[sy][sx] = ch if is_front_or_back else "▒"
-                            colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
+                if 0 <= sx < box_w and 0 <= sy < box_h and rz2 > zbuf[sy][sx]:
+                    zbuf[sy][sx] = rz2
+                    lum = max(0.0, min(1.0, (rz2 + 6.0) / 12.0))
+                    if is_front_or_back:
+                        lum = min(1.0, lum + 0.22)
+                    if shader_mode == 0:
+                        s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
+                        cbuf[sy][sx] = s_ch
+                        colbuf[sy][sx] = rgb_fg(40 + 180 * lum, 140 + 115 * lum, 200 + 55 * lum)
+                    elif shader_mode == 1:
+                        s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
+                        hue = (t0 * 0.25 + (sx + sy) * 0.03) % 1.0
+                        r_c, g_c, b_c = hsv_to_rgb(hue, 0.85, 0.35 + 0.65 * lum)
+                        cbuf[sy][sx] = s_ch
+                        colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
+                    elif shader_mode == 2:
+                        scan = 1.0 if (sy + int(t0 * 15)) % 3 != 0 else 0.55
+                        cbuf[sy][sx] = "▓" if is_front_or_back else "░"
+                        colbuf[sy][sx] = rgb_fg(20 * scan, 255 * lum * scan, 180 * lum * scan)
+                    else:
+                        cbuf[sy][sx] = ch if is_front_or_back else "▒"
+                        colbuf[sy][sx] = rgb_fg(70 + 185 * lum, 170 + 85 * lum, 255)
 
         out = ["\x1b[?2026h\x1b[H"]
         out.append(f" \x1b[1;36mFASTFETCH 3D EXTRUDED LOGO ENGINE\x1b[0m  \x1b[2m|  Shader: \x1b[1;33m{shader_names[shader_mode]}\x1b[0m  \x1b[2m|  Depth: \x1b[1;32m{depth_layers}x\x1b[0m  \x1b[2m|  Zoom: \x1b[1;37m{zoom:.2f}x\x1b[0m\x1b[K\r\n")
@@ -8077,26 +8069,20 @@ def run_3d_fx():
                         row_chars.append(" ")
             else:
                 row_chars.append(" " * box_w)
-            line_str = " " + "".join(row_chars)
-
+            line_str = " " + "".join(row_chars) + gap_spaces
             if r < len(info_lines):
-                txt = info_lines[r][:max(10, cols - info_col - 2)]
-                if ":" in txt:
-                    k_p, v_p = txt.split(":", 1)
-                    line_str += f"\x1b[{info_col}G\x1b[1;36m{k_p}:\x1b[0m\x1b[1;37m{v_p}\x1b[0m"
-                else:
-                    line_str += f"\x1b[{info_col}G\x1b[1;32m{txt}\x1b[0m"
+                line_str += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_str + "\x1b[K\r\n")
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Drag/Arrows/WASD]\x1b[0m\x1b[48;5;235m Rotate 3D  \x1b[1;33m[Wheel/+/-]\x1b[0m\x1b[48;5;235m Zoom  \x1b[1;32m[s]\x1b[0m\x1b[48;5;235m Shader  \x1b[1;35m[d]\x1b[0m\x1b[48;5;235m Depth  \x1b[1;37m[Space]\x1b[0m\x1b[48;5;235m Pause  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;36m [Drag/Arrows/WASD]\x1b[0m\x1b[48;5;235m Rotate 3D  \x1b[1;33m[Wheel/+/-]\x1b[0m\x1b[48;5;235m Zoom  \x1b[1;32m[s/c]\x1b[0m\x1b[48;5;235m Shader  \x1b[1;35m[d]\x1b[0m\x1b[48;5;235m Depth  \x1b[1;37m[Space]\x1b[0m\x1b[48;5;235m Pause  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_rows, rows, footer)
         dt = time.monotonic() - t0
         if dt < 0.022:
             time.sleep(0.022 - dt)
 
 # ── MODE 3: CHOMP / PAC-MAN EATING YOUR OUTPUT (`ff chomp` / `ff fx chomp`) ──
 def run_chomp_fx():
+    clear_mode_screen()
     cols, rows = get_term_size()
     info_col = logo_w + 5
     eaten = [set() for _ in range(len(info_lines))]
@@ -8109,6 +8095,7 @@ def run_chomp_fx():
         t0 = time.monotonic()
         cols, rows = get_term_size()
         info_col = logo_w + 5
+        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8140,7 +8127,6 @@ def run_chomp_fx():
                     bytes_eaten += 1
                     crumbs.append([float(info_col + c_idx), float(3 + pac_row), random.uniform(-0.8, -0.2), random.uniform(-0.5, 0.5), 12])
             if rel_c > line_len + 4:
-                # Move to next uneaten line
                 uneaten_rows = [i for i in range(len(info_lines)) if len(eaten[i]) < len(info_lines[i].replace(" ", ""))]
                 if uneaten_rows:
                     pac_row = uneaten_rows[0]
@@ -8157,18 +8143,17 @@ def run_chomp_fx():
         max_h = min(rows - 4, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m"
+            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
                 chars = []
-                for idx, ch in enumerate(info_lines[r]):
+                for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
                     if idx in eaten[r]:
                         chars.append("\x1b[2;33m·\x1b[0m" if idx % 3 == 0 else " ")
                     else:
                         chars.append(f"\x1b[1;37m{ch}\x1b[0m")
-                row_buf += f"\x1b[{info_col}G" + "".join(chars)
+                row_buf += "".join(chars)
             out.append(row_buf + "\x1b[K\r\n")
 
-        # Draw animated Pac-Man chomper
         mouth_open = (int(t0 * 14) % 2 == 0)
         pac_sprite = "\x1b[1;33mᗧ\x1b[0m" if mouth_open else "\x1b[1;33m●\x1b[0m"
         py = 3 + pac_row
@@ -8184,24 +8169,25 @@ def run_chomp_fx():
                 next_c.append(cr)
         crumbs = next_c
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [↑/↓/Click]\x1b[0m\x1b[48;5;235m Steer Chomper to Line  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Respawn Output  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;33m [↑/↓/Click]\x1b[0m\x1b[48;5;235m Steer Chomper to Line  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Respawn Output  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
 # ── MODE 4: LOGO LASER CANNON (`ff laser` / `ff fx laser`) ──
 def run_laser_fx():
+    clear_mode_screen()
     cols, rows = get_term_size()
     info_col = logo_w + 5
     aim_row = min(2, max(0, len(info_lines) - 1))
     firing = True
-    heat_map = {}  # (r, c) -> float heat (0..2.0, >1.4 vaporized)
+    heat_map = {}
     sparks = []
 
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
         info_col = logo_w + 5
+        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8224,7 +8210,6 @@ def run_laser_fx():
 
         if firing and 0 <= aim_row < len(info_lines):
             line = info_lines[aim_row]
-            # Find first non-vaporized character on aimed row
             hit_c = len(line)
             for idx, ch in enumerate(line):
                 if ch != " " and heat_map.get((aim_row, idx), 0.0) < 1.5:
@@ -8244,10 +8229,10 @@ def run_laser_fx():
         max_h = min(rows - 4, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m"
+            row_buf = f"  \x1b[1;36m{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
                 chars = []
-                for idx, ch in enumerate(info_lines[r]):
+                for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
                     h = heat_map.get((r, idx), 0.0)
                     if h >= 1.5:
                         chars.append("\x1b[2;31m░\x1b[0m" if ch != " " else " ")
@@ -8257,10 +8242,9 @@ def run_laser_fx():
                         chars.append(f"\x1b[1;33m{ch}\x1b[0m")
                     else:
                         chars.append(f"\x1b[1;37m{ch}\x1b[0m")
-                row_buf += f"\x1b[{info_col}G" + "".join(chars)
+                row_buf += "".join(chars)
             out.append(row_buf + "\x1b[K\r\n")
 
-        # Draw laser beam from logo center to target line
         origin_x = max(4, logo_w // 2 + 2)
         target_y = 3 + aim_row
         if firing and 3 <= target_y < rows - 1 and beam_end_x > origin_x:
@@ -8277,55 +8261,68 @@ def run_laser_fx():
                 next_s.append(sp)
         sparks = next_s
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;31m [Hover/↑/↓]\x1b[0m\x1b[48;5;235m Aim Laser  \x1b[1;33m[Click/Space]\x1b[0m\x1b[48;5;235m Toggle Fire  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Repair Output  \x1b[1;37m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;31m [Hover/↑/↓]\x1b[0m\x1b[48;5;235m Aim Laser  \x1b[1;33m[Click/Space]\x1b[0m\x1b[48;5;235m Toggle Fire  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Repair Output  \x1b[1;37m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
 # ── MODE 5: 2D RIGID-BODY / PARTICLE GRAVITY PHYSICS (`ff gravity` / `ff fx gravity`) ──
 def run_gravity_fx():
+    clear_mode_screen()
     cols, rows = get_term_size()
     info_col = logo_w + 5
     particles = []
-    # Spawn particles from logo and system info
+    # Each particle: [x, y, vx, vy, ch, col, home_x, home_y, delay, settled]
     for r, line in enumerate(logo_grid):
         for c, ch in enumerate(line):
             if ch != " ":
-                particles.append([float(2 + c), float(3 + r), 0.0, 0.0, ch, "\x1b[1;36m", float(2 + c), float(3 + r), random.uniform(0.0, 0.45)])
+                particles.append([float(2 + c), float(3 + r), 0.0, 0.0, ch, "\x1b[1;36m", float(2 + c), float(3 + r), (logo_h - r) * 0.025 + random.uniform(0.0, 0.15), False])
     for r, line in enumerate(info_lines):
         for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
             if ch != " ":
                 col = "\x1b[1;33m" if c < line.find(":") + 1 else "\x1b[1;37m"
-                particles.append([float(info_col + c), float(3 + r), 0.0, 0.0, ch, col, float(info_col + c), float(3 + r), random.uniform(0.05, 0.7)])
+                particles.append([float(info_col + c), float(3 + r), 0.0, 0.0, ch, col, float(info_col + c), float(3 + r), (len(info_lines) - r) * 0.03 + random.uniform(0.02, 0.25), False])
 
     start_t = time.monotonic()
     rewinding = False
+    grav_dir = 1.0  # 1.0 = down, -1.0 = ceiling, 0.0 = zero-G
 
     def blast(bx, by):
         nonlocal rewinding
         rewinding = False
         for p in particles:
             dx = p[0] - bx
-            dy = (p[1] - by) * 2.0
-            dist = max(1.2, math.hypot(dx, dy))
-            force = min(4.5, 22.0 / dist)
-            p[2] += (dx / dist) * force + random.uniform(-0.6, 0.6)
-            p[3] += (dy / dist) * force - random.uniform(0.8, 2.2)
+            dy = (p[1] - by) * 1.8
+            dist = max(1.1, math.hypot(dx, dy))
+            force = min(4.8, 24.0 / dist)
+            p[2] += (dx / dist) * force + random.uniform(-0.8, 0.8)
+            p[3] += (dy / dist) * force - random.uniform(0.9, 2.4) * grav_dir
             p[8] = 0.0
+            p[9] = False
 
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        floor_y = float(rows - 2)
+        floor_y = rows - 2
+        ceil_y = 3
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
                     return
                 elif k == " ":
-                    blast(cols / 2.0, floor_y - 2.0)
+                    blast(cols / 2.0, float(floor_y - 2))
+                elif k in ("g", "G"):
+                    grav_dir = -1.0 if grav_dir == 1.0 else (0.0 if grav_dir == -1.0 else 1.0)
+                    rewinding = False
+                    for p in particles:
+                        p[9] = False
+                        p[3] += grav_dir * 0.4 + random.uniform(-0.4, 0.4)
                 elif k in ("r", "R"):
                     rewinding = not rewinding
+                    if not rewinding:
+                        start_t = time.monotonic()
+                        for p in particles:
+                            p[9] = False
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M" and (btn & 3) == 0:
@@ -8333,44 +8330,262 @@ def run_gravity_fx():
 
         elapsed = t0 - start_t
         grid = {}
-        for p in particles:
-            if rewinding:
-                p[0] += (p[6] - p[0]) * 0.22
-                p[1] += (p[7] - p[1]) * 0.22
-                p[2] *= 0.5
-                p[3] *= 0.5
-            elif elapsed >= p[8]:
-                p[3] += 0.14  # gravity
-                p[0] += p[2]
-                p[1] += p[3]
-                if p[1] >= floor_y:
-                    p[1] = floor_y
-                    p[3] = -p[3] * 0.58
-                    p[2] *= 0.82
-                    if abs(p[3]) < 0.18:
-                        p[3] = 0.0
-                if p[0] < 1:
-                    p[0] = 1.0; p[2] = -p[2] * 0.7
-                elif p[0] >= cols - 1:
-                    p[0] = float(cols - 2); p[2] = -p[2] * 0.7
-            gx, gy = int(round(p[0])), int(round(p[1]))
-            if 1 <= gx < cols and 3 <= gy <= rows - 2:
+        occupied = set()
+
+        if rewinding:
+            for p in particles:
+                dx = p[6] - p[0]
+                dy = p[7] - p[1]
+                if abs(dx) < 0.45 and abs(dy) < 0.45:
+                    p[0], p[1] = p[6], p[7]
+                    p[2], p[3] = 0.0, 0.0
+                else:
+                    p[0] += dx * 0.26
+                    p[1] += dy * 0.26
+                    p[2] *= 0.4; p[3] *= 0.4
+                gx, gy = int(round(p[0])), int(round(p[1]))
+                if 1 <= gx < cols and ceil_y <= gy <= floor_y:
+                    grid[(gx, gy)] = (p[5], p[4])
+        else:
+            # First reserve positions of particles still waiting on their crumble delay
+            for p in particles:
+                if elapsed < p[8]:
+                    gx, gy = int(round(p[0])), int(round(p[1]))
+                    occupied.add((gx, gy))
+                    grid[(gx, gy)] = (p[5], p[4])
+
+            # Process active particles from bottom-to-top (or top-to-bottom if inverted gravity)
+            # so falling characters collide with and stack on top of characters below them!
+            active_ps = [p for p in particles if elapsed >= p[8]]
+            active_ps.sort(key=lambda item: -item[1] if grav_dir >= 0 else item[1])
+
+            for p in active_ps:
+                p[3] += 0.14 * grav_dir
+                if grav_dir == 0.0:
+                    p[2] *= 0.98; p[3] *= 0.98
+                nx = p[0] + p[2]
+                ny = p[1] + p[3]
+                if nx < 1.0:
+                    nx = 1.0; p[2] = -p[2] * 0.65
+                elif nx >= cols - 2:
+                    nx = float(cols - 2); p[2] = -p[2] * 0.65
+                if ny < ceil_y:
+                    ny = float(ceil_y); p[3] = -p[3] * 0.45; p[2] *= 0.8
+                elif ny > floor_y:
+                    ny = float(floor_y); p[3] = -p[3] * 0.45; p[2] *= 0.8
+
+                gx = max(1, min(cols - 2, int(round(nx))))
+                gy = max(ceil_y, min(floor_y, int(round(ny))))
+
+                # Particle-to-particle collision & sand-pile stacking
+                if (gx, gy) in occupied:
+                    step_y = 1 if grav_dir >= 0 else -1
+                    prev_gx = max(1, min(cols - 2, int(round(p[0]))))
+                    prev_gy = max(ceil_y, min(floor_y, int(round(p[1]))))
+                    # Try diagonal slide (left or right) like real falling debris
+                    dirs = [-1, 1] if ((gx + gy) % 2 == 0) else [1, -1]
+                    placed = False
+                    for d_x in dirs:
+                        cand_x = max(1, min(cols - 2, prev_gx + d_x))
+                        cand_y = max(ceil_y, min(floor_y, prev_gy + step_y))
+                        if (cand_x, cand_y) not in occupied:
+                            gx, gy = cand_x, cand_y
+                            nx, ny = float(gx), float(gy)
+                            p[2] = d_x * 0.25
+                            p[3] *= 0.3
+                            placed = True
+                            break
+                    if not placed:
+                        # Rest directly on top of the blocking text character
+                        if (prev_gx, prev_gy) not in occupied:
+                            gx, gy = prev_gx, prev_gy
+                        else:
+                            # Search nearest unoccupied cell above/around
+                            for lift in range(1, rows):
+                                test_y = gy - step_y * lift
+                                if ceil_y <= test_y <= floor_y and (gx, test_y) not in occupied:
+                                    gy = test_y
+                                    break
+                                found_side = False
+                                for dx_s in (-1, 1, -2, 2):
+                                    tx = max(1, min(cols - 2, gx + dx_s))
+                                    ty = max(ceil_y, min(floor_y, gy - step_y * (lift - 1)))
+                                    if (tx, ty) not in occupied:
+                                        gx, gy = tx, ty
+                                        found_side = True
+                                        break
+                                if found_side:
+                                    break
+                        nx, ny = float(gx), float(gy)
+                        p[3] = -p[3] * 0.25 if abs(p[3]) > 0.5 else 0.0
+                        p[2] *= 0.6
+
+                p[0], p[1] = nx, ny
+                occupied.add((gx, gy))
                 grid[(gx, gy)] = (p[5], p[4])
 
+        g_lbl = "MAGNET REWIND" if rewinding else ("FLOOR COLLISION" if grav_dir > 0 else ("CEILING GRAVITY" if grav_dir < 0 else "ZERO-G FLOAT"))
         out = ["\x1b[?2026h\x1b[2J\x1b[H"]
-        out.append(f" \x1b[1;35mFASTFETCH 2D PARTICLE PHYSICS SANDBOX\x1b[0m  \x1b[2m|  Particles: \x1b[1;33m{len(particles)}\x1b[0m  \x1b[2m|  Mode: \x1b[1;32m{'MAGNET REWIND' if rewinding else 'GRAVITY'}\x1b[0m\r\n")
+        out.append(f" \x1b[1;35mFASTFETCH 2D RIGID-BODY TEXT PHYSICS\x1b[0m  \x1b[2m|  Letters: \x1b[1;33m{len(particles)}\x1b[0m  \x1b[2m|  Mode: \x1b[1;32m{g_lbl}\x1b[0m\r\n")
         out.append("\x1b[35m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
         for (gx, gy), (col, ch) in grid.items():
             out.append(f"\x1b[{gy};{gx}H{col}{ch}\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click Anywhere / Space]\x1b[0m\x1b[48;5;235m Shockwave Explosion  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Magnet Rewind to Fastfetch  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Space]\x1b[0m\x1b[48;5;235m Shockwave Blast  \x1b[1;36m[g]\x1b[0m\x1b[48;5;235m Flip Gravity/Zero-G  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Magnet Rewind  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.024)
 
-# ── MODE 6: SHADERS (MATRIX / GLITCH / WAVE / RAINBOW / FIRE) ──
-def run_shader_fx(kind):
+# ── MODE 5B: BLACK HOLE VORTEX (`ff vortex` / `ff fx vortex`) ──
+def run_vortex_fx():
+    clear_mode_screen()
     cols, rows = get_term_size()
     info_col = logo_w + 5
+    pts = []
+    for r, line in enumerate(logo_grid):
+        for c, ch in enumerate(line):
+            if ch != " ":
+                pts.append([float(2 + c), float(3 + r), ch, 0, float(2 + c), float(3 + r)])
+    for r, line in enumerate(info_lines):
+        for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
+            if ch != " ":
+                pts.append([float(info_col + c), float(3 + r), ch, 1, float(info_col + c), float(3 + r)])
+
+    cx, cy = cols / 2.0, rows / 2.0
+    rewinding = False
+    repel = False
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("r", "R"):
+                    rewinding = not rewinding
+                elif k == " ":
+                    repel = not repel
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                cx, cy = float(mc), float(max(4, min(rows - 2, mr)))
+                if st == "M" and (btn & 3) == 0:
+                    rewinding = False
+
+        grid = {}
+        for p in pts:
+            if rewinding:
+                p[0] += (p[4] - p[0]) * 0.22
+                p[1] += (p[5] - p[1]) * 0.22
+            else:
+                dx = p[0] - cx
+                dy = (p[1] - cy) * 2.0
+                dist = max(1.5, math.hypot(dx, dy))
+                ang = math.atan2(dy, dx) + (0.18 / math.sqrt(dist * 0.25))
+                rad = dist + (0.45 if repel else -0.18)
+                rad = max(2.2, min(float(cols * 0.55), rad))
+                p[0] = cx + math.cos(ang) * rad
+                p[1] = cy + (math.sin(ang) * rad) * 0.5
+            gx, gy = int(round(p[0])), int(round(p[1]))
+            if 1 <= gx < cols - 1 and 3 <= gy <= rows - 2:
+                hue = (math.atan2(gy - cy, gx - cx) / (2 * math.pi) + t0 * 0.3) % 1.0
+                rc, gc, bc = hsv_to_rgb(hue, 0.85, 1.0)
+                grid[(gx, gy)] = (rgb_fg(rc, gc, bc), p[2])
+
+        out = ["\x1b[?2026h\x1b[2J\x1b[H"]
+        out.append(f" \x1b[1;36mFASTFETCH BLACK HOLE SINGULARITY VORTEX\x1b[0m  \x1b[2m|  Core: ({int(cx)}, {int(cy)})  |  Mode: \x1b[1;33m{'REWIND' if rewinding else ('SUPERNOVA' if repel else 'ACCRETION DISK')}\x1b[0m\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
+        for (gx, gy), (col, ch) in grid.items():
+            out.append(f"\x1b[{gy};{gx}H{col}{ch}\x1b[0m")
+        if 3 <= int(cy) <= rows - 2 and 2 <= int(cx) < cols - 2:
+            out.append(f"\x1b[{int(cy)};{int(cx)}H\x1b[1;37;45m◎\x1b[0m")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/Move Mouse]\x1b[0m\x1b[48;5;235m Move Black Hole  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Supernova/Implode  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Restore Fastfetch  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
+        write_tty("".join(out))
+        time.sleep(0.025)
+
+# ── MODE 5C: LOGO FIREWORKS SHOW (`ff fireworks` / `ff fx fireworks`) ──
+def run_fireworks_fx():
+    clear_mode_screen()
+    cols, rows = get_term_size()
+    info_col = logo_w + 5
+    rockets = []
+    sparks = []
+    next_launch = time.monotonic()
+
+    def spawn_burst(bx, by):
+        hue = random.random()
+        chars = ["*", "✦", "✧", "+", "·", "•"]
+        for i in range(36):
+            ang = (i / 36.0) * 2.0 * math.pi + random.uniform(-0.1, 0.1)
+            spd = random.uniform(0.6, 2.2)
+            sparks.append([float(bx), float(by), math.cos(ang) * spd, math.sin(ang) * spd * 0.55, random.choice(chars), (hue + random.uniform(-0.08, 0.08)) % 1.0, random.randint(16, 28)])
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        info_col = logo_w + 5
+        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k == " ":
+                    spawn_burst(random.randint(8, cols - 8), random.randint(5, max(6, rows - 8)))
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if st == "M":
+                    spawn_burst(mc, max(4, min(rows - 2, mr)))
+
+        if t0 >= next_launch:
+            next_launch = t0 + random.uniform(0.35, 0.75)
+            rockets.append([float(random.randint(4, max(6, logo_w))), float(3 + logo_h // 2), random.uniform(0.5, 2.2), random.uniform(-0.9, -0.35), random.random(), random.randint(10, 22)])
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;33mFASTFETCH 24-BIT LOGO FIREWORKS\x1b[0m  \x1b[2m|  Active Sparks: \x1b[1;36m{len(sparks)}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        max_h = min(rows - 4, max(logo_h, len(info_lines)))
+        for r in range(max_h):
+            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
+            line_buf = f"  \x1b[1;36m{l_str}\x1b[0m{gap_spaces}"
+            if r < len(info_lines):
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
+            out.append(line_buf + "\x1b[K\r\n")
+
+        next_r = []
+        for rk in rockets:
+            rk[0] += rk[2]; rk[1] += rk[3]; rk[3] += 0.035; rk[5] -= 1
+            if rk[5] <= 0 or rk[1] <= 4:
+                spawn_burst(rk[0], max(4.0, rk[1]))
+            else:
+                rx_i, ry_i = int(rk[0]), int(rk[1])
+                if 2 <= rx_i < cols - 1 and 3 <= ry_i < rows - 1:
+                    out.append(f"\x1b[{ry_i};{rx_i}H\x1b[1;33m▲\x1b[0m")
+                next_r.append(rk)
+        rockets = next_r
+
+        next_sp = []
+        for sp in sparks:
+            sp[0] += sp[2]; sp[1] += sp[3]; sp[3] += 0.04; sp[2] *= 0.96; sp[6] -= 1
+            sx_i, sy_i = int(sp[0]), int(sp[1])
+            if sp[6] > 0 and 2 <= sx_i < cols - 1 and 3 <= sy_i < rows - 1:
+                rc, gc, bc = hsv_to_rgb(sp[5], 0.85, min(1.0, sp[6] / 14.0))
+                out.append(f"\x1b[{sy_i};{sx_i}H{rgb_fg(rc, gc, bc)}\x1b[1m{sp[4]}\x1b[0m")
+                next_sp.append(sp)
+        sparks = next_sp
+
+        footer = "\x1b[48;5;235m\x1b[1;33m [Click Anywhere / Space]\x1b[0m\x1b[48;5;235m Detonate Firework Burst  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, max_h, rows, footer)
+        time.sleep(0.025)
+
+# ── MODE 6: MULTI-SHADER ENGINE (MATRIX / RAINBOW / GLITCH / WAVE / FIRE) ──
+def run_shader_fx(kind):
+    clear_mode_screen()
+    cols, rows = get_term_size()
+    info_col = logo_w + 5
+    shader_modes = ["matrix", "rainbow", "glitch", "fire", "wave"]
+    if kind not in shader_modes:
+        kind = "matrix"
     palette_idx = 0
     drops = [random.randint(-20, rows) for _ in range(250)]
     decode_start = time.monotonic()
@@ -8385,6 +8600,9 @@ def run_shader_fx(kind):
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
                     return
+                elif k in ("m", "M", "TAB", " "):
+                    kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
+                    decode_start = time.monotonic()
                 elif k in ("c", "C"):
                     palette_idx = (palette_idx + 1) % 4
                 elif k in ("r", "R"):
@@ -8398,8 +8616,8 @@ def run_shader_fx(kind):
             "rainbow": "24-BIT HSV PRISM RAINBOW SHADER",
             "fire": "THERMAL PLASMA FIRE SHADER",
         }
-        out.append(f" \x1b[1;36mFASTFETCH {title_map.get(kind, kind.upper())}\x1b[0m  \x1b[2m|  [c] Palette  [r] Re-trigger  [q] Quit\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+        out.append(f" \x1b[1;36mFASTFETCH {title_map.get(kind, kind.upper())}\x1b[0m  \x1b[2m|  [m/Space] Switch Shader  [c] Palette  [r] Replay  [q] Quit\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
 
         max_h = min(rows - 4, max(logo_h, len(info_lines)) + 2)
         if kind == "matrix":
@@ -8409,7 +8627,6 @@ def run_shader_fx(kind):
         elapsed = t0 - decode_start
 
         for r in range(max_h):
-            # Compose raw full line (logo + info)
             l_part = logo_grid[r] if r < logo_h else (" " * logo_w)
             i_part = info_lines[r] if r < len(info_lines) else ""
             raw_line = ("  " + l_part).ljust(info_col) + i_part
@@ -8435,13 +8652,10 @@ def run_shader_fx(kind):
                     d_y = drops[c % len(drops)]
                     if ch != " ":
                         if elapsed * 18.0 > c + r * 1.6:
-                            if palette_idx == 0: rendered.append(f"\x1b[1;32m{ch}\x1b[0m")
-                            elif palette_idx == 1: rendered.append(f"\x1b[1;36m{ch}\x1b[0m")
-                            elif palette_idx == 2: rendered.append(f"\x1b[1;31m{ch}\x1b[0m")
-                            else: rendered.append(f"\x1b[1;33m{ch}\x1b[0m")
+                            cols_p = ("\x1b[1;32m", "\x1b[1;36m", "\x1b[1;31m", "\x1b[1;33m")
+                            rendered.append(f"{cols_p[palette_idx]}{ch}\x1b[0m")
                         else:
-                            g_ch = random.choice(glyphs)
-                            rendered.append(f"\x1b[1;37m{g_ch}\x1b[0m")
+                            rendered.append(f"\x1b[1;37m{random.choice(glyphs)}\x1b[0m")
                     else:
                         if r == d_y:
                             rendered.append(f"\x1b[1;37m{random.choice(glyphs)}\x1b[0m")
@@ -8480,25 +8694,27 @@ def run_shader_fx(kind):
                         rendered.append(f"{col}{ch}\x1b[0m")
             out.append("".join(rendered) + "\x1b[K\r\n")
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [c]\x1b[0m\x1b[48;5;235m Cycle Color Palette  \x1b[1;33m[r]\x1b[0m\x1b[48;5;235m Replay / Scramble  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;32m [m/Space]\x1b[0m\x1b[48;5;235m Next Shader (Matrix/Rainbow/Glitch/Fire/Wave)  \x1b[1;36m[c]\x1b[0m\x1b[48;5;235m Palette  \x1b[1;33m[r]\x1b[0m\x1b[48;5;235m Replay  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
 # ── GAME 1: PLAYABLE SNAKE INSIDE LOGO + UNBOUNDED OUTPUT-EATING MODE (`ff game snake`) ──
 def run_snake_game():
+    clear_mode_screen()
     cols, rows = get_term_size()
-    bw = max(24, min(38, logo_w + 4))
+    bw = max(26, min(38, logo_w + 4))
     bh = max(14, min(20, logo_h + 2))
     info_col = bw + 6
-    unbounded = False  # When True ([u]), Snake can slither out into Fastfetch info and eat your specs!
+    unbounded = False
     eaten_specs = set()
-    snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2)]
+    snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2), (bw // 2 - 3, bh // 2)]
     dx, dy = 1, 0
     score = 0
     high_score = 0
     paused = False
     game_over = False
+    bonus_star = None  # (x, y, expire_t)
+    sparks = []
 
     def spawn_apple():
         for _ in range(100):
@@ -8514,6 +8730,7 @@ def run_snake_game():
         t0 = time.monotonic()
         cols, rows = get_term_size()
         info_col = bw + 6
+        gap_spaces = " " * max(2, info_col - (2 + bw) - 1)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8531,24 +8748,18 @@ def run_snake_game():
                     unbounded = not unbounded
                 elif k in ("p", "P", " "):
                     if game_over:
-                        snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2)]
-                        dx, dy = 1, 0
-                        score = 0
-                        eaten_specs.clear()
-                        game_over = False
+                        snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2), (bw // 2 - 3, bh // 2)]
+                        dx, dy = 1, 0; score = 0; eaten_specs.clear(); game_over = False
                     else:
                         paused = not paused
                 elif k in ("r", "R"):
-                    snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2)]
-                    dx, dy = 1, 0
-                    score = 0
-                    eaten_specs.clear()
-                    game_over = False
+                    snake = [(bw // 2, bh // 2), (bw // 2 - 1, bh // 2), (bw // 2 - 2, bh // 2), (bw // 2 - 3, bh // 2)]
+                    dx, dy = 1, 0; score = 0; eaten_specs.clear(); game_over = False
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M" and (btn & 3) == 0:
                     hx, hy = snake[0]
-                    tx, ty = mc - 2, mr - 3
+                    tx, ty = mc - 3, mr - 3
                     if abs(tx - hx) > abs(ty - hy):
                         if tx > hx and dx == 0: dx, dy = 1, 0
                         elif tx < hx and dx == 0: dx, dy = -1, 0
@@ -8556,8 +8767,15 @@ def run_snake_game():
                         if ty > hy and dy == 0: dx, dy = 0, 1
                         elif ty < hy and dy == 0: dx, dy = 0, -1
 
-        max_x = (cols - 4) if unbounded else (bw - 2)
+        max_x = (cols - 5) if unbounded else (bw - 2)
         max_y = max(bh - 2, min(rows - 5, len(info_lines) - 1)) if unbounded else (bh - 2)
+
+        if bonus_star is None and random.random() < 0.015:
+            bx_s, by_s = spawn_apple()
+            if (bx_s, by_s) != apple:
+                bonus_star = (bx_s, by_s, t0 + 6.0)
+        elif bonus_star is not None and t0 > bonus_star[2]:
+            bonus_star = None
 
         if not paused and not game_over:
             hx, hy = snake[0]
@@ -8565,8 +8783,8 @@ def run_snake_game():
             if unbounded:
                 if nx < 1: nx = max_x
                 elif nx > max_x: nx = 1
-                if ny < 0: ny = max_y
-                elif ny > max_y: ny = 0
+                if ny < 1: ny = max_y
+                elif ny > max_y: ny = 1
             else:
                 if nx < 1 or nx > bw - 2 or ny < 1 or ny > bh - 2:
                     game_over = True
@@ -8579,10 +8797,16 @@ def run_snake_game():
                 if (nx, ny) == apple:
                     score += 10
                     high_score = max(high_score, score)
+                    for _ in range(8):
+                        sparks.append([float(3 + nx), float(3 + ny), random.uniform(-1.2, 1.2), random.uniform(-0.7, 0.7), 8])
                     apple = spawn_apple()
                     grew = True
-                # Check if Snake slithered onto a Fastfetch system info character in Unbounded Mode!
-                info_c = (nx + 2) - info_col
+                elif bonus_star is not None and (nx, ny) == (bonus_star[0], bonus_star[1]):
+                    score += 35
+                    high_score = max(high_score, score)
+                    bonus_star = None
+                    grew = True
+                info_c = (nx + 3) - info_col
                 if unbounded and 0 <= ny < len(info_lines) and 0 <= info_c < len(info_lines[ny]):
                     if (ny, info_c) not in eaten_specs and info_lines[ny][info_c] != " ":
                         eaten_specs.add((ny, info_c))
@@ -8594,28 +8818,29 @@ def run_snake_game():
                     snake.pop()
 
         out = ["\x1b[?2026h\x1b[H"]
-        ub_lbl = "\x1b[1;35mUNBOUNDED (EATING OUTPUT!)\x1b[0m" if unbounded else "\x1b[1;36mLOGO BOX\x1b[0m"
-        out.append(f" \x1b[1;32mFASTFETCH LOGO SNAKE\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m (Best: {high_score})  |  Mode: {ub_lbl}\x1b[K\r\n")
+        ub_lbl = "\x1b[1;35mUNBOUNDED (EATING SPECS!)\x1b[0m" if unbounded else "\x1b[1;36mLOGO ARENA\x1b[0m"
+        out.append(f" \x1b[1;32mFASTFETCH LOGO SNAKE\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m (Best: {high_score})  |  Len: \x1b[1;36m{len(snake)}\x1b[0m  |  {ub_lbl}\x1b[K\r\n")
         out.append("\x1b[32m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
 
         total_h = min(rows - 4, max(bh, len(info_lines)))
         for r in range(total_h):
-            line_buf = ""
             if r < bh:
                 if r == 0:
-                    line_buf = "  \x1b[36m╭" + ("─" * (bw - 2)) + ("╴\x1b[0m" if unbounded else "╮\x1b[0m")
+                    line_buf = "  \x1b[1;36m╔" + ("═" * (bw - 2)) + ("╡\x1b[0m" if unbounded else "╗\x1b[0m")
                 elif r == bh - 1:
-                    line_buf = "  \x1b[36m╰" + ("─" * (bw - 2)) + ("╴\x1b[0m" if unbounded else "╯\x1b[0m")
+                    line_buf = "  \x1b[1;36m╚" + ("═" * (bw - 2)) + ("╡\x1b[0m" if unbounded else "╝\x1b[0m")
                 else:
-                    r_wall = " " if unbounded else "│"
-                    # faint watermark of logo inside arena
+                    r_wall = "\x1b[1;35m·\x1b[0m" if unbounded else "\x1b[1;36m║\x1b[0m"
                     wm = []
                     for c_i in range(1, bw - 1):
                         if r - 1 < logo_h and c_i - 1 < len(logo_grid[r - 1]) and logo_grid[r - 1][c_i - 1] != " ":
                             wm.append(f"\x1b[2;36m{logo_grid[r - 1][c_i - 1]}\x1b[0m")
                         else:
-                            wm.append(" ")
-                    line_buf = f"  \x1b[36m│\x1b[0m" + "".join(wm) + f"\x1b[36m{r_wall}\x1b[0m"
+                            wm.append("\x1b[2;30m·\x1b[0m" if (r + c_i) % 2 == 0 else " ")
+                    line_buf = f"  \x1b[1;36m║\x1b[0m" + "".join(wm) + r_wall
+            else:
+                line_buf = " " * (2 + bw)
+            line_buf += gap_spaces
             if r < len(info_lines):
                 chars = []
                 for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
@@ -8624,40 +8849,57 @@ def run_snake_game():
                     else:
                         col = "\x1b[1;36m" if idx <= info_lines[r].find(":") else "\x1b[1;37m"
                         chars.append(f"{col}{ch}\x1b[0m")
-                line_buf += f"\x1b[{info_col}G" + "".join(chars)
+                line_buf += "".join(chars)
             out.append(line_buf + "\x1b[K\r\n")
 
-        # Draw apple
-        out.append(f"\x1b[{3 + apple[1]};{2 + apple[0] + 1}H\x1b[1;31m●\x1b[0m")
-        # Draw snake
-        for idx, (sx, sy) in enumerate(snake):
+        ap_col = "\x1b[1;31m" if int(t0 * 8) % 2 == 0 else "\x1b[38;2;255;90;90m"
+        out.append(f"\x1b[{3 + apple[1]};{2 + apple[0] + 1}H{ap_col}●\x1b[0m")
+        if bonus_star is not None:
+            out.append(f"\x1b[{3 + bonus_star[1]};{2 + bonus_star[0] + 1}H\x1b[1;33m★\x1b[0m")
+
+        s_len = max(1, len(snake))
+        for idx in range(len(snake) - 1, -1, -1):
+            sx, sy = snake[idx]
             scr_x = 2 + sx + 1
             scr_y = 3 + sy
             if 2 <= scr_x < cols - 1 and 3 <= scr_y < rows - 1:
-                ch = "█" if idx == 0 else "▓"
-                col = "\x1b[1;33m" if idx == 0 else "\x1b[1;32m"
-                out.append(f"\x1b[{scr_y};{scr_x}H{col}{ch}\x1b[0m")
+                if idx == 0:
+                    head_ch = "▶" if dx > 0 else ("◀" if dx < 0 else ("▲" if dy < 0 else "▼"))
+                    out.append(f"\x1b[{scr_y};{scr_x}H\x1b[1;33m{head_ch}\x1b[0m")
+                else:
+                    ratio = 1.0 - (idx / float(s_len))
+                    rc, gc, bc = int(30 * ratio), int(140 + 115 * ratio), int(110 + 120 * (1.0 - ratio))
+                    ch = "█" if idx < s_len * 0.6 else "▓"
+                    out.append(f"\x1b[{scr_y};{scr_x}H{rgb_fg(rc, gc, bc)}{ch}\x1b[0m")
+
+        next_sp = []
+        for sp in sparks:
+            sp[0] += sp[2]; sp[1] += sp[3]; sp[4] -= 1
+            if sp[4] > 0 and 2 <= int(sp[0]) < cols - 1 and 3 <= int(sp[1]) < rows - 1:
+                out.append(f"\x1b[{int(sp[1])};{int(sp[0])}H\x1b[1;33m*\x1b[0m")
+                next_sp.append(sp)
+        sparks = next_sp
 
         if game_over:
             out.append(f"\x1b[{3 + bh // 2};{4 + max(1, bw // 2 - 11)}H\x1b[41;1;37m GAME OVER! [Space/r] \x1b[0m")
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;32m [Arrows/WASD/Click]\x1b[0m\x1b[48;5;235m Steer  \x1b[1;35m[u]\x1b[0m\x1b[48;5;235m Toggle Unbounded (Eat Output!)  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Pause/Restart  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
-        time.sleep(0.065 if dx != 0 else 0.085)
+        footer = "\x1b[48;5;235m\x1b[1;32m [Arrows/WASD/Click]\x1b[0m\x1b[48;5;235m Steer  \x1b[1;35m[u]\x1b[0m\x1b[48;5;235m Unbounded Mode (Eat Output!)  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Pause/Restart  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
+        time.sleep(0.062 if dx != 0 else 0.08)
 
 # ── GAME 2: LOGO BRICK-BREAKER / BREAKOUT (`ff game breakout`) ──
 def run_breakout_game():
+    clear_mode_screen()
     cols, rows = get_term_size()
-    bw = max(28, min(42, logo_w + 6))
-    bh = max(18, min(24, logo_h + 6))
+    bw = max(30, min(42, logo_w + 6))
+    bh = max(18, min(22, logo_h + 6))
     info_col = bw + 6
     unbounded = False
 
     def build_bricks():
         bmap = {}
         for r, line in enumerate(logo_grid):
-            if r + 2 >= bh - 4:
+            if r + 2 >= bh - 5:
                 break
             for c, ch in enumerate(line):
                 if ch != " " and 1 <= c + 2 < bw - 1:
@@ -8665,10 +8907,13 @@ def run_breakout_game():
         return bmap
 
     bricks = build_bricks()
-    paddle_w = 7
+    base_paddle_w = 8
+    paddle_w = base_paddle_w
     paddle_x = float(bw // 2 - paddle_w // 2)
-    bx, by = float(bw // 2), float(bh - 4)
-    vx, vy = 0.65, -0.55
+    balls = [[float(bw // 2), float(bh - 4), 0.65, -0.55]]
+    ball_trail = []
+    powerups = []  # [x, y, kind] where kind in ('W', 'M')
+    sparks = []
     score = 0
     lives = 3
 
@@ -8676,123 +8921,174 @@ def run_breakout_game():
         t0 = time.monotonic()
         cols, rows = get_term_size()
         info_col = bw + 6
+        gap_spaces = " " * max(2, info_col - (2 + bw) - 1)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
                     return
                 elif k in ("LEFT", "a", "A", "h"):
-                    paddle_x = max(1.0, paddle_x - 3.0)
+                    paddle_x = max(1.0, paddle_x - 3.2)
                 elif k in ("RIGHT", "d", "D", "l"):
-                    paddle_x = min(float(bw - 1 - paddle_w), paddle_x + 3.0)
+                    paddle_x = min(float(bw - 1 - paddle_w), paddle_x + 3.2)
                 elif k in ("u", "U"):
                     unbounded = not unbounded
                     if unbounded:
-                        # Add system info characters as bonus bricks!
                         for r, line in enumerate(info_lines):
-                            if 1 <= r < bh - 2:
+                            if 1 <= r < bh - 3:
                                 for c, ch in enumerate(line[:max(8, cols - info_col - 4)]):
                                     if ch != " ":
                                         bricks[(info_col - 2 + c, r)] = ch
                 elif k in ("r", "R"):
-                    bricks = build_bricks()
+                    bricks = build_bricks(); paddle_w = base_paddle_w
                     score = 0; lives = 3
-                    bx, by = float(bw // 2), float(bh - 4)
-                    vx, vy = 0.65, -0.55
+                    balls = [[float(bw // 2), float(bh - 4), 0.65, -0.55]]
+                    powerups.clear()
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 paddle_x = max(1.0, min(float(bw - 1 - paddle_w), float(mc - 3 - paddle_w // 2)))
 
         max_arena_x = (cols - 5) if unbounded else (bw - 2)
-        bx += vx
-        by += vy
-        if bx <= 1:
-            bx = 1.0; vx = abs(vx)
-        elif bx >= max_arena_x:
-            bx = float(max_arena_x); vx = -abs(vx)
-        if by <= 1:
-            by = 1.0; vy = abs(vy)
+        next_balls = []
+        for b in balls:
+            ball_trail.append([b[0], b[1], 4])
+            b[0] += b[2]
+            b[1] += b[3]
+            if b[0] <= 1:
+                b[0] = 1.0; b[2] = abs(b[2])
+            elif b[0] >= max_arena_x:
+                b[0] = float(max_arena_x); b[2] = -abs(b[2])
+            if b[1] <= 1:
+                b[1] = 1.0; b[3] = abs(b[3])
 
-        # Paddle collision
-        if int(round(by)) == bh - 2 and paddle_x - 0.8 <= bx <= paddle_x + paddle_w + 0.8 and vy > 0:
-            vy = -abs(vy)
-            offset = (bx - (paddle_x + paddle_w / 2.0)) / (paddle_w / 2.0)
-            vx = max(-1.1, min(1.1, offset * 0.95))
+            if int(round(b[1])) == bh - 2 and paddle_x - 0.9 <= b[0] <= paddle_x + paddle_w + 0.9 and b[3] > 0:
+                b[3] = -abs(b[3])
+                offset = (b[0] - (paddle_x + paddle_w / 2.0)) / (paddle_w / 2.0)
+                b[2] = max(-1.15, min(1.15, offset * 0.98))
 
-        # Brick collision
-        cell = (int(round(bx)), int(round(by)))
-        if cell in bricks:
-            del bricks[cell]
-            vy = -vy
-            score += 15
-            if not bricks:
-                bricks = build_bricks()
+            cell = (int(round(b[0])), int(round(b[1])))
+            if cell in bricks:
+                del bricks[cell]
+                b[3] = -b[3]
+                score += 15
+                for _ in range(5):
+                    sparks.append([float(3 + cell[0]), float(3 + cell[1]), random.uniform(-1.1, 1.1), random.uniform(-0.6, 0.6), 7])
+                if random.random() < 0.14 and cell[0] < bw - 2:
+                    powerups.append([float(cell[0]), float(cell[1]), random.choice(["W", "M"])])
+                if not bricks:
+                    bricks = build_bricks()
 
-        if by >= bh - 1:
+            if b[1] < bh - 1:
+                next_balls.append(b)
+
+        balls = next_balls
+        if not balls:
             lives -= 1
+            paddle_w = base_paddle_w
             if lives <= 0:
-                bricks = build_bricks()
-                score = 0; lives = 3
-            bx, by = paddle_x + paddle_w / 2.0, float(bh - 3)
-            vx, vy = 0.65, -0.55
+                bricks = build_bricks(); score = 0; lives = 3
+            balls = [[paddle_x + paddle_w / 2.0, float(bh - 3), 0.65, -0.55]]
+
+        next_pu = []
+        for pu in powerups:
+            pu[1] += 0.25
+            if int(round(pu[1])) == bh - 2 and paddle_x - 1.0 <= pu[0] <= paddle_x + paddle_w + 1.0:
+                score += 50
+                if pu[2] == "W":
+                    paddle_w = min(14, paddle_w + 3)
+                elif pu[2] == "M" and len(balls) < 4:
+                    bx0, by0 = balls[0][0], balls[0][1]
+                    balls.append([bx0, by0, -0.65, -0.55])
+            elif pu[1] < bh - 1:
+                next_pu.append(pu)
+        powerups = next_pu
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;36mFASTFETCH LOGO BRICK-BREAKER\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m  |  Bricks Left: \x1b[1;32m{len(bricks)}\x1b[0m  |  Lives: \x1b[1;31m{'♥' * lives}\x1b[0m\x1b[K\r\n")
+        out.append(f" \x1b[1;36mFASTFETCH LOGO BRICK-BREAKER\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m  |  Bricks: \x1b[1;32m{len(bricks)}\x1b[0m  |  Lives: \x1b[1;31m{'♥ ' * lives}\x1b[0m\x1b[K\r\n")
         out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
 
         total_h = min(rows - 4, max(bh, len(info_lines)))
         for r in range(total_h):
-            line_buf = ""
             if r < bh:
                 if r == 0:
-                    line_buf = "  \x1b[36m╭" + ("─" * (bw - 2)) + ("╴\x1b[0m" if unbounded else "╮\x1b[0m")
+                    line_buf = "  \x1b[1;36m╔" + ("═" * (bw - 2)) + ("╡\x1b[0m" if unbounded else "╗\x1b[0m")
                 elif r == bh - 1:
-                    line_buf = "  \x1b[36m╰" + ("─" * (bw - 2)) + "╯\x1b[0m"
+                    line_buf = "  \x1b[1;36m╚" + ("═" * (bw - 2)) + "╝\x1b[0m"
                 else:
-                    r_wall = " " if unbounded else "│"
-                    line_buf = f"  \x1b[36m│\x1b[0m" + (" " * (bw - 2)) + f"\x1b[36m{r_wall}\x1b[0m"
+                    r_wall = " " if unbounded else "\x1b[1;36m║\x1b[0m"
+                    line_buf = f"  \x1b[1;36m║\x1b[0m" + (" " * (bw - 2)) + r_wall
+            else:
+                line_buf = " " * (2 + bw)
+            line_buf += gap_spaces
             if r < len(info_lines) and not unbounded:
-                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_buf + "\x1b[K\r\n")
 
-        # Draw destructible logo bricks
         for (cx, cy), ch in bricks.items():
             scr_x = 2 + cx + 1
             scr_y = 3 + cy
             if 2 <= scr_x < cols - 1 and 3 <= scr_y < rows - 1:
-                hue = ((cx + cy) * 0.06) % 1.0
-                rc, gc, bc = hsv_to_rgb(hue, 0.8, 1.0)
+                hue = (cy * 0.08 + cx * 0.015) % 1.0
+                rc, gc, bc = hsv_to_rgb(hue, 0.82, 1.0)
                 out.append(f"\x1b[{scr_y};{scr_x}H{rgb_fg(rc, gc, bc)}\x1b[1m{ch}\x1b[0m")
 
-        # Draw paddle & ball
-        px_i = 2 + int(round(paddle_x)) + 1
-        out.append(f"\x1b[{3 + bh - 2};{px_i}H\x1b[1;33m{'▀' * paddle_w}\x1b[0m")
-        ball_x = max(3, min(cols - 2, 2 + int(round(bx)) + 1))
-        ball_y = max(3, min(rows - 2, 3 + int(round(by))))
-        out.append(f"\x1b[{ball_y};{ball_x}H\x1b[1;37m●\x1b[0m")
+        for pu in powerups:
+            px_u, py_u = 3 + int(round(pu[0])), 3 + int(round(pu[1]))
+            if 3 <= py_u < rows - 1:
+                col_u = "\x1b[1;32m" if pu[2] == "W" else "\x1b[1;35m"
+                out.append(f"\x1b[{py_u};{px_u}H{col_u}[{pu[2]}]\x1b[0m")
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Mouse Hover / ←/→ / A/D]\x1b[0m\x1b[48;5;235m Move Paddle  \x1b[1;35m[u]\x1b[0m\x1b[48;5;235m Smash Output Too!  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Reset  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        next_tr = []
+        for tr in ball_trail:
+            tr[2] -= 1
+            if tr[2] > 0:
+                tx_i, ty_i = 3 + int(round(tr[0])), 3 + int(round(tr[1]))
+                if 3 <= tx_i < cols - 1 and 3 <= ty_i < rows - 1:
+                    out.append(f"\x1b[{ty_i};{tx_i}H\x1b[2;36m·\x1b[0m")
+                next_tr.append(tr)
+        ball_trail = next_tr
+
+        px_i = 2 + int(round(paddle_x)) + 1
+        pad_str = "◖" + ("═" * max(1, paddle_w - 2)) + "◗"
+        out.append(f"\x1b[{3 + bh - 2};{px_i}H\x1b[1;33m{pad_str}\x1b[0m")
+        for b in balls:
+            ball_x = max(3, min(cols - 2, 2 + int(round(b[0])) + 1))
+            ball_y = max(3, min(rows - 2, 3 + int(round(b[1]))))
+            out.append(f"\x1b[{ball_y};{ball_x}H\x1b[1;37m●\x1b[0m")
+
+        next_sp = []
+        for sp in sparks:
+            sp[0] += sp[2]; sp[1] += sp[3]; sp[4] -= 1
+            if sp[4] > 0 and 2 <= int(sp[0]) < cols - 1 and 3 <= int(sp[1]) < rows - 1:
+                out.append(f"\x1b[{int(sp[1])};{int(sp[0])}H\x1b[1;33m*\x1b[0m")
+                next_sp.append(sp)
+        sparks = next_sp
+
+        footer = "\x1b[48;5;235m\x1b[1;33m [Mouse / ←/→ / A/D]\x1b[0m\x1b[48;5;235m Move Paddle  \x1b[1;35m[u]\x1b[0m\x1b[48;5;235m Smash Output Too!  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Reset  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
 # ── GAME 3: PLAYABLE TETRIS INSIDE THE LOGO AREA (`ff game tetris`) ──
 def run_tetris_game():
+    clear_mode_screen()
     W, H = 10, 18
     board = [[0] * W for _ in range(H)]
     shapes = [
-        ([[1, 1, 1, 1]], "\x1b[1;36m"),
-        ([[1, 1], [1, 1]], "\x1b[1;33m"),
-        ([[0, 1, 0], [1, 1, 1]], "\x1b[1;35m"),
-        ([[1, 0, 0], [1, 1, 1]], "\x1b[1;34m"),
-        ([[0, 0, 1], [1, 1, 1]], "\x1b[1;37m"),
-        ([[0, 1, 1], [1, 1, 0]], "\x1b[1;32m"),
-        ([[1, 1, 0], [0, 1, 1]], "\x1b[1;31m"),
+        ([[1, 1, 1, 1]], "\x1b[38;2;0;240;255m\x1b[1m"),      # I Cyan
+        ([[1, 1], [1, 1]], "\x1b[38;2;255;220;0m\x1b[1m"),    # O Gold
+        ([[0, 1, 0], [1, 1, 1]], "\x1b[38;2;200;80;255m\x1b[1m"), # T Purple
+        ([[1, 0, 0], [1, 1, 1]], "\x1b[38;2;60;130;255m\x1b[1m"), # J Blue
+        ([[0, 0, 1], [1, 1, 1]], "\x1b[38;2;255;140;30m\x1b[1m"), # L Orange
+        ([[0, 1, 1], [1, 1, 0]], "\x1b[38;2;50;235;100m\x1b[1m"), # S Green
+        ([[1, 1, 0], [0, 1, 1]], "\x1b[38;2;255;65;85m\x1b[1m"),  # Z Red
     ]
     score = 0
     lines_cleared = 0
+    combo = 0
     cur_idx = random.randrange(len(shapes))
     next_idx = random.randrange(len(shapes))
+    hold_idx = -1
+    can_hold = True
     piece = [row[:] for row in shapes[cur_idx][0]]
     p_col = shapes[cur_idx][1]
     px, py = W // 2 - len(piece[0]) // 2, 0
@@ -8816,7 +9112,11 @@ def run_tetris_game():
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = W * 2 + 10
+        panel_w = 12  # Side panel for NEXT, HOLD, LEVEL
+        box_total_w = 2 + (W * 2 + 2) + panel_w
+        info_col = box_total_w + 3
+        gap_spaces = "   "
+
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8825,7 +9125,7 @@ def run_tetris_game():
                 if game_over:
                     if k in ("r", "R", " ", "ENTER"):
                         board = [[0] * W for _ in range(H)]
-                        score = 0; lines_cleared = 0; game_over = False
+                        score = 0; lines_cleared = 0; combo = 0; game_over = False
                     continue
                 if k in ("LEFT", "a", "A", "h") and not collides(piece, px - 1, py):
                     px -= 1
@@ -8837,12 +9137,28 @@ def run_tetris_game():
                     rot = rotate(piece)
                     if not collides(rot, px, py):
                         piece = rot
+                    elif not collides(rot, px - 1, py):
+                        px -= 1; piece = rot
+                    elif not collides(rot, px + 1, py):
+                        px += 1; piece = rot
+                elif k in ("c", "C") and can_hold:
+                    can_hold = False
+                    if hold_idx == -1:
+                        hold_idx = cur_idx
+                        cur_idx = next_idx
+                        next_idx = random.randrange(len(shapes))
+                    else:
+                        hold_idx, cur_idx = cur_idx, hold_idx
+                    piece = [row[:] for row in shapes[cur_idx][0]]
+                    p_col = shapes[cur_idx][1]
+                    px, py = W // 2 - len(piece[0]) // 2, 0
                 elif k == " ":
                     while not collides(piece, px, py + 1):
                         py += 1; score += 2
                     last_fall = 0.0
 
-        fall_delay = max(0.12, 0.48 - (lines_cleared // 5) * 0.05)
+        level = 1 + (lines_cleared // 5)
+        fall_delay = max(0.10, 0.50 - (level - 1) * 0.045)
         if not game_over and t0 - last_fall >= fall_delay:
             last_fall = t0
             if not collides(piece, px, py + 1):
@@ -8852,199 +9168,507 @@ def run_tetris_game():
                     for c, val in enumerate(row):
                         if val and 0 <= py + r < H and 0 <= px + c < W:
                             board[py + r][px + c] = p_col
-                # Clear full rows
                 new_b = [row for row in board if not all(row)]
                 cleared = H - len(new_b)
                 if cleared > 0:
+                    combo += 1
                     lines_cleared += cleared
-                    score += cleared * cleared * 100
+                    score += (cleared * cleared * 100 * level) + (combo * 25)
                     board = [[0] * W for _ in range(cleared)] + new_b
+                else:
+                    combo = 0
                 cur_idx = next_idx
                 next_idx = random.randrange(len(shapes))
                 piece = [row[:] for row in shapes[cur_idx][0]]
                 p_col = shapes[cur_idx][1]
                 px, py = W // 2 - len(piece[0]) // 2, 0
+                can_hold = True
                 if collides(piece, px, py):
                     game_over = True
 
-        # Ghost piece Y
         gy = py
         while not collides(piece, px, gy + 1):
             gy += 1
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;35mFASTFETCH LOGO TETRIS\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m  |  Lines: \x1b[1;32m{lines_cleared}\x1b[0m\x1b[K\r\n")
+        out.append(f" \x1b[1;35mFASTFETCH LOGO TETRIS\x1b[0m  |  Score: \x1b[1;33m{score}\x1b[0m  |  Lines: \x1b[1;32m{lines_cleared}\x1b[0m  |  Level: \x1b[1;36m{level}\x1b[0m\x1b[K\r\n")
         out.append("\x1b[35m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+
+        next_mat, next_col = shapes[next_idx]
+        hold_mat, hold_col = (shapes[hold_idx] if hold_idx >= 0 else ([], ""))
 
         total_h = min(rows - 4, max(H + 2, len(info_lines)))
         for r in range(total_h):
-            line_buf = ""
             if r == 0:
-                line_buf = "  \x1b[36m╭" + ("──" * W) + "╮\x1b[0m"
+                line_buf = "  \x1b[1;36m╔" + ("══" * W) + "╗\x1b[0m" + (" " * panel_w)
             elif r == H + 1:
-                line_buf = "  \x1b[36m╰" + ("──" * W) + "╯\x1b[0m"
+                line_buf = "  \x1b[1;36m╚" + ("══" * W) + "╝\x1b[0m" + (" " * panel_w)
             elif 1 <= r <= H:
                 br = r - 1
                 cells = []
                 for bc in range(W):
                     cell_col = board[br][bc]
-                    # Check active piece or ghost piece
                     pr, pc = br - py, bc - px
                     gr, gc = br - gy, bc - px
                     if 0 <= pr < len(piece) and 0 <= pc < len(piece[0]) and piece[pr][pc]:
-                        cells.append(f"{p_col}██\x1b[0m")
+                        cells.append(f"{p_col}▛▀\x1b[0m")
                     elif 0 <= gr < len(piece) and 0 <= gc < len(piece[0]) and piece[gr][gc]:
-                        cells.append("\x1b[2;37m░░\x1b[0m")
+                        cells.append("\x1b[2;36m░░\x1b[0m")
                     elif cell_col:
-                        cells.append(f"{cell_col}██\x1b[0m")
+                        cells.append(f"{cell_col}▛▀\x1b[0m")
                     else:
-                        cells.append(" ·" if (br + bc) % 2 == 0 else "  ")
-                line_buf = "  \x1b[36m│\x1b[0m" + "".join(cells) + "\x1b[36m│\x1b[0m"
+                        cells.append("\x1b[2;30m ·\x1b[0m" if (br + bc) % 2 == 0 else "  ")
+                # Build 12-char side HUD for NEXT / HOLD / COMBO
+                side_str = " " * panel_w
+                if br == 0:
+                    side_str = " \x1b[1;33mNEXT:\x1b[0m      "
+                elif br in (1, 2):
+                    nr = br - 1
+                    if nr < len(next_mat):
+                        p_vis = "".join((f"{next_col}▛▀\x1b[0m" if v else "  ") for v in next_mat[nr])
+                        pad_w = max(0, panel_w - 2 - len(next_mat[nr]) * 2)
+                        side_str = "  " + p_vis + (" " * pad_w)
+                elif br == 4:
+                    side_str = " \x1b[1;36mHOLD [c]:\x1b[0m  "
+                elif br in (5, 6):
+                    hr = br - 5
+                    if hold_idx >= 0 and hr < len(hold_mat):
+                        p_vis = "".join((f"{hold_col}▛▀\x1b[0m" if v else "  ") for v in hold_mat[hr])
+                        pad_w = max(0, panel_w - 2 - len(hold_mat[hr]) * 2)
+                        side_str = "  " + p_vis + (" " * pad_w)
+                elif br == 9:
+                    s_txt = f" LVL: {level}"
+                    side_str = f"\x1b[1;32m{s_txt.ljust(panel_w)}\x1b[0m"
+                elif br == 11 and combo > 1:
+                    c_txt = f" {combo}x COMBO!"
+                    side_str = f"\x1b[1;35m{c_txt.ljust(panel_w)}\x1b[0m"
+                line_buf = "  \x1b[1;36m║\x1b[0m" + "".join(cells) + "\x1b[1;36m║\x1b[0m" + side_str
+            else:
+                line_buf = " " * box_total_w
 
+            line_buf += gap_spaces
             if r < len(info_lines):
-                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_buf + "\x1b[K\r\n")
 
         if game_over:
             out.append(f"\x1b[{3 + H // 2};5H\x1b[41;1;37m GAME OVER [Space] \x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [←/→/A/D]\x1b[0m\x1b[48;5;235m Move  \x1b[1;33m[↑/W]\x1b[0m\x1b[48;5;235m Rotate  \x1b[1;32m[↓/S]\x1b[0m\x1b[48;5;235m Soft Drop  \x1b[1;35m[Space]\x1b[0m\x1b[48;5;235m Hard Drop  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;36m [←/→/A/D]\x1b[0m\x1b[48;5;235m Move  \x1b[1;33m[↑/W]\x1b[0m\x1b[48;5;235m Rotate  \x1b[1;32m[↓/S]\x1b[0m\x1b[48;5;235m Drop  \x1b[1;35m[Space]\x1b[0m\x1b[48;5;235m Hard Drop  \x1b[1;37m[c]\x1b[0m\x1b[48;5;235m Hold  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
 # ── GAME 4: 3D RAYCASTER (DOOM / WOLF3D) INSIDE THE LOGO AREA (`ff game doom`) ──
 def run_doom_game():
+    clear_mode_screen()
     world_map = [
-        "111111111111",
-        "100000100001",
-        "101100102201",
-        "101000000201",
-        "100003300001",
-        "102003300101",
-        "102000000101",
-        "100011000001",
-        "111111111111",
+        "11111111111111",
+        "10000010000001",
+        "10110010220201",
+        "10100000000201",
+        "10000330000001",
+        "10200330011001",
+        "10200000010001",
+        "10001100000301",
+        "10000000200001",
+        "11111111111111",
     ]
-    px, py = 2.5, 2.5
-    pa = 0.4
-    vw, vh = 36, 18
-    shades = " ░▒▓█"
+    map_h = len(world_map)
+    map_w = len(world_map[0])
+    # Guaranteed open spawn cell (1.5, 1.5) is '0'
+    px, py = 1.5, 1.5
+    pa = 0.25
+    vw = 38
+    vh = 18
+    pix_h = vh * 2  # 36 vertical subpixels via half-block '▀'
+    fov = 1.05
+    show_map = True
+    health = 100
+    ammo = 32
+    kills = 0
+    muzzle_timer = 0
+    walk_phase = 0.0
+    damage_flash = 0
+
+    def spawn_demons():
+        return [
+            {"x": 4.5, "y": 1.5, "hp": 3, "alive": True, "vx": 0.03, "vy": 0.02, "hurt": 0},
+            {"x": 8.5, "y": 3.5, "hp": 3, "alive": True, "vx": -0.02, "vy": 0.03, "hurt": 0},
+            {"x": 3.5, "y": 6.5, "hp": 3, "alive": True, "vx": 0.03, "vy": -0.02, "hurt": 0},
+            {"x": 10.5, "y": 6.5, "hp": 4, "alive": True, "vx": -0.03, "vy": -0.02, "hurt": 0},
+            {"x": 7.5, "y": 8.2, "hp": 4, "alive": True, "vx": 0.04, "vy": 0.0, "hurt": 0},
+        ]
+
+    demons = spawn_demons()
+
+    def is_free(x, y, pad=0.22):
+        for dx in (-pad, pad):
+            for dy in (-pad, pad):
+                tx, ty = int(x + dx), int(y + dy)
+                if ty < 0 or ty >= map_h or tx < 0 or tx >= map_w:
+                    return False
+                if world_map[ty][tx] != "0":
+                    return False
+        return True
+
+    def try_move(step_x, step_y):
+        nonlocal px, py, walk_phase
+        moved = False
+        if is_free(px + step_x, py):
+            px += step_x
+            moved = True
+        if is_free(px, py + step_y):
+            py += step_y
+            moved = True
+        if moved:
+            walk_phase += 0.45
+
+    def fire_shotgun():
+        nonlocal ammo, muzzle_timer, kills
+        if ammo <= 0:
+            ammo = 16
+        ammo -= 1
+        muzzle_timer = 3
+        best_d = None
+        best_dist = 999.0
+        for d in demons:
+            if not d["alive"]:
+                continue
+            dx, dy = d["x"] - px, d["y"] - py
+            dist = math.hypot(dx, dy)
+            ang = math.atan2(dy, dx) - pa
+            while ang > math.pi:
+                ang -= 2.0 * math.pi
+            while ang < -math.pi:
+                ang += 2.0 * math.pi
+            if abs(ang) < 0.22 and dist < best_dist:
+                best_dist = dist
+                best_d = d
+        if best_d is not None:
+            best_d["hp"] -= 2
+            best_d["hurt"] = 4
+            if best_d["hp"] <= 0:
+                best_d["alive"] = False
+                kills += 1
+                if all(not dm["alive"] for dm in demons):
+                    for dm in spawn_demons():
+                        demons.append(dm)
 
     while not stop_flag:
-        t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = vw + 7
+        box_total_w = vw + 4
+        info_col = box_total_w + 4
+        gap_spaces = " " * max(1, info_col - box_total_w - 1)
+
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
                     return
                 elif k in ("LEFT", "a", "A"):
-                    pa -= 0.16
+                    pa -= 0.14
                 elif k in ("RIGHT", "d", "D"):
-                    pa += 0.16
+                    pa += 0.14
                 elif k in ("UP", "w", "W"):
-                    nx, ny = px + math.cos(pa) * 0.28, py + math.sin(pa) * 0.28
-                    if world_map[int(ny)][int(nx)] == "0":
-                        px, py = nx, ny
+                    try_move(math.cos(pa) * 0.26, math.sin(pa) * 0.26)
                 elif k in ("DOWN", "s", "S"):
-                    nx, ny = px - math.cos(pa) * 0.28, py - math.sin(pa) * 0.28
-                    if world_map[int(ny)][int(nx)] == "0":
-                        px, py = nx, ny
+                    try_move(-math.cos(pa) * 0.24, -math.sin(pa) * 0.24)
+                elif k in ("e", "E"):
+                    try_move(math.cos(pa + math.pi / 2) * 0.22, math.sin(pa + math.pi / 2) * 0.22)
+                elif k in ("r", "R"):
+                    px, py, pa = 1.5, 1.5, 0.25
+                    health, ammo, kills = 100, 32, 0
+                    demons = spawn_demons()
+                elif k in ("m", "M"):
+                    show_map = not show_map
+                elif k in (" ", "f", "F", "ENTER"):
+                    fire_shotgun()
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if st == "M" and (btn & 3) == 0:
+                    fire_shotgun()
+                elif btn == 64:
+                    try_move(math.cos(pa) * 0.24, math.sin(pa) * 0.24)
+                elif btn == 65:
+                    try_move(-math.cos(pa) * 0.22, -math.sin(pa) * 0.22)
 
-        # Cast rays across vw columns
-        col_heights = []
-        col_types = []
-        col_dists = []
-        fov = 1.05
+        # Update demon AI patrol & player proximity attack
+        for d in demons:
+            if not d["alive"]:
+                continue
+            if d["hurt"] > 0:
+                d["hurt"] -= 1
+            nx, ny = d["x"] + d["vx"], d["y"] + d["vy"]
+            if is_free(nx, d["y"], 0.25):
+                d["x"] = nx
+            else:
+                d["vx"] = -d["vx"]
+            if is_free(d["x"], ny, 0.25):
+                d["y"] = ny
+            else:
+                d["vy"] = -d["vy"]
+            dist_p = math.hypot(d["x"] - px, d["y"] - py)
+            if dist_p < 3.6 and dist_p > 0.45:
+                d["x"] += ((px - d["x"]) / dist_p) * 0.018
+                d["y"] += ((py - d["y"]) / dist_p) * 0.018
+            if dist_p < 0.65:
+                health = max(0, health - 1)
+                damage_flash = 2
+                if health == 0:
+                    px, py, health, ammo = 1.5, 1.5, 100, 32
+
+        # Initialize 38x36 24-bit subpixel framebuffer
+        fb = [[(0, 0, 0) for _ in range(vw)] for _ in range(pix_h)]
+        zbuf = [999.0] * vw
+
+        # True DDA raycasting with procedural wall textures
         for c in range(vw):
             ra = (pa - fov / 2.0) + (c / float(vw)) * fov
-            rx, ry = math.cos(ra), math.sin(ra)
-            dist = 0.0
-            hit = "1"
-            while dist < 12.0:
-                dist += 0.06
-                tx, ty = int(px + rx * dist), int(py + ry * dist)
-                if ty < 0 or ty >= len(world_map) or tx < 0 or tx >= len(world_map[0]):
-                    hit = "1"; break
-                if world_map[ty][tx] != "0":
-                    hit = world_map[ty][tx]; break
-            corr_d = max(0.2, dist * math.cos(ra - pa))
-            h = int(vh / corr_d)
-            col_heights.append(h)
-            col_types.append(hit)
-            col_dists.append(corr_d)
+            rdx, rdy = math.cos(ra), math.sin(ra)
+            if abs(rdx) < 1e-6:
+                rdx = 1e-6
+            if abs(rdy) < 1e-6:
+                rdy = 1e-6
+
+            map_x, map_y = int(px), int(py)
+            ddx, ddy = abs(1.0 / rdx), abs(1.0 / rdy)
+            if rdx < 0:
+                step_x = -1
+                side_x = (px - map_x) * ddx
+            else:
+                step_x = 1
+                side_x = (map_x + 1.0 - px) * ddx
+            if rdy < 0:
+                step_y = -1
+                side_y = (py - map_y) * ddy
+            else:
+                step_y = 1
+                side_y = (map_y + 1.0 - py) * ddy
+
+            hit_tile = "1"
+            side = 0
+            for _ in range(48):
+                if side_x < side_y:
+                    side_x += ddx
+                    map_x += step_x
+                    side = 0
+                else:
+                    side_y += ddy
+                    map_y += step_y
+                    side = 1
+                if map_y < 0 or map_y >= map_h or map_x < 0 or map_x >= map_w:
+                    hit_tile = "1"
+                    break
+                if world_map[map_y][map_x] != "0":
+                    hit_tile = world_map[map_y][map_x]
+                    break
+
+            if side == 0:
+                perp_d = (map_x - px + (1 - step_x) / 2.0) / rdx
+                wall_x = py + perp_d * rdy
+            else:
+                perp_d = (map_y - py + (1 - step_y) / 2.0) / rdy
+                wall_x = px + perp_d * rdx
+            perp_d = max(0.15, abs(perp_d))
+            zbuf[c] = perp_d
+            wall_x -= math.floor(wall_x)
+            tex_x = int(wall_x * 8.0) & 7
+
+            line_h = int(pix_h / perp_d)
+            draw_start = (pix_h - line_h) // 2
+            draw_end = draw_start + line_h
+            shade = max(0.18, min(1.0, 1.15 / (1.0 + perp_d * 0.28)))
+            if side == 1:
+                shade *= 0.74
+            if muzzle_timer > 0:
+                shade = min(1.25, shade + 0.22)
+
+            for y in range(pix_h):
+                if y < draw_start:
+                    # Depth-shaded industrial ceiling
+                    cd = (pix_h / 2.0 - y) / (pix_h / 2.0)
+                    cr = int(18 * cd)
+                    cg = int(24 * cd)
+                    cb = int(46 * cd)
+                    fb[y][c] = (cr, cg, cb)
+                elif y <= draw_end:
+                    tex_y = int(((y - draw_start) / max(1.0, float(line_h))) * 8.0) & 7
+                    mortar = (tex_y in (0, 4)) or ((tex_x + (4 if tex_y >= 4 else 0)) % 8 == 0)
+                    if hit_tile == "1":
+                        base = (35, 110, 145) if mortar else (65, 200, 245)
+                    elif hit_tile == "2":
+                        stripe = ((tex_x + tex_y) % 4 < 2)
+                        base = (230, 175, 30) if stripe else (110, 75, 18)
+                    else:
+                        base = (110, 25, 30) if mortar else (225, 55, 65)
+                    fb[y][c] = (
+                        min(255, int(base[0] * shade)),
+                        min(255, int(base[1] * shade)),
+                        min(255, int(base[2] * shade)),
+                    )
+                else:
+                    # Perspective floor with checkerboard tiles
+                    fd = (y - pix_h / 2.0) / (pix_h / 2.0)
+                    f_bright = max(0.2, min(1.0, fd * 0.95))
+                    checker = ((c // 2 + y) % 2 == 0)
+                    base_f = (38, 62, 48) if checker else (26, 44, 34)
+                    fb[y][c] = (
+                        int(base_f[0] * f_bright),
+                        int(base_f[1] * f_bright),
+                        int(base_f[2] * f_bright),
+                    )
+
+        # Project & render 3D Cyber-Demon sprites sorted back-to-front
+        alive_demons = [d for d in demons if d["alive"]]
+        alive_demons.sort(key=lambda d: math.hypot(d["x"] - px, d["y"] - py), reverse=True)
+        for d in alive_demons:
+            dx, dy = d["x"] - px, d["y"] - py
+            dist = math.hypot(dx, dy)
+            if dist < 0.25 or dist > 11.0:
+                continue
+            ang = math.atan2(dy, dx) - pa
+            while ang > math.pi:
+                ang -= 2.0 * math.pi
+            while ang < -math.pi:
+                ang += 2.0 * math.pi
+            if abs(ang) > fov * 0.7:
+                continue
+            sx = int((0.5 + (ang / fov)) * vw)
+            sp_h = max(4, min(pix_h, int(pix_h / dist)))
+            sp_w = max(3, int(sp_h * 0.65))
+            top_y = (pix_h - sp_h) // 2
+            left_x = sx - sp_w // 2
+            for sc in range(left_x, left_x + sp_w):
+                if 0 <= sc < vw and dist < zbuf[sc]:
+                    u = (sc - left_x) / max(1.0, float(sp_w - 1))
+                    for sy in range(max(0, top_y), min(pix_h, top_y + sp_h)):
+                        v = (sy - top_y) / max(1.0, float(sp_h - 1))
+                        # Demon silhouette + glowing yellow eyes + horns
+                        in_horns = (v < 0.22 and (0.12 < u < 0.30 or 0.70 < u < 0.88))
+                        in_head = (0.15 <= v < 0.48 and 0.20 <= u <= 0.80)
+                        in_torso = (0.48 <= v < 0.82 and 0.12 <= u <= 0.88)
+                        in_legs = (v >= 0.82 and (0.18 <= u <= 0.42 or 0.58 <= u <= 0.82))
+                        if in_horns or in_head or in_torso or in_legs:
+                            if d["hurt"] > 0:
+                                fb[sy][sc] = (255, 255, 255)
+                            elif 0.24 <= v <= 0.35 and (0.28 <= u <= 0.42 or 0.58 <= u <= 0.72):
+                                fb[sy][sc] = (255, 240, 40)  # Glowing demon eyes
+                            elif in_horns:
+                                fb[sy][sc] = (210, 190, 150)
+                            else:
+                                shade_d = max(0.35, min(1.0, 1.2 / (1.0 + dist * 0.25)))
+                                fb[sy][sc] = (int(235 * shade_d), int(45 * shade_d), int(75 * shade_d))
+
+        # Render first-person shotgun + walk bob + muzzle flash at bottom center
+        bob_x = int(math.sin(walk_phase) * 1.6)
+        bob_y = int(abs(math.cos(walk_phase)) * 1.2)
+        gx_c = vw // 2 + bob_x
+        gy_b = pix_h - 1 + bob_y
+        if muzzle_timer > 0:
+            for fy in range(max(0, gy_b - 9), max(0, gy_b - 4)):
+                for fx in range(max(0, gx_c - 3), min(vw, gx_c + 4)):
+                    if abs(fx - gx_c) + abs(fy - (gy_b - 7)) <= 3:
+                        fb[fy][fx] = (255, 220, 60) if (fx + fy) % 2 == 0 else (255, 130, 20)
+            muzzle_timer -= 1
+        for gy in range(max(0, gy_b - 5), pix_h):
+            for gx in range(max(0, gx_c - 2), min(vw, gx_c + 3)):
+                if gx in (gx_c - 1, gx_c + 1) and gy < gy_b - 1:
+                    fb[gy][gx] = (165, 175, 190)  # Twin shotgun barrels
+                elif gx == gx_c and gy < gy_b - 1:
+                    fb[gy][gx] = (75, 85, 95)     # Center barrel groove
+                else:
+                    fb[gy][gx] = (130, 85, 45)    # Wood stock
+
+        # Center targeting crosshair
+        cy_m, cx_m = pix_h // 2, vw // 2
+        fb[cy_m][cx_m] = (80, 255, 120)
+
+        # Overlay compact radar mini-map in top-left corner if enabled
+        if show_map:
+            for my in range(min(map_h, 9)):
+                for mx in range(min(map_w, 12)):
+                    if world_map[my][mx] != "0":
+                        fb[my + 1][mx + 1] = (90, 210, 250)
+                    else:
+                        fb[my + 1][mx + 1] = (20, 30, 40)
+            for d in alive_demons:
+                dmx, dmy = int(d["x"]), int(d["y"])
+                if 0 <= dmy < 9 and 0 <= dmx < 12:
+                    fb[dmy + 1][dmx + 1] = (255, 50, 60)
+            pmx, pmy = int(px), int(py)
+            if 0 <= pmy < 9 and 0 <= pmx < 12:
+                fb[pmy + 1][pmx + 1] = (80, 255, 100)
+
+        if damage_flash > 0:
+            damage_flash -= 1
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;31mFASTFETCH 3D RAYCASTER ENGINE (INSIDE LOGO AREA)\x1b[0m  |  Pos: ({px:.1f}, {py:.1f})\x1b[K\r\n")
-        out.append("\x1b[31m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+        out.append(f" \x1b[1;31mFASTFETCH DOOM 3D ENGINE\x1b[0m  |  HP: \x1b[1;32m{health}%\x1b[0m  |  Ammo: \x1b[1;33m{ammo}\x1b[0m  |  Kills: \x1b[1;35m{kills}\x1b[0m  |  Pos: ({px:.1f},{py:.1f})\x1b[K\r\n")
+        out.append("\x1b[31m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
 
         total_h = min(rows - 4, max(vh + 2, len(info_lines)))
+        b_col = "\x1b[1;31m" if damage_flash > 0 else "\x1b[1;36m"
         for r in range(total_h):
-            line_buf = ""
             if r == 0:
-                line_buf = "  \x1b[31m╭" + ("─" * vw) + "╮\x1b[0m"
+                line_buf = f"  {b_col}╔" + ("═" * vw) + "╗\x1b[0m"
             elif r == vh + 1:
-                line_buf = "  \x1b[31m╰" + ("─" * vw) + "╯\x1b[0m"
+                line_buf = f"  {b_col}╚" + ("═" * vw) + "╝\x1b[0m"
             elif 1 <= r <= vh:
                 vr = r - 1
+                y_top = vr * 2
+                y_bot = vr * 2 + 1
                 row_cells = []
                 for c in range(vw):
-                    wh = col_heights[c]
-                    top = (vh - wh) // 2
-                    bot = top + wh
-                    if vr < top:
-                        row_cells.append("\x1b[2;34m·\x1b[0m" if (vr + c) % 4 == 0 else " ")
-                    elif vr <= bot:
-                        d = col_dists[c]
-                        idx = max(1, min(4, int(5.0 - d * 0.65)))
-                        wcol = "\x1b[1;36m" if col_types[c] == "1" else ("\x1b[1;33m" if col_types[c] == "2" else "\x1b[1;31m")
-                        row_cells.append(f"{wcol}{shades[idx]}\x1b[0m")
-                    else:
-                        row_cells.append("\x1b[2;32m.\x1b[0m")
-                line_buf = "  \x1b[31m│\x1b[0m" + "".join(row_cells) + "\x1b[31m│\x1b[0m"
+                    tr, tg, tb = fb[y_top][c]
+                    br, bg, bb = fb[y_bot][c]
+                    row_cells.append(f"\x1b[38;2;{tr};{tg};{tb};48;2;{br};{bg};{bb}m▀")
+                line_buf = f"  {b_col}║\x1b[0m" + "".join(row_cells) + f"\x1b[0m{b_col}║\x1b[0m"
+            else:
+                line_buf = " " * box_total_w
 
+            line_buf += gap_spaces
             if r < len(info_lines):
-                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_buf + "\x1b[K\r\n")
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [W/S or ↑/↓]\x1b[0m\x1b[48;5;235m Walk Forward/Back  \x1b[1;36m[A/D or ←/→]\x1b[0m\x1b[48;5;235m Turn 3D Camera  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;33m [W/S/↑/↓]\x1b[0m\x1b[48;5;235m Walk  \x1b[1;36m[A/D/←/→]\x1b[0m\x1b[48;5;235m Turn  \x1b[1;31m[Space/Click]\x1b[0m\x1b[48;5;235m Fire Shotgun  \x1b[1;32m[m]\x1b[0m\x1b[48;5;235m Radar Map  \x1b[1;35m[r]\x1b[0m\x1b[48;5;235m Respawn  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
 # ── GAME 5: FLAPPY LOGO (`ff game flappy`) & GAME 6: CONWAY'S LIFE (`ff game life`) ──
 def run_flappy_game():
-    bw, bh = 34, 16
+    clear_mode_screen()
+    bw, bh = 36, 16
     bird_y = float(bh // 2)
     bird_v = 0.0
-    pipes = [[bw - 2, random.randint(3, bh - 6)]]
+    pipes = [[bw - 3, random.randint(2, bh - 7)]]
     score = 0
     best = 0
     tick = 0
 
     while not stop_flag:
         cols, rows = get_term_size()
-        info_col = bw + 6
+        box_total_w = bw + 2
+        info_col = box_total_w + 4
+        gap_spaces = " " * max(1, info_col - box_total_w - 1)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
                 if k in ("q", "Q", "ESC", "QUIT"):
                     return
                 elif k in (" ", "UP", "w", "W"):
-                    bird_v = -0.68
+                    bird_v = -0.66
             elif ev[0] == "MOUSE":
                 if ev[4] == "M":
-                    bird_v = -0.68
+                    bird_v = -0.66
 
-        bird_v += 0.085
+        bird_v += 0.082
         bird_y += bird_v
         tick += 1
         if tick % 2 == 0:
             for p in pipes:
                 p[0] -= 1
             if pipes and pipes[-1][0] < bw - 14:
-                pipes.append([bw - 2, random.randint(2, bh - 6)])
+                pipes.append([bw - 3, random.randint(2, bh - 7)])
             if pipes and pipes[0][0] < 1:
                 pipes.pop(0)
                 score += 1
@@ -9052,52 +9676,65 @@ def run_flappy_game():
 
         by_i = int(round(bird_y))
         if by_i < 1 or by_i >= bh - 1:
-            bird_y = float(bh // 2); bird_v = 0.0; pipes = [[bw - 2, random.randint(3, bh - 6)]]; score = 0
+            bird_y = float(bh // 2); bird_v = 0.0; pipes = [[bw - 3, random.randint(2, bh - 7)]]; score = 0
         for px, gap_y in pipes:
-            if px == 6 and not (gap_y <= by_i <= gap_y + 3):
-                bird_y = float(bh // 2); bird_v = 0.0; pipes = [[bw - 2, random.randint(3, bh - 6)]]; score = 0
+            if px in (5, 6, 7) and not (gap_y <= by_i <= gap_y + 3):
+                bird_y = float(bh // 2); bird_v = 0.0; pipes = [[bw - 3, random.randint(2, bh - 7)]]; score = 0
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;33mFASTFETCH FLAPPY LOGO\x1b[0m  |  Score: \x1b[1;32m{score}\x1b[0m (Best: {best})\x1b[K\r\n")
+        out.append(f" \x1b[1;33mFASTFETCH FLAPPY ARCADE\x1b[0m  |  Score: \x1b[1;32m{score}\x1b[0m  |  Best: \x1b[1;36m{best}\x1b[0m\x1b[K\r\n")
         out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
 
         total_h = min(rows - 4, max(bh, len(info_lines)))
         for r in range(total_h):
-            line_buf = ""
             if r < bh:
-                if r == 0 or r == bh - 1:
-                    line_buf = "  \x1b[36m+" + ("-" * (bw - 2)) + "+\x1b[0m"
+                if r == 0:
+                    line_buf = "  \x1b[1;36m╔" + ("═" * (bw - 2)) + "╗\x1b[0m"
+                elif r == bh - 1:
+                    line_buf = "  \x1b[1;32m╚" + ("▀" * (bw - 2)) + "╝\x1b[0m"
                 else:
-                    row_c = [" "] * (bw - 2)
+                    row_c = ["\x1b[2;34m·\x1b[0m" if ((r * 7 + c + tick // 2) % 19 == 0) else " " for c in range(bw - 2)]
                     for px, gap_y in pipes:
-                        if 1 <= px < bw - 1 and not (gap_y <= r <= gap_y + 3):
-                            row_c[px - 1] = "\x1b[1;32m║\x1b[0m"
+                        for dx, pch in ((0, "▐"), (1, "█"), (2, "▌")):
+                            cx = px - 1 + dx
+                            if 0 <= cx < bw - 2 and not (gap_y <= r <= gap_y + 3):
+                                col_p = "\x1b[38;2;60;220;100m" if dx != 1 else "\x1b[38;2;120;255;150m"
+                                if r == gap_y - 1 or r == gap_y + 4:
+                                    col_p = "\x1b[38;2;180;255;190m"
+                                row_c[cx] = f"{col_p}{pch}\x1b[0m"
                     if r == by_i:
-                        row_c[5] = "\x1b[1;33m@\x1b[0m"
-                    line_buf = "  \x1b[36m|\x1b[0m" + "".join(row_c) + "\x1b[36m|\x1b[0m"
+                        wing = "⋑" if bird_v < 0 else "⋐"
+                        row_c[4] = f"\x1b[38;2;255;215;40m{wing}\x1b[0m"
+                        row_c[5] = "\x1b[38;2;255;235;80m●\x1b[0m"
+                        row_c[6] = "\x1b[38;2;255;110;40m▸\x1b[0m"
+                    line_buf = "  \x1b[1;36m║\x1b[0m" + "".join(row_c) + "\x1b[1;36m║\x1b[0m"
+            else:
+                line_buf = " " * box_total_w
+
+            line_buf += gap_spaces
             if r < len(info_lines):
-                line_buf += f"\x1b[{info_col}G\x1b[1;37m{info_lines[r][:max(10, cols - info_col - 2)]}\x1b[0m"
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_buf + "\x1b[K\r\n")
 
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Space / Up / W / Click]\x1b[0m\x1b[48;5;235m Flap Wings  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
-        out.append("\x1b[?2026l")
-        write_tty("".join(out))
+        footer = "\x1b[48;5;235m\x1b[1;33m [Space / Up / W / Click]\x1b[0m\x1b[48;5;235m Flap Wings  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
         time.sleep(0.035)
 
 def run_life_game():
+    clear_mode_screen()
     cols, rows = get_term_size()
     info_col = logo_w + 5
 
     def seed_cells():
-        live = set()
+        live = {}
         for r, line in enumerate(logo_grid):
             for c, ch in enumerate(line):
                 if ch != " ":
-                    live.add((2 + c, r))
+                    live[(2 + c, r)] = 1
         for r, line in enumerate(info_lines):
             for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
                 if ch != " ":
-                    live.add((info_col + c, r))
+                    live[(info_col + c, r)] = 1
         return live
 
     cells = seed_cells()
@@ -9116,12 +9753,16 @@ def run_life_game():
                     paused = not paused
                 elif k in ("r", "R"):
                     cells = seed_cells(); gen = 0
+                elif k in ("g", "G"):
+                    # Spawn a glider at random position
+                    gx, gy = random.randint(4, max(6, cols - 10)), random.randint(2, max(4, max_h - 6))
+                    for dx, dy in ((1, 0), (2, 1), (0, 2), (1, 2), (2, 2)):
+                        cells[(gx + dx, gy + dy)] = 1
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M" and 3 <= mr < rows - 1:
-                    cells.add((mc, mr - 3))
-                    cells.add((mc + 1, mr - 3))
-                    cells.add((mc, mr - 2))
+                    for dx, dy in ((0, 0), (1, 0), (0, 1), (-1, 0)):
+                        cells[(mc + dx, mr - 3 + dy)] = 1
 
         if not paused:
             counts = {}
@@ -9130,34 +9771,479 @@ def run_life_game():
                     for ny in (cy - 1, cy, cy + 1):
                         if (nx, ny) != (cx, cy) and 1 <= nx < cols - 1 and 0 <= ny < max_h:
                             counts[(nx, ny)] = counts.get((nx, ny), 0) + 1
-            next_cells = set()
+            next_cells = {}
             for pt, cnt in counts.items():
                 if cnt == 3 or (cnt == 2 and pt in cells):
-                    next_cells.add(pt)
+                    next_cells[pt] = min(20, cells.get(pt, 0) + 1)
             cells = next_cells
             gen += 1
 
         out = ["\x1b[?2026h\x1b[2J\x1b[H"]
-        out.append(f" \x1b[1;36mFASTFETCH CONWAY'S GAME OF LIFE (SEEDED BY YOUR LOGO & SPECS)\x1b[0m  |  Gen: \x1b[1;33m{gen}\x1b[0m  |  Live Cells: \x1b[1;32m{len(cells)}\x1b[0m\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
-        for (cx, cy) in cells:
+        out.append(f" \x1b[1;36mFASTFETCH CONWAY'S GAME OF LIFE (24-BIT AGE SPECTRUM)\x1b[0m  |  Gen: \x1b[1;33m{gen}\x1b[0m  |  Live Cells: \x1b[1;32m{len(cells)}\x1b[0m\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\r\n")
+        for (cx, cy), age in cells.items():
             if 1 <= cx < cols - 1 and 0 <= cy < max_h:
-                col = "\x1b[1;36m" if cx < info_col else "\x1b[1;32m"
+                if age == 1:
+                    col = "\x1b[38;2;160;255;255m"
+                elif age < 4:
+                    col = "\x1b[38;2;60;235;160m"
+                elif age < 9:
+                    col = "\x1b[38;2;255;210;60m"
+                else:
+                    col = "\x1b[38;2;255;75;145m"
                 out.append(f"\x1b[{3 + cy};{cx}H{col}█\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Drag]\x1b[0m\x1b[48;5;235m Paint Cells  \x1b[1;32m[Space]\x1b[0m\x1b[48;5;235m Pause/Resume  \x1b[1;36m[r]\x1b[0m\x1b[48;5;235m Reset to Fastfetch Logo & Specs  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Drag]\x1b[0m\x1b[48;5;235m Paint  \x1b[1;35m[g]\x1b[0m\x1b[48;5;235m Spawn Glider  \x1b[1;32m[Space]\x1b[0m\x1b[48;5;235m Pause  \x1b[1;36m[r]\x1b[0m\x1b[48;5;235m Reset to Logo & Specs  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
         out.append("\x1b[?2026l")
         write_tty("".join(out))
-        time.sleep(0.06)
+        time.sleep(0.055)
 
-# ── MODE 7: INTERACTIVE FASTFETCH OUTPUT SANDBOX (`ff interact` / `ff sandbox`) ──
+# ── GAME 7: SPACE INVADERS INSIDE LOGO (`ff game invaders` / `ff invaders`) ──
+def run_invaders_game():
+    clear_mode_screen()
+    bw, bh = 38, 17
+    ship_x = bw // 2
+    bullets = []
+    enemy_bullets = []
+    particles = []
+    score = 0
+    lives = 3
+    wave = 1
+    tick = 0
+    inv_dir = 1
+
+    def spawn_wave(w_num):
+        inv = []
+        glyphs = ["👾", "🛸", "👾", "👾"]
+        colors = [
+            "\x1b[38;2;255;80;120m",
+            "\x1b[38;2;255;180;50m",
+            "\x1b[38;2;80;240;140m",
+            "\x1b[38;2;90;200;255m",
+        ]
+        for r in range(4):
+            for c in range(7):
+                inv.append({
+                    "x": 4 + c * 4,
+                    "y": 2 + r * 2,
+                    "col": colors[r % len(colors)],
+                    "g1": "▛██▜" if r % 2 == 0 else "╭██╮",
+                    "g2": "▝▀▀▘" if r % 2 == 0 else "╰══╯",
+                    "alive": True,
+                })
+        return inv
+
+    invaders = spawn_wave(wave)
+
+    while not stop_flag:
+        cols, rows = get_term_size()
+        box_total_w = bw + 2
+        info_col = box_total_w + 4
+        gap_spaces = " " * max(1, info_col - box_total_w - 1)
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("LEFT", "a", "A"):
+                    ship_x = max(3, ship_x - 2)
+                elif k in ("RIGHT", "d", "D"):
+                    ship_x = min(bw - 4, ship_x + 2)
+                elif k in (" ", "UP", "w", "W", "f", "F"):
+                    if len(bullets) < 5:
+                        bullets.append([ship_x, bh - 3])
+                elif k in ("r", "R"):
+                    score = 0; lives = 3; wave = 1
+                    invaders = spawn_wave(wave); bullets.clear(); enemy_bullets.clear()
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                ship_x = max(3, min(bw - 4, mc - 3))
+                if st == "M" and (btn & 3) == 0 and len(bullets) < 5:
+                    bullets.append([ship_x, bh - 3])
+
+        tick += 1
+        # Update player bullets
+        next_b = []
+        for bx, by in bullets:
+            by -= 1
+            if by <= 0:
+                continue
+            hit = False
+            for inv in invaders:
+                if inv["alive"] and inv["y"] == by and (inv["x"] - 1 <= bx <= inv["x"] + 2):
+                    inv["alive"] = False
+                    hit = True
+                    score += 25
+                    for _ in range(5):
+                        particles.append([float(bx), float(by), random.uniform(-0.8, 0.8), random.uniform(-0.5, 0.5), 6, inv["col"]])
+                    break
+            if not hit:
+                next_b.append([bx, by])
+        bullets = next_b
+
+        # March invaders
+        alive_inv = [i for i in invaders if i["alive"]]
+        if not alive_inv:
+            wave += 1
+            invaders = spawn_wave(wave)
+            alive_inv = invaders
+            bullets.clear()
+        step_mod = max(3, 10 - wave)
+        if tick % step_mod == 0:
+            min_x = min(i["x"] for i in alive_inv)
+            max_x = max(i["x"] + 2 for i in alive_inv)
+            if (inv_dir > 0 and max_x >= bw - 3) or (inv_dir < 0 and min_x <= 2):
+                inv_dir = -inv_dir
+                for i in alive_inv:
+                    i["y"] += 1
+                    if i["y"] >= bh - 3:
+                        lives = max(0, lives - 1)
+                        invaders = spawn_wave(wave)
+                        break
+            else:
+                for i in alive_inv:
+                    i["x"] += inv_dir
+            if alive_inv and random.random() < 0.45:
+                shooter = random.choice(alive_inv)
+                enemy_bullets.append([shooter["x"] + 1, shooter["y"] + 1])
+
+        # Update enemy bullets
+        next_eb = []
+        for ebx, eby in enemy_bullets:
+            if tick % 2 == 0:
+                eby += 1
+            if eby >= bh - 1:
+                continue
+            if eby == bh - 2 and abs(ebx - ship_x) <= 1:
+                lives -= 1
+                for _ in range(8):
+                    particles.append([float(ship_x), float(bh - 2), random.uniform(-1.0, 1.0), random.uniform(-0.7, 0.3), 8, "\x1b[38;2;255;90;40m"])
+                if lives <= 0:
+                    score = 0; lives = 3; wave = 1
+                    invaders = spawn_wave(wave); bullets.clear(); enemy_bullets.clear()
+                    break
+                continue
+            next_eb.append([ebx, eby])
+        enemy_bullets = next_eb
+
+        out = ["\x1b[?2026h\x1b[H"]
+        hearts = "♥ " * lives
+        out.append(f" \x1b[1;35mFASTFETCH SPACE INVADERS\x1b[0m  |  Score: \x1b[1;32m{score}\x1b[0m  |  Wave: \x1b[1;36m{wave}\x1b[0m  |  Lives: \x1b[1;31m{hearts}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[35m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
+
+        grid = [[" " for _ in range(bw - 2)] for _ in range(bh - 2)]
+        for inv in invaders:
+            if inv["alive"]:
+                iy = inv["y"] - 1
+                ix = inv["x"] - 1
+                if 0 <= iy < bh - 2:
+                    sprite = "/▲▼\\" if (tick // 5) % 2 == 0 else "\\▼▲/"
+                    for dc, ch in enumerate(sprite):
+                        if 0 <= ix + dc < bw - 2:
+                            grid[iy][ix + dc] = f"{inv['col']}{ch}\x1b[0m"
+        for bx, by in bullets:
+            if 1 <= by < bh - 1 and 1 <= bx < bw - 1:
+                grid[by - 1][bx - 1] = "\x1b[38;2;120;255;255m┃\x1b[0m"
+        for ebx, eby in enemy_bullets:
+            if 1 <= eby < bh - 1 and 1 <= ebx < bw - 1:
+                grid[eby - 1][ebx - 1] = "\x1b[38;2;255;70;90m⚡\x1b[0m" if False else "\x1b[38;2;255;70;90m!\x1b[0m"
+        next_p = []
+        for px_f, py_f, vx_f, vy_f, life, pcol in particles:
+            px_f += vx_f; py_f += vy_f; life -= 1
+            if life > 0:
+                next_p.append([px_f, py_f, vx_f, vy_f, life, pcol])
+                ix, iy = int(round(px_f)) - 1, int(round(py_f)) - 1
+                if 0 <= iy < bh - 2 and 0 <= ix < bw - 2:
+                    grid[iy][ix] = f"{pcol}✦\x1b[0m"
+        particles = next_p
+
+        # Draw defender ship
+        sy = bh - 3
+        for dc, sch in enumerate("◢▲◣"):
+            sx = ship_x - 2 + dc
+            if 0 <= sy < bh - 2 and 0 <= sx < bw - 2:
+                grid[sy][sx] = f"\x1b[38;2;80;255;180m{sch}\x1b[0m"
+
+        total_h = min(rows - 4, max(bh, len(info_lines)))
+        for r in range(total_h):
+            if r == 0:
+                line_buf = "  \x1b[1;35m╔" + ("═" * (bw - 2)) + "╗\x1b[0m"
+            elif r == bh - 1:
+                line_buf = "  \x1b[1;35m╚" + ("═" * (bw - 2)) + "╝\x1b[0m"
+            elif 1 <= r < bh - 1:
+                line_buf = "  \x1b[1;35m║\x1b[0m" + "".join(grid[r - 1]) + "\x1b[1;35m║\x1b[0m"
+            else:
+                line_buf = " " * box_total_w
+
+            line_buf += gap_spaces
+            if r < len(info_lines):
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
+            out.append(line_buf + "\x1b[K\r\n")
+
+        footer = "\x1b[48;5;235m\x1b[1;36m [←/→ / A/D / Mouse]\x1b[0m\x1b[48;5;235m Move Defender  \x1b[1;33m[Space / Click]\x1b[0m\x1b[48;5;235m Fire Plasma  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Restart  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
+        time.sleep(0.03)
+
+# ── GAME 8: NEON ARCADE PONG INSIDE LOGO (`ff game pong` / `ff pong`) ──
+def run_pong_game():
+    clear_mode_screen()
+    bw, bh = 38, 17
+    p_y = float(bh // 2 - 2)
+    ai_y = float(bh // 2 - 2)
+    pad_h = 4
+    bx, by = float(bw // 2), float(bh // 2)
+    vx, vy = 0.85, 0.42
+    p_score, ai_score = 0, 0
+    trail = []
+
+    while not stop_flag:
+        cols, rows = get_term_size()
+        box_total_w = bw + 2
+        info_col = box_total_w + 4
+        gap_spaces = " " * max(1, info_col - box_total_w - 1)
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("UP", "w", "W"):
+                    p_y = max(1.0, p_y - 1.5)
+                elif k in ("DOWN", "s", "S"):
+                    p_y = min(float(bh - 1 - pad_h), p_y + 1.5)
+                elif k in ("r", "R"):
+                    p_score, ai_score = 0, 0
+                    bx, by = float(bw // 2), float(bh // 2)
+            elif ev[0] == "MOUSE":
+                btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
+                if btn == 64:
+                    p_y = max(1.0, p_y - 1.2)
+                elif btn == 65:
+                    p_y = min(float(bh - 1 - pad_h), p_y + 1.2)
+                else:
+                    p_y = max(1.0, min(float(bh - 1 - pad_h), float(mr - 4)))
+
+        trail.append((int(round(bx)), int(round(by))))
+        if len(trail) > 5:
+            trail.pop(0)
+
+        bx += vx
+        by += vy
+        if by <= 1.2:
+            by = 1.2; vy = abs(vy)
+        elif by >= bh - 2.2:
+            by = bh - 2.2; vy = -abs(vy)
+
+        # AI paddle tracks ball smoothly
+        ai_center = ai_y + pad_h / 2.0
+        if by > ai_center + 0.5:
+            ai_y = min(float(bh - 1 - pad_h), ai_y + 0.36)
+        elif by < ai_center - 0.5:
+            ai_y = max(1.0, ai_y - 0.36)
+
+        # Left player paddle collision
+        if bx <= 3.2 and vx < 0:
+            if p_y - 0.8 <= by <= p_y + pad_h + 0.4:
+                bx = 3.2
+                vx = min(1.35, abs(vx) * 1.05)
+                vy = (by - (p_y + pad_h / 2.0)) * 0.35
+            elif bx < 1.0:
+                ai_score += 1
+                bx, by = float(bw // 2), float(bh // 2)
+                vx, vy = 0.82, random.choice([-0.38, 0.38])
+                trail.clear()
+
+        # Right AI paddle collision
+        if bx >= bw - 4.2 and vx > 0:
+            if ai_y - 0.8 <= by <= ai_y + pad_h + 0.4:
+                bx = bw - 4.2
+                vx = -min(1.35, abs(vx) * 1.05)
+                vy = (by - (ai_y + pad_h / 2.0)) * 0.35
+            elif bx > bw - 2.0:
+                p_score += 1
+                bx, by = float(bw // 2), float(bh // 2)
+                vx, vy = -0.82, random.choice([-0.38, 0.38])
+                trail.clear()
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;36mFASTFETCH NEON ARCADE PONG\x1b[0m  |  YOU: \x1b[1;32m{p_score}\x1b[0m  vs  FASTFETCH AI: \x1b[1;35m{ai_score}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
+
+        grid = [[" " for _ in range(bw - 2)] for _ in range(bh - 2)]
+        for r_i in range(bh - 2):
+            if r_i % 2 == 0:
+                grid[r_i][(bw - 2) // 2] = "\x1b[2;36m┊\x1b[0m"
+        for idx, (tx, ty) in enumerate(trail):
+            if 1 <= ty < bh - 1 and 1 <= tx < bw - 1:
+                grid[ty - 1][tx - 1] = "\x1b[38;2;80;160;220m·\x1b[0m" if idx < 3 else "\x1b[38;2;140;220;255m•\x1b[0m"
+        py_i = int(round(p_y))
+        ai_i = int(round(ai_y))
+        for dy in range(pad_h):
+            if 1 <= py_i + dy < bh - 1:
+                grid[py_i + dy - 1][1] = "\x1b[38;2;80;255;160m█\x1b[0m"
+            if 1 <= ai_i + dy < bh - 1:
+                grid[ai_i + dy - 1][bw - 4] = "\x1b[38;2;255;90;180m█\x1b[0m"
+        ibx, iby = int(round(bx)), int(round(by))
+        if 1 <= iby < bh - 1 and 1 <= ibx < bw - 1:
+            grid[iby - 1][ibx - 1] = "\x1b[38;2;255;245;100m●\x1b[0m"
+
+        total_h = min(rows - 4, max(bh, len(info_lines)))
+        for r in range(total_h):
+            if r == 0:
+                line_buf = "  \x1b[1;36m╔" + ("═" * (bw - 2)) + "╗\x1b[0m"
+            elif r == bh - 1:
+                line_buf = "  \x1b[1;36m╚" + ("═" * (bw - 2)) + "╝\x1b[0m"
+            elif 1 <= r < bh - 1:
+                line_buf = "  \x1b[1;36m║\x1b[0m" + "".join(grid[r - 1]) + "\x1b[1;36m║\x1b[0m"
+            else:
+                line_buf = " " * box_total_w
+
+            line_buf += gap_spaces
+            if r < len(info_lines):
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
+            out.append(line_buf + "\x1b[K\r\n")
+
+        footer = "\x1b[48;5;235m\x1b[1;36m [W/S / ↑/↓ / Mouse / Wheel]\x1b[0m\x1b[48;5;235m Move Paddle  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Reset Score  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
+        time.sleep(0.025)
+
+# ── GAME 9: 2048 PUZZLE INSIDE LOGO (`ff game 2048` / `ff 2048`) ──
+def run_2048_game():
+    clear_mode_screen()
+    board = [[0] * 4 for _ in range(4)]
+    score = 0
+    best = 0
+
+    def add_tile():
+        empty = [(r, c) for r in range(4) for c in range(4) if board[r][c] == 0]
+        if empty:
+            r, c = random.choice(empty)
+            board[r][c] = 4 if random.random() < 0.12 else 2
+
+    add_tile()
+    add_tile()
+
+    def slide_row_left(row):
+        nonlocal score, best
+        vals = [v for v in row if v != 0]
+        merged = []
+        i = 0
+        while i < len(vals):
+            if i + 1 < len(vals) and vals[i] == vals[i + 1]:
+                nv = vals[i] * 2
+                merged.append(nv)
+                score += nv
+                best = max(best, score)
+                i += 2
+            else:
+                merged.append(vals[i])
+                i += 1
+        return merged + [0] * (4 - len(merged))
+
+    def move_board(direction):
+        nonlocal board
+        old = [r[:] for r in board]
+        if direction == "LEFT":
+            board = [slide_row_left(r) for r in board]
+        elif direction == "RIGHT":
+            board = [ list(reversed(slide_row_left(list(reversed(r))))) for r in board ]
+        elif direction == "UP":
+            for c in range(4):
+                col = slide_row_left([board[r][c] for r in range(4)])
+                for r in range(4):
+                    board[r][c] = col[r]
+        elif direction == "DOWN":
+            for c in range(4):
+                col = list(reversed(slide_row_left([board[r][c] for r in range(3, -1, -1)])))
+                for r in range(4):
+                    board[r][c] = col[r]
+        if board != old:
+            add_tile()
+
+    tile_styles = {
+        0:    ("\x1b[48;2;28;32;42m\x1b[38;2;90;100;120m",  "   ·   "),
+        2:    ("\x1b[48;2;55;75;110m\x1b[1;38;2;230;245;255m", "   2   "),
+        4:    ("\x1b[48;2;45;115;135m\x1b[1;38;2;235;255;255m", "   4   "),
+        8:    ("\x1b[48;2;45;155;115m\x1b[1;38;2;255;255;255m", "   8   "),
+        16:   ("\x1b[48;2;115;165;45m\x1b[1;38;2;255;255;255m", "  16   "),
+        32:   ("\x1b[48;2;195;140;35m\x1b[1;38;2;255;255;255m", "  32   "),
+        64:   ("\x1b[48;2;220;85;45m\x1b[1;38;2;255;255;255m",  "  64   "),
+        128:  ("\x1b[48;2;215;45;105m\x1b[1;38;2;255;255;255m", "  128  "),
+        256:  ("\x1b[48;2;165;50;205m\x1b[1;38;2;255;255;255m", "  256  "),
+        512:  ("\x1b[48;2;95;65;235m\x1b[1;38;2;255;255;255m",  "  512  "),
+        1024: ("\x1b[48;2;40;175;235m\x1b[1;38;2;255;255;255m", " 1024  "),
+        2048: ("\x1b[48;2;245;195;30m\x1b[1;38;2;20;20;20m",    " ★2048 "),
+    }
+
+    while not stop_flag:
+        cols, rows = get_term_size()
+        box_w = 34
+        box_total_w = box_w + 2
+        info_col = box_total_w + 4
+        gap_spaces = " " * max(1, info_col - box_total_w - 1)
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT"):
+                    return
+                elif k in ("LEFT", "a", "A", "h", "H"):
+                    move_board("LEFT")
+                elif k in ("RIGHT", "d", "D", "l", "L"):
+                    move_board("RIGHT")
+                elif k in ("UP", "w", "W", "k", "K"):
+                    move_board("UP")
+                elif k in ("DOWN", "s", "S", "j", "J"):
+                    move_board("DOWN")
+                elif k in ("r", "R"):
+                    board = [[0] * 4 for _ in range(4)]
+                    score = 0
+                    add_tile(); add_tile()
+
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(f" \x1b[1;33mFASTFETCH 2048 PUZZLE (INSIDE LOGO)\x1b[0m  |  Score: \x1b[1;32m{score}\x1b[0m  |  Best: \x1b[1;36m{best}\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[33m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
+
+        # Build 14-row board view (4 tile rows * 3 lines each + top/bottom border)
+        board_rows = ["  \x1b[1;36m╔" + ("═" * 32) + "╗\x1b[0m"]
+        for tr in range(4):
+            top_l = []
+            mid_l = []
+            bot_l = []
+            for tc in range(4):
+                val = board[tr][tc]
+                st_col, label = tile_styles.get(val, ("\x1b[48;2;250;210;50m\x1b[1;30m", f"{val:^7d}"))
+                top_l.append(f"{st_col}       \x1b[0m")
+                mid_l.append(f"{st_col}{label}\x1b[0m")
+                bot_l.append(f"{st_col}       \x1b[0m")
+            board_rows.append("  \x1b[1;36m║\x1b[0m " + " ".join(top_l) + " \x1b[1;36m║\x1b[0m")
+            board_rows.append("  \x1b[1;36m║\x1b[0m " + " ".join(mid_l) + " \x1b[1;36m║\x1b[0m")
+            board_rows.append("  \x1b[1;36m║\x1b[0m " + " ".join(bot_l) + " \x1b[1;36m║\x1b[0m")
+        board_rows.append("  \x1b[1;36m╚" + ("═" * 32) + "╝\x1b[0m")
+
+        total_h = min(rows - 4, max(len(board_rows), len(info_lines)))
+        for r in range(total_h):
+            if r < len(board_rows):
+                line_buf = board_rows[r]
+            else:
+                line_buf = " " * box_total_w
+            line_buf += gap_spaces
+            if r < len(info_lines):
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
+            out.append(line_buf + "\x1b[K\r\n")
+
+        footer = "\x1b[48;5;235m\x1b[1;36m [Arrow Keys / WASD / HJKL]\x1b[0m\x1b[48;5;235m Slide & Merge Tiles  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m New Board  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, total_h, rows, footer)
+        time.sleep(0.03)
+
+# ── MODE 10: INTERACTIVE FASTFETCH OUTPUT SANDBOX (`ff interact` / `ff sandbox`) ──
 def run_interact_sandbox():
+    clear_mode_screen()
     cols, rows = get_term_size()
     sel = min(2, max(0, len(info_lines) - 1))
-    toast = "Click or use ↑/↓ on any Fastfetch line: [Enter] Edit text, [g] Hand Grab, [3] 3D Logo, [1-4] Play Game!"
+    toast = "Click or ↑/↓ any Fastfetch line: [Enter] Edit text, [g] Grab, [3] 3D, [v] Vortex, [1-7] Games!"
 
     while not stop_flag:
         cols, rows = get_term_size()
         info_col = logo_w + 6
+        gap_spaces = " " * max(1, info_col - logo_w - 2)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -9183,6 +10269,7 @@ def run_interact_sandbox():
                             else:
                                 info_lines[sel] = new_txt
                                 toast = f"Updated line #{sel + 1}"
+                        clear_mode_screen()
                 elif k in ("x", "X", "DEL"):
                     mod_guess = mod_names[sel] if sel < len(mod_names) else ""
                     if mod_guess:
@@ -9209,23 +10296,31 @@ def run_interact_sandbox():
                         sel = min(len(info_lines) - 1, sel + 1)
                         toast = f"Moved '{mod_guess}' down"
                 elif k in ("g", "G"):
-                    run_hand_fx()
+                    run_hand_fx(); clear_mode_screen()
                 elif k in ("3",):
-                    run_3d_fx()
+                    run_3d_fx(); clear_mode_screen()
                 elif k in ("l", "L"):
-                    run_laser_fx()
+                    run_laser_fx(); clear_mode_screen()
                 elif k in ("c", "C"):
-                    run_chomp_fx()
+                    run_chomp_fx(); clear_mode_screen()
                 elif k in ("p", "P"):
-                    run_gravity_fx()
+                    run_gravity_fx(); clear_mode_screen()
+                elif k in ("v", "V"):
+                    run_vortex_fx(); clear_mode_screen()
+                elif k in ("w", "W"):
+                    run_fireworks_fx(); clear_mode_screen()
                 elif k == "1":
-                    run_snake_game()
+                    run_doom_game(); clear_mode_screen()
                 elif k == "2":
-                    run_breakout_game()
+                    run_snake_game(); clear_mode_screen()
                 elif k == "4":
-                    run_tetris_game()
+                    run_breakout_game(); clear_mode_screen()
                 elif k == "5":
-                    run_doom_game()
+                    run_tetris_game(); clear_mode_screen()
+                elif k == "6":
+                    run_invaders_game(); clear_mode_screen()
+                elif k == "7":
+                    run_2048_game(); clear_mode_screen()
             elif ev[0] == "MOUSE":
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if btn == 64:
@@ -9235,7 +10330,6 @@ def run_interact_sandbox():
                 elif st == "M" and (btn & 3) == 0:
                     if 0 <= mr - 3 < len(info_lines):
                         if sel == mr - 3 and mc >= info_col:
-                            # Clicking already-selected line opens inline editor!
                             cur_line = info_lines[sel]
                             mod_guess = mod_names[sel] if sel < len(mod_names) else ""
                             val_part = cur_line.split(":", 1)[1].strip() if ":" in cur_line else cur_line
@@ -9244,19 +10338,20 @@ def run_interact_sandbox():
                                 subprocess.run([self_bin, mod_guess, new_txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                                 reload_fastfetch_info()
                                 toast = f"Saved: ff {mod_guess} \"{new_txt}\""
+                            clear_mode_screen()
                         else:
                             sel = mr - 3
                     elif mc < info_col:
-                        run_3d_fx()
+                        run_3d_fx(); clear_mode_screen()
 
-        out = ["\x1b[?2026h\x1b[2J\x1b[H"]
-        out.append(" \x1b[1;36mFASTFETCH INTERACTIVE OUTPUT SANDBOX\x1b[0m  \x1b[2m(Click logo for 3D Spin, Click any output line to select/edit!)\x1b[0m\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\r\n")
+        out = ["\x1b[?2026h\x1b[H"]
+        out.append(" \x1b[1;36mFASTFETCH INTERACTIVE OUTPUT SANDBOX\x1b[0m  \x1b[2m(Click logo for 3D Spin, Click any output line to select/edit!)\x1b[0m\x1b[K\r\n")
+        out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
 
         max_h = min(rows - 5, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            line_buf = f"  \x1b[1;36m{l_str}\x1b[0m"
+            line_buf = f"  \x1b[1;36m{l_str}\x1b[0m" + gap_spaces
             if r < len(info_lines):
                 is_sel = (r == sel)
                 ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
@@ -9264,13 +10359,15 @@ def run_interact_sandbox():
                 txt = info_lines[r][:max(10, cols - info_col - 4)]
                 if ":" in txt:
                     k_p, v_p = txt.split(":", 1)
-                    line_buf += f"\x1b[{info_col}G{ptr}{bg}\x1b[1;36m{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
+                    line_buf += f"{ptr}{bg}\x1b[1;36m{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
                 else:
-                    line_buf += f"\x1b[{info_col}G{ptr}{bg}\x1b[1;32m{txt}\x1b[0m"
-            out.append(line_buf + "\r\n")
+                    line_buf += f"{ptr}{bg}\x1b[1;32m{txt}\x1b[0m"
+            out.append(line_buf + "\x1b[K\r\n")
 
+        for r in range(3 + max_h, rows - 1):
+            out.append(f"\x1b[{r};1H\x1b[K")
         out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/↑↓]\x1b[0m\x1b[48;5;235m Select \x1b[1;33m[Enter]\x1b[0m\x1b[48;5;235m Edit \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235m Move \x1b[1;35m[g]\x1b[0m\x1b[48;5;235m HandGrab \x1b[1;31m[l]\x1b[0m\x1b[48;5;235m Laser \x1b[1;36m[3]\x1b[0m\x1b[48;5;235m 3D \x1b[1;33m[1]\x1b[0m\x1b[48;5;235mSnake \x1b[1;33m[2]\x1b[0m\x1b[48;5;235mBreakout \x1b[1;33m[4]\x1b[0m\x1b[48;5;235mTetris \x1b[1;33m[5]\x1b[0m\x1b[48;5;235mDOOM \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m")
+        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/↑↓]\x1b[0m\x1b[48;5;235mLine \x1b[1;33m[Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[g]\x1b[0m\x1b[48;5;235mGrab \x1b[1;31m[l]\x1b[0m\x1b[48;5;235mLaser \x1b[1;36m[3]\x1b[0m\x1b[48;5;235m3D \x1b[1;35m[v]\x1b[0m\x1b[48;5;235mVortex \x1b[1;33m[1]\x1b[0m\x1b[48;5;235mDOOM \x1b[1;33m[2]\x1b[0m\x1b[48;5;235mSnake \x1b[1;33m[4]\x1b[0m\x1b[48;5;235mBricks \x1b[1;33m[5]\x1b[0m\x1b[48;5;235mTetris \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m")
         out.append("\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.03)
@@ -9282,18 +10379,24 @@ try:
     elif category == "game":
         if mode in ("snake",):
             run_snake_game()
-        elif mode in ("breakout", "brick", "bricks", "pong"):
+        elif mode in ("breakout", "brick", "bricks"):
             run_breakout_game()
+        elif mode in ("pong", "pingpong"):
+            run_pong_game()
         elif mode in ("tetris", "blocks"):
             run_tetris_game()
         elif mode in ("doom", "raycaster", "3dmaze", "wolf", "dungeon"):
             run_doom_game()
+        elif mode in ("invaders", "spaceinvaders", "space", "galaga"):
+            run_invaders_game()
+        elif mode in ("2048", "tiles", "puzzle"):
+            run_2048_game()
         elif mode in ("flappy", "bird", "tux"):
             run_flappy_game()
         elif mode in ("life", "conway"):
             run_life_game()
         else:
-            run_snake_game()
+            run_doom_game()
     else:
         if mode in ("hand", "grab", "claw", "snatch"):
             run_hand_fx()
@@ -9305,6 +10408,10 @@ try:
             run_laser_fx()
         elif mode in ("gravity", "physics", "shatter", "fall"):
             run_gravity_fx()
+        elif mode in ("vortex", "blackhole", "singularity", "galaxy"):
+            run_vortex_fx()
+        elif mode in ("fireworks", "celebrate", "party", "sparks"):
+            run_fireworks_fx()
         elif mode in ("matrix", "rain", "hacker"):
             run_shader_fx("matrix")
         elif mode in ("glitch", "cyberpunk", "crt"):
@@ -9320,26 +10427,32 @@ try:
 finally:
     leave_screen()
 PYFXENGINE
+  # Python's leave_screen() exited alt-screen and showed the cursor, so reset bash TUI state flags
+  _ALT_ACTIVE=0
+  _CURSOR_HIDDEN=0
+  _MOUSE_ON=0
 }
 
 run_ff_fx() {
   local sub="${1:-}" arg2="${2:-}"
   case "$sub" in
     ""|tui|menu|studio)
-      tui_fx_studio
+      tui_fx_studio 1
       return $? ;;
     list|ls)
-      echo "Available interactive Fastfetch effects ('ff fx <name>' or 'ff --fx <name>'):"
-      echo "  hand      Articulated logo hand reaches out and grabs/throws your system info lines"
-      echo "  3d        Interactive 3D extruded spinning logo with mouse-drag & arrow-key rotation"
-      echo "  chomp     Animated Pac-Man chomper charges out of the logo and eats your specs"
-      echo "  laser     Logo fires a 24-bit plasma laser beam that superheats & vaporizes output"
-      echo "  gravity   2D rigid-body particle physics (click/Space for shockwave, [r] magnet rewind)"
-      echo "  matrix    Matrix digital rain cascading & live-decoding your hardware specs"
-      echo "  glitch    Cyberpunk CRT scanline & RGB chromatic aberration glitching"
-      echo "  wave      60fps sine-wave flag ripple shader across logo & system info"
-      echo "  rainbow   60fps 24-bit diagonal HSV prism rainbow wave"
-      echo "  fire      Rising thermal plasma fire shader"
+      echo "Available interactive Fastfetch effects ('ff fx <name>', 'ff <name>', or 'ff --<name>'):"
+      echo "  hand       Articulated logo hand reaches out and grabs/throws your system info lines"
+      echo "  3d         Interactive 3D extruded spinning logo with mouse-drag & arrow-key rotation"
+      echo "  gravity    2D rigid-body sand/debris physics with text-on-text stacking & magnet rewind"
+      echo "  vortex     Black hole singularity gravitational lensing that pulls characters into orbit"
+      echo "  laser      Logo fires a 24-bit plasma laser beam that superheats & vaporizes output"
+      echo "  chomp      Animated Pac-Man chomper charges out of the logo and eats your specs"
+      echo "  fireworks  24-bit particle fireworks launching from your logo and illuminating specs"
+      echo "  matrix     Matrix digital rain cascading & live-decoding your hardware specs"
+      echo "  rainbow    60fps 24-bit diagonal HSV prism rainbow wave (press [m] to cycle shaders)"
+      echo "  glitch     Cyberpunk CRT scanline & RGB chromatic aberration glitching"
+      echo "  fire       Rising thermal plasma fire shader"
+      echo "  wave       60fps sine-wave flag ripple shader across logo & system info"
       local cur_fx="off"
       [ -s "$ACTIVE_FX_FILE" ] && cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
       echo "Startup default effect: $cur_fx (change with 'ff fx set <name|off>')"
@@ -9360,7 +10473,7 @@ run_ff_fx() {
       echo "Default startup effect disabled"
       return 0 ;;
     random|rand)
-      local -a fx_pool=(hand 3d chomp laser gravity matrix glitch wave rainbow fire)
+      local -a fx_pool=(hand 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire)
       sub="${fx_pool[$(( RANDOM % ${#fx_pool[@]} ))]}" ;;
   esac
   _ff_run_interactive_engine "fx" "$sub"
@@ -9370,19 +10483,22 @@ run_ff_game() {
   local sub="${1:-}"
   case "$sub" in
     ""|tui|menu|arcade)
-      tui_fx_studio
+      tui_fx_studio 2
       return $? ;;
     list|ls)
-      echo "Available playable games inside your Fastfetch logo area ('ff game <name>'):"
-      echo "  snake     Playable Snake inside the logo (press [u] to slither out and eat your system info!)"
-      echo "  breakout  Your actual Fastfetch logo becomes destructible bricks (move paddle with mouse/arrows)"
-      echo "  tetris    Full 7-tetromino colored block Tetris right inside the Fastfetch logo column"
-      echo "  doom      Real-time 60fps 3D First-Person Raycaster dungeon inside the logo area"
-      echo "  flappy    Flappy Logo/Tux inside the logo box alongside your system info"
-      echo "  life      Interactive Conway's Game of Life seeded by your logo & specs (click to paint cells)"
+      echo "Available playable games inside your Fastfetch logo area ('ff game <name>' or 'ff <name>'):"
+      echo "  doom       60fps 3D First-Person Raycaster with textured walls, shotgun & demons"
+      echo "  snake      24-bit Arcade Snake inside the logo (press [u] to eat your system info!)"
+      echo "  breakout   Logo Brick-Breaker with particle explosions & falling power-up capsules"
+      echo "  tetris     24-bit Bevel Tetris inside the logo with Next, Hold [c] & Combo HUD"
+      echo "  invaders   Space Invaders inside the logo defending your system specs"
+      echo "  pong       Neon Arcade Pong inside the logo against Fastfetch AI"
+      echo "  2048       24-bit 2048 tile-merging puzzle board inside the logo column"
+      echo "  life       Conway's Game of Life seeded by your logo & specs (24-bit cell age spectrum)"
+      echo "  flappy     Flappy Arcade inside the logo box alongside your system info"
       return 0 ;;
     random|rand)
-      local -a g_pool=(snake breakout tetris doom flappy life)
+      local -a g_pool=(doom snake breakout tetris invaders pong 2048 flappy life)
       sub="${g_pool[$(( RANDOM % ${#g_pool[@]} ))]}" ;;
   esac
   _ff_run_interactive_engine "game" "$sub"
