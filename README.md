@@ -8,14 +8,14 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 
 - Set the logo to a built-in ASCII art, a custom text file, or an image (or roll a random one, adjust padding/position).
 - Render images with chafa, or with the Kitty graphics protocol if you're in Kitty. In auto mode it picks whichever one fits.
-- Resize the logo to your terminal on every run, so nothing wraps.
+- Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
 - Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
-- Add, remove, toggle, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
+- Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
 - Recolor the logo by slot, with 175+ named colors (plus hex, ANSI codes, 24-bit swatches, and 12 themes like `nord`, `catppuccin`, `dracula`, `gruvbox`, `tokyonight`, `everforest`, `kanagawa`).
 - Tweak display separators, key colors, compact mode, and save/load full named config profiles.
 - Back up, diff, undo, edit, export, import, benchmark (`ff bench`), auto-repair (`ff doctor --fix`), and reset the config (even with JSONC comments).
 - Browse fastfetch's built-in and custom logos in a cached gallery, flip through full-color previews with arrow keys, test themes live, and apply one.
-- A flicker-free TUI menu for all of the above, with arrow key navigation and number/letter hotkeys.
+- A fast, flicker-free alternate-screen TUI menu with arrow key navigation, live preview sandbox, interactive status hub, and number/letter hotkeys.
 
 ## Support (or lack of it)
 

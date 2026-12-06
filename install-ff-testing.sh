@@ -483,13 +483,31 @@ _hex_swatch() {
 # ── Utility & Cleanup ────────────────────────────────────────
 CLEANUP_FILES=()
 _CURSOR_HIDDEN=0
+_ALT_ACTIVE=0
+_alt_enter() {
+  if [ -t 1 ] && [ "$_ALT_ACTIVE" -eq 0 ]; then
+    printf '\033[?1049h\033[2J\033[H'
+    _ALT_ACTIVE=1
+  fi
+}
+_alt_leave() {
+  if [ "$_ALT_ACTIVE" -eq 1 ]; then
+    printf '\033[?1049l' >/dev/tty 2>/dev/null || printf '\033[?1049l'
+    _ALT_ACTIVE=0
+  fi
+}
 _cleanup() {
+  if [ "$_ALT_ACTIVE" -eq 1 ]; then
+    printf '\033[?1049l' >/dev/tty 2>/dev/null || true
+    _ALT_ACTIVE=0
+  fi
   if [ "$_CURSOR_HIDDEN" -eq 1 ]; then
     printf '\033[?25h' >/dev/tty 2>/dev/null || true
     _CURSOR_HIDDEN=0
   fi
   [ "${#CLEANUP_FILES[@]}" -eq 0 ] && return 0
   rm -f "${CLEANUP_FILES[@]}"
+  CLEANUP_FILES=()
 }
 trap _cleanup EXIT
 trap 'exit 130' INT TERM
@@ -509,7 +527,7 @@ _cursor_show() {
   fi
 }
 
-die() { _cursor_show; echo -e "${C_RED}::${C_RST} $1" >&2; exit 1; }
+die() { _alt_leave; _cursor_show; echo -e "${C_RED}::${C_RST} $1" >&2; exit 1; }
 need_jq() {
   if ! command -v jq &>/dev/null; then
     if [ -f /etc/NIXOS ]; then
@@ -643,7 +661,7 @@ _vis_len() {
 
 _frame_begin() { _FRAME=$'\033[H'; }
 _frame_add()   { _FRAME+="$1"$'\033[K\n'; }
-_frame_flush() { printf '%b\033[J' "$_FRAME"; _FRAME=""; }
+_frame_flush() { printf '\033[?2026h%b\033[J\033[?2026l' "$_FRAME"; _FRAME=""; }
 
 _tui_line() {
   if [ "${1:-═}" = "─" ]; then
@@ -724,6 +742,52 @@ _f_gpad() {
   printf -v line "${C_CYAN_B}║${C_RST} %b%*s${C_CYAN_B}║${C_RST}" "$vis" "$pad" ""
   _FRAME+="${line}"$'\033[K\n'
 }
+_f_item() {
+  local idx="$1" sel="$2" key_lbl="$3" text="$4" is_danger="${5:-0}"
+  local kcol="$C_GREEN_B"
+  [ "$is_danger" -eq 1 ] && kcol="$C_RED_B"
+  [ "$is_danger" -eq 2 ] && kcol="$C_YELLOW_B"
+  [ "$is_danger" -eq 3 ] && kcol="$C_CYAN_B"
+  if [ "$idx" -eq "$sel" ]; then
+    _FRAME+=" ${C_CYAN_B}▸${C_RST} ${kcol}${key_lbl})${C_RST}  ${C_WHITE}${C_UNDER}${text}${C_RST}"$'\033[K\n'
+  else
+    _FRAME+="   ${kcol}${key_lbl})${C_RST}  ${text}"$'\033[K\n'
+  fi
+}
+_f_2col() {
+  local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
+  local l_ptr=" " r_ptr=" " l_fmt="$l_txt" r_fmt="$r_txt"
+  if [ "$sel" -eq "$l_idx" ]; then
+    l_ptr="${C_CYAN_B}▸${C_RST}"
+    l_fmt="${C_WHITE}${C_UNDER}${l_txt}${C_RST}"
+  fi
+  if [ "$sel" -eq "$r_idx" ]; then
+    r_ptr="${C_CYAN_B}▸${C_RST}"
+    r_fmt="${C_WHITE}${C_UNDER}${r_txt}${C_RST}"
+  fi
+  local pad_len=$(( 20 - ${#l_txt} ))
+  [ "$pad_len" -lt 1 ] && pad_len=1
+  local spaces=""
+  printf -v spaces '%*s' "$pad_len" ""
+  _FRAME+=" ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"$'\033[K\n'
+}
+_f_2col_box() {
+  local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
+  local l_ptr=" " r_ptr=" " l_fmt="$l_txt" r_fmt="$r_txt"
+  if [ "$sel" -eq "$l_idx" ]; then
+    l_ptr="${C_CYAN_B}▸${C_RST}"
+    l_fmt="${C_WHITE}${C_UNDER}${l_txt}${C_RST}"
+  fi
+  if [ "$sel" -eq "$r_idx" ]; then
+    r_ptr="${C_CYAN_B}▸${C_RST}"
+    r_fmt="${C_WHITE}${C_UNDER}${r_txt}${C_RST}"
+  fi
+  local pad_len=$(( 20 - ${#l_txt} ))
+  [ "$pad_len" -lt 1 ] && pad_len=1
+  local spaces=""
+  printf -v spaces '%*s' "$pad_len" ""
+  _f_row " ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"
+}
 
 # ── Keyboard / Arrow-Key Input Helper ────────────────────────
 _KEY=""
@@ -762,6 +826,10 @@ _read_key() {
         D) _KEY="LEFT"; return 0 ;;
         H) _KEY="HOME"; return 0 ;;
         F) _KEY="END"; return 0 ;;
+        Z) _KEY="SHIFT_TAB"; return 0 ;;
+        3)
+          IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
+          _KEY="DELETE"; return 0 ;;
         5|6)
           IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
           [ "$k3" = "5" ] && _KEY="PGUP" || _KEY="PGDN"
@@ -774,9 +842,12 @@ _read_key() {
             ";2B") _KEY="SHIFT_DOWN"; return 0 ;;
             "~")   _KEY="HOME"; return 0 ;;
           esac ;;
-        4)
+        4|8)
           IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
           _KEY="END"; return 0 ;;
+        7)
+          IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
+          _KEY="HOME"; return 0 ;;
       esac
     fi
     _KEY="ESC"
@@ -920,10 +991,10 @@ set_logo_type_by_ext() {
   local path="$1" label="$2" preferred="${3:-}"
   if is_image_ext "$path"; then
     [ -n "$preferred" ] || preferred="chafa"
-    jq_apply --arg s "$path" --arg t "$preferred" '.logo.type = $t | .logo.source = $s'
+    jq_apply --arg s "$path" --arg t "$preferred" '.logo.type = $t | .logo.source = $s | .logo.preserveAspectRatio = true'
     echo "Logo set to image ($preferred): $label"
   else
-    jq_apply --arg s "$path" '.logo.type = "file" | .logo.source = $s | del(.logo.width) | del(.logo.chafa)'
+    jq_apply --arg s "$path" '.logo.type = "file" | .logo.source = $s | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to custom file: $label"
   fi
 }
@@ -937,7 +1008,7 @@ set_logo() {
   fi
 
   if [ "$name" = "auto" ]; then
-    jq_apply '.logo.type = "auto" | .logo.source = "" | del(.logo.width) | del(.logo.height)'
+    jq_apply '.logo.type = "auto" | .logo.source = "" | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to auto-detection"
   elif [ "$name" = "none" ]; then
     jq_apply '.logo.type = "none" | .logo.source = ""'
@@ -949,7 +1020,7 @@ set_logo() {
   elif [ -f "$LOGOS_DIR/$name" ]; then
     set_logo_type_by_ext "$LOGOS_DIR/$name" "$name" "$preferred"
   else
-    jq_apply --arg s "$name" '.logo.type = "builtin" | .logo.source = $s | del(.logo.width) | del(.logo.chafa)'
+    jq_apply --arg s "$name" '.logo.type = "builtin" | .logo.source = $s | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to built-in: $name"
   fi
   set_logo_fit
@@ -1033,18 +1104,18 @@ logo_fit_dims() {
     [ "$cw" -gt "$cap" ] && cw=$cap
   fi
   [ "$cw" -gt 80 ] && cw=80
-  ch=$(( lines - 12 ))
-  [ "$ch" -lt 5 ] && ch=5; [ "$ch" -gt 40 ] && ch=40
+  ch=$(( lines - 5 ))
+  [ "$ch" -lt 8 ] && ch=8; [ "$ch" -gt 40 ] && ch=40
   echo "$cw $ch"
 }
 
 apply_fit_dims() {
   local w="$1" h="$2" cur_dims=""
-  cur_dims=$(jq_read -r '"\(.logo.width // "") \(.logo.height // "")"' "$CONFIG_FILE")
-  [ "$cur_dims" = "$w $h" ] && return 0
+  cur_dims=$(jq_read -r '"\(.logo.width // "") \(.logo.height // "") \(.logo.preserveAspectRatio // false)"' "$CONFIG_FILE")
+  [ "$cur_dims" = "$w $h true" ] && return 0
   _SKIP_UNDO=1
   jq_apply --argjson w "$w" --argjson h "$h" \
-    '.logo.width = $w | .logo.height = $h'
+    '.logo.width = $w | .logo.height = $h | .logo.preserveAspectRatio = true'
   _SKIP_UNDO=0
 }
 
@@ -1058,7 +1129,17 @@ logo_art_text() {
     *) return 1 ;;
   esac
   if [ -n "$src" ] && [ -f "$src" ]; then
-    cat "$src" || return 1
+    awk '{ sub(/\r$/, ""); lines[NR] = $0; if ($0 ~ /[^ \t]/) last = NR } END { for (i = 1; i <= last; i++) print lines[i] }' "$src" || return 1
+    return 0
+  fi
+  # Prefer printing only the builtin logo (no modules) so dimensions are exact
+  local direct=""
+  if [ -n "$src" ]; then
+    direct=$(fastfetch --logo "$src" --structure "" --pipe 2>/dev/null \
+      | awk '{ gsub(/\033\[[0-9;]*[a-zA-Z]/, ""); sub(/[ \t\r]+$/, ""); lines[NR] = $0; if (length($0) > 0) last = NR } END { for (i = 1; i <= last; i++) print lines[i] }') || true
+  fi
+  if [ -n "$direct" ]; then
+    printf '%s\n' "$direct"
     return 0
   fi
   if [ "$wi" -le 0 ]; then
@@ -1075,27 +1156,31 @@ logo_art_text() {
       if (NR < 1) exit 1
       wl = wt - wi
       if (wl < 2) wl = 2
+      last = 0
       for (i = 1; i <= NR; i++) {
         s = substr(lines[i], 1, wl)
         sub(/[ \t\r]+$/, "", s)
-        print s
+        out[i] = s
+        if (length(s) > 0) last = i
       }
+      for (i = 1; i <= last; i++) print out[i]
     }'
 }
 
 scaled_logo_for_terminal() {
-  local t="${1:-}" src="${2:-}" lines="" cols="" art="" info_width="" nw="" nh="" tw="" th="" mtime="" src_mtime="0" cache_key="" cached_key="" cached_status=""
+  local t="${1:-}" src="${2:-}" pos="${3:-}" lines="" cols="" art="" info_width="" nw="" nh="" tw="" th="" mtime="" src_mtime="0" cache_key="" cached_key="" cached_status=""
   lines=$(tput lines 2>/dev/null) || return 1
   cols=$(tput cols 2>/dev/null) || return 1
   if [ -z "$t" ]; then
-    IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
+    IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
   fi
   [ "$t" = file ] || [ "$t" = builtin ] || return 1
+  [ -z "$pos" ] && pos="left"
 
   mtime=$(stat_mtime "$CONFIG_FILE")
   [ -n "$src" ] && [ -f "$src" ] && src_mtime=$(stat_mtime "$src")
   info_width=$(_measure_info_width "$cols")
-  cache_key="${t}|${src}|${mtime}|${src_mtime}|${cols}x${lines}|${info_width}"
+  cache_key="v2|${t}|${src}|${pos}|${mtime}|${src_mtime}|${cols}x${lines}|${info_width}"
 
   if [ -f "$SCALED_META" ]; then
     IFS=$'\t' read -r cached_key cached_status < "$SCALED_META" 2>/dev/null || true
@@ -1112,14 +1197,18 @@ scaled_logo_for_terminal() {
   art=$(logo_art_text "$t" "$src" "$info_width" 2>/dev/null) || return 1
   [ -n "$art" ] || return 1
   read -r nw nh < <(printf '%s\n' "$art" | awk '{ if (length($0) > m) m = length($0) } END { print m+0, NR }')
-  [ "${nh:-0}" -eq 0 ] && return 1
+  [ "${nh:-0}" -eq 0 ] || [ "${nw:-0}" -eq 0 ] && return 1
 
-  tw=$(( cols - info_width - 4 ))
-  [ "$tw" -lt 2 ] && tw=2
-  th=$(( lines - 15 ))
-  [ "$th" -lt 4 ] && th=4
+  if [ "$pos" = "top" ]; then
+    tw=$(( cols - 2 ))
+  else
+    tw=$(( cols - info_width - 4 ))
+  fi
+  [ "$tw" -lt 4 ] && tw=4
+  th=$(( lines - 4 ))
+  [ "$th" -lt 6 ] && th=6
 
-  # Downscale only when needed (never upscale), so the art stays crisp.
+  # Only downscale when the logo truly overflows the terminal (never upscale, always keep aspect ratio).
   if [ "$tw" -ge "$nw" ] && [ "$th" -ge "$nh" ]; then
     printf '%s\tfits\n' "$cache_key" > "$SCALED_META" 2>/dev/null || true
     return 1
@@ -1131,12 +1220,19 @@ scaled_logo_for_terminal() {
       if (length($0) > nw) nw = length($0)
     }
     END {
-      n = NR; if (n < 1) exit 0
-      sx = nw / tw; sy = n / th
-      for (r = 0; r < th; r++) {
+      n = NR; if (n < 1 || nw < 1) exit 0
+      scale_x = tw / nw
+      scale_y = th / n
+      scale = (scale_x < scale_y ? scale_x : scale_y)
+      if (scale > 1.0) scale = 1.0
+      out_w = int(nw * scale + 0.5); if (out_w < 2) out_w = 2
+      out_h = int(n * scale + 0.5);  if (out_h < 2) out_h = 2
+      sx = nw / out_w
+      sy = n / out_h
+      for (r = 0; r < out_h; r++) {
         src = int(r * sy); if (src >= n) src = n - 1
         L = lines[src + 1]; out = ""
-        for (c = 0; c < tw; c++) {
+        for (c = 0; c < out_w; c++) {
           sc = int(c * sx)
           out = out (sc < length(L) ? substr(L, sc + 1, 1) : " ")
         }
@@ -1158,14 +1254,14 @@ set_logo_fit() {
     apply_fit_dims "$cw" "$ch"
     echo "  Fit: ${t} ${cw}x${ch} @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
   else
-    echo "  Text logos auto-resize to fit the terminal on every run."
+    echo "  Text logos auto-resize (keeping aspect ratio) only if the terminal is too small."
   fi
 }
 
 # Fast single-jq hot-path launcher for `ff`
 auto_fit_and_run() {
-  local t="" src="" dims="" cw="" ch="" scaled=""
-  IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
+  local t="" src="" pos="" dims="" cw="" ch="" scaled=""
+  IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
 
   if [ -t 1 ]; then
     if is_image_type "$t"; then
@@ -1175,7 +1271,7 @@ auto_fit_and_run() {
         apply_fit_dims "$cw" "$ch"
       fi
     elif [ "$t" = file ] || [ "$t" = builtin ]; then
-      scaled=$(scaled_logo_for_terminal "$t" "$src" 2>/dev/null || true)
+      scaled=$(scaled_logo_for_terminal "$t" "$src" "$pos" 2>/dev/null || true)
     fi
   fi
 
@@ -1201,7 +1297,7 @@ logo_width() {
     *)
       is_numeric "$1" || { echo "Error: width must be a positive integer or 'auto'"; return 1; }
       if is_current_image_type; then
-        jq_apply --argjson w "$1" '.logo.width = $w | del(.logo.height)'
+        jq_apply --argjson w "$1" '.logo.width = $w | del(.logo.height) | .logo.preserveAspectRatio = true'
       else
         jq_apply --argjson w "$1" '.logo.width = $w'
       fi
@@ -1220,7 +1316,7 @@ logo_height() {
     *)
       is_numeric "$1" || { echo "Error: height must be a positive integer or 'auto'"; return 1; }
       if is_current_image_type; then
-        jq_apply --argjson h "$1" '.logo.height = $h | del(.logo.width)'
+        jq_apply --argjson h "$1" '.logo.height = $h | del(.logo.width) | .logo.preserveAspectRatio = true'
       else
         jq_apply --argjson h "$1" '.logo.height = $h'
       fi
@@ -1232,7 +1328,7 @@ set_logo_size() {
   local w h
   case "${1:-}" in
     auto|reset|clear|"")
-      jq_apply 'del(.logo.width, .logo.height)'
+      jq_apply 'del(.logo.width, .logo.height, .logo.preserveAspectRatio)'
       echo "Logo size set to auto"
       return 0 ;;
   esac
@@ -1243,7 +1339,7 @@ set_logo_size() {
       w="$1"; h="${2:-}" ;;
   esac
   if is_numeric "$w" && is_numeric "$h"; then
-    jq_apply --argjson w "$w" --argjson h "$h" '.logo.width = $w | .logo.height = $h'
+    jq_apply --argjson w "$w" --argjson h "$h" '.logo.width = $w | .logo.height = $h | .logo.preserveAspectRatio = true'
     echo "Logo size set to ${w}x${h} cells"
   else
     echo "Error: expected <width>x<height> (e.g. 40x16) or 'auto'"
@@ -2546,19 +2642,138 @@ _menu_item_str() {
   fi
 }
 
-# ── TUI Interactive Visual Module Editor (Space toggle, [/] reorder) ─
-tui_modules_visual() {
-  local sel=0
+# ── TUI Popular Module Catalog Picker (Space/Enter toggle) ──
+tui_module_picker() {
+  local -a cat_names=(
+    title separator os host kernel uptime packages shell
+    display de wm theme icons font terminal terminalfont
+    cpu gpu memory swap disk battery poweradapter
+    localip publicip wifi bluetooth media sound
+    vulkan opengl loadavg processes users weather datetime
+    bios board locale break colors
+  )
+  local -a cat_desc=(
+    "User & hostname header" "Horizontal rule line" "Operating system" "Machine model"
+    "Kernel version" "System uptime" "Installed packages" "Current shell"
+    "Monitors & resolution" "Desktop environment" "Window manager" "GTK/Qt theme"
+    "Icon theme" "System font" "Terminal emulator" "Terminal font"
+    "CPU model & cores" "GPU model" "RAM usage" "Swap usage"
+    "Disk space" "Battery level" "AC power adapter" "Local IP address"
+    "Public IP address" "Wi-Fi SSID & link" "Bluetooth devices" "Now playing media"
+    "Audio output & volume" "Vulkan driver" "OpenGL renderer" "System load average"
+    "Running processes" "Logged-in users" "Local weather" "Current date & time"
+    "BIOS / UEFI info" "Motherboard model" "System locale" "Blank spacer line"
+    "Terminal color blocks"
+  )
+  local total=${#cat_names[@]}
+  local sel=0 dirty=1 toast=""
+  local active_set=" "
+  local win=14
+
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
-    local -a mods=()
-    local m=""
-    while IFS= read -r m; do
-      [ -n "$m" ] && mods+=("$m")
-    done < <(list_modules)
-    local total=${#mods[@]}
-    [ "$total" -eq 0 ] && { _cursor_show; echo "No modules in config."; _tui_pause; return 0; }
+    if [ "$dirty" -eq 1 ]; then
+      active_set=" "
+      local m=""
+      while IFS= read -r m; do
+        [ -n "$m" ] && active_set+="${m} "
+      done < <(list_modules)
+      dirty=0
+    fi
+
+    local start=0
+    if [ "$total" -gt "$win" ]; then
+      start=$(( sel - win / 2 ))
+      [ "$start" -lt 0 ] && start=0
+      [ $((start + win)) -gt "$total" ] && start=$((total - win))
+    fi
+    local end=$(( start + win - 1 ))
+    [ "$end" -ge "$total" ] && end=$((total - 1))
+
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Module Catalog Picker  ${C_DIM}($((sel + 1))/${total})${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    for ((i=start; i<=end; i++)); do
+      local nm="${cat_names[$i]}"
+      local desc="${cat_desc[$i]}"
+      local mark="${C_DIM}[ ]${C_RST}"
+      if [[ "$active_set" == *" ${nm} "* ]]; then
+        mark="${C_GREEN_B}[✓]${C_RST}"
+      fi
+      local pad_n=$(( 14 - ${#nm} ))
+      [ "$pad_n" -lt 1 ] && pad_n=1
+      local sp=""
+      printf -v sp '%*s' "$pad_n" ""
+      if [ "$i" -eq "$sel" ]; then
+        _f_gpad "${C_CYAN_B}▸${C_RST} ${mark} ${C_WHITE}${C_UNDER}${nm}${C_RST}${sp}${C_DIM}${desc}${C_RST}"
+      else
+        _f_gpad "  ${mark} ${nm}${sp}${C_DIM}${desc}${C_RST}"
+      fi
+    done
+    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓/PgUp/PgDn] Move  [Space/Enter] Toggle  [v] Preview  [z] Undo  [q] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K)   sel=$(( (sel - 1 + total) % total )) ;;
+      DOWN|j|J) sel=$(( (sel + 1) % total )) ;;
+      PGUP)     sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
+      PGDN)     sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)) ;;
+      HOME|g)   sel=0 ;;
+      END|G)    sel=$((total - 1)) ;;
+      SPACE|ENTER)
+        local nm="${cat_names[$sel]}"
+        if [[ "$active_set" == *" ${nm} "* ]]; then
+          remove_module "$nm" >/dev/null 2>&1 || true
+          toast="Removed module: ${nm}"
+        else
+          add_module "$nm" >/dev/null 2>&1 || true
+          toast="Added module: ${nm}"
+        fi
+        dirty=1 ;;
+      z|Z)
+        undo_last >/dev/null 2>&1 || true
+        toast="Undid last change"
+        dirty=1 ;;
+      v|V)
+        tui_live_preview
+        dirty=1
+        printf '\033[2J\033[H' ;;
+      q|Q|ESC)
+        _cursor_show; break ;;
+    esac
+  done
+}
+
+# ── TUI Interactive Visual Module Editor (Catalog, [/] reorder) ─
+tui_modules_visual() {
+  local sel=0 dirty=1 toast=""
+  local -a mods=()
+  local total=0
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      mods=()
+      local m=""
+      while IFS= read -r m; do
+        [ -n "$m" ] && mods+=("$m")
+      done < <(list_modules)
+      total=${#mods[@]}
+      dirty=0
+    fi
+    if [ "$total" -eq 0 ]; then
+      _cursor_show; echo "No modules in config."; _tui_pause; return 0
+    fi
     [ "$sel" -ge "$total" ] && sel=$((total - 1))
     [ "$sel" -lt 0 ] && sel=0
 
@@ -2590,33 +2805,62 @@ tui_modules_visual() {
       _frame_add "${C_CYAN_B}║${C_RST}                                                         ${C_CYAN_B}║${C_RST}"
     done
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] select  [[/]/u/d] move up/down  [a]dd  [x/Del] remove  [z] undo  [q] back${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] select  [[/]/u/d] move  [p]icker  [a]dd  [x/Del] rm  [v]iew  [z] undo  [q] back${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     case "$_KEY" in
+      RESIZE) continue ;;
       UP|k|K)   sel=$(( (sel - 1 + total) % total )) ;;
       DOWN|j|J) sel=$(( (sel + 1) % total )) ;;
+      HOME|g)   sel=0 ;;
+      END|G)    sel=$((total - 1)) ;;
+      PGUP)     sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
+      PGDN)     sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)) ;;
       "["|u|U|SHIFT_UP)
         if [ "$sel" -gt 0 ]; then
           swap_module_idx "$sel" $((sel - 1))
           sel=$((sel - 1))
+          dirty=1
         fi ;;
       "]"|d|D|SHIFT_DOWN)
         if [ "$sel" -lt $((total - 1)) ]; then
           swap_module_idx "$sel" $((sel + 1))
           sel=$((sel + 1))
+          dirty=1
         fi ;;
+      p|P)
+        tui_module_picker
+        dirty=1
+        printf '\033[2J\033[H' ;;
       a|A)
         _cursor_show
         local new_m=""
         read -r -p "Module name to add (e.g. battery, wifi, vulkan): " new_m </dev/tty
-        [ -n "$new_m" ] && add_module "$new_m" >/dev/null
+        if [ -n "$new_m" ]; then
+          add_module "$new_m" >/dev/null 2>&1 || true
+          toast="Added: ${new_m}"
+          dirty=1
+        fi
         printf '\033[2J\033[H' ;;
-      x|X|BACKSPACE)
-        remove_module "${mods[$sel]}" >/dev/null ;;
+      x|X|BACKSPACE|DELETE)
+        local rem="${mods[$sel]}"
+        remove_module "$rem" >/dev/null 2>&1 || true
+        toast="Removed: ${rem}"
+        dirty=1 ;;
+      v|V)
+        tui_live_preview
+        dirty=1
+        printf '\033[2J\033[H' ;;
       z|Z)
-        undo_last >/dev/null ;;
+        undo_last >/dev/null 2>&1 || true
+        toast="Undid last change"
+        dirty=1 ;;
       q|Q|ESC)
         _cursor_show; break ;;
     esac
@@ -2625,13 +2869,18 @@ tui_modules_visual() {
 
 # ── TUI Interactive Backup Manager ──────────────────────────
 tui_backup() {
-  local sel=0
+  local sel=0 dirty=1 toast=""
+  local -a files=()
+  local total=0
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
-    mkdir -p "$BACKUP_DIR"
-    shopt -s nullglob; local files=("$BACKUP_DIR"/*.jsonc); shopt -u nullglob
-    local total=${#files[@]}
+    if [ "$dirty" -eq 1 ]; then
+      mkdir -p "$BACKUP_DIR"
+      shopt -s nullglob; files=("$BACKUP_DIR"/*.jsonc); shopt -u nullglob
+      total=${#files[@]}
+      dirty=0
+    fi
     [ "$sel" -ge "$total" ] && sel=$(( total > 0 ? total - 1 : 0 ))
 
     _frame_begin
@@ -2666,33 +2915,42 @@ tui_backup() {
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _f_gpad "${C_GREEN_B}c${C_RST}) Create   ${C_GREEN_B}r/Enter${C_RST}) Restore   ${C_CYAN_B}d${C_RST}) Diff   ${C_RED_B}x${C_RST}) Remove   ${C_YELLOW_B}l${C_RST}) Clean"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Select backup  [c] Create  [Enter/r] Restore  [d] Diff  [x] Delete  [q] Back${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Select backup  [c] Create  [Enter/r] Restore  [d] Diff  [x/Del] Delete  [q] Back${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     case "$_KEY" in
+      RESIZE) continue ;;
       UP|k|K)   [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )) ;;
       DOWN|j|J) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )) ;;
+      HOME|g)   sel=0 ;;
+      END|G)    [ "$total" -gt 0 ] && sel=$((total - 1)) ;;
       c|C|1)
         _cursor_show
         local name=""
         read -r -p "Backup name (enter for timestamp): " name </dev/tty
-        backup_config "$name"
-        _tui_pause
+        backup_config "$name" >/dev/null 2>&1 || true
+        toast="Backup created${name:+: $name}"
+        dirty=1
         printf '\033[2J\033[H' ;;
       r|R|ENTER|3)
         if [ "$total" -gt 0 ]; then
-          _cursor_show
-          local bn; bn=$(basename "${files[$sel]}" .jsonc)
-          restore_config "$bn"
-          _tui_pause
-          printf '\033[2J\033[H'
+          local bn="${files[$sel]##*/}"
+          bn="${bn%.jsonc}"
+          restore_config "$bn" >/dev/null 2>&1 || true
+          toast="Restored backup: ${bn}"
         fi ;;
       d|D)
         if [ "$total" -gt 0 ]; then
           _cursor_show
           printf '\033[2J\033[H'
-          local bn; bn=$(basename "${files[$sel]}" .jsonc)
+          local bn="${files[$sel]##*/}"
+          bn="${bn%.jsonc}"
           echo -e "${C_CYAN_B}Diff against backup: $bn${C_RST}"
           echo ""
           diff_config "$bn"
@@ -2700,13 +2958,13 @@ tui_backup() {
           _tui_pause
           printf '\033[2J\033[H'
         fi ;;
-      x|X|4)
+      x|X|DELETE|BACKSPACE|4)
         if [ "$total" -gt 0 ]; then
-          _cursor_show
-          local bn; bn=$(basename "${files[$sel]}" .jsonc)
-          remove_backup "$bn"
-          sleep 0.4
-          printf '\033[2J\033[H'
+          local bn="${files[$sel]##*/}"
+          bn="${bn%.jsonc}"
+          remove_backup "$bn" >/dev/null 2>&1 || true
+          toast="Deleted backup: ${bn}"
+          dirty=1
         fi ;;
       l|L)
         _cursor_show
@@ -2714,6 +2972,7 @@ tui_backup() {
         read -r -p "Remove backups older than how many days? (default 30): " days </dev/tty
         clean_backups "${days:-30}"
         _tui_pause
+        dirty=1
         printf '\033[2J\033[H' ;;
       q|Q|5|ESC)
         _cursor_show; break ;;
@@ -2723,48 +2982,61 @@ tui_backup() {
 
 # ── TUI Presets & Profiles ──────────────────────────────────
 tui_presets() {
-  local sel=0 count=8
+  local sel=0 count=8 dirty=1 mod_count="0" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
-    local mod_count; mod_count=$(list_modules | wc -l | tr -d '[:space:]')
+    if [ "$dirty" -eq 1 ]; then
+      mod_count=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
+      dirty=0
+    fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}Module Presets & Profiles  ${C_DIM}(${mod_count} mods)${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}Module Presets & Profiles  ${C_DIM}(${mod_count} mods)${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add ""
-    _frame_add "$(_menu_item_str 0 "$sel" "1" "Default   (18 balanced modules)")"
-    _frame_add "$(_menu_item_str 1 "$sel" "2" "Minimal   (11 core essentials)")"
-    _frame_add "$(_menu_item_str 2 "$sel" "3" "Neofetch  (classic neofetch layout)")"
-    _frame_add "$(_menu_item_str 3 "$sel" "4" "Hardware  (CPU, GPU, Vulkan, disks, power)")"
-    _frame_add "$(_menu_item_str 4 "$sel" "5" "Server    (headless: IP, loadavg, procs, users)")"
-    _frame_add "$(_menu_item_str 5 "$sel" "6" "Full      (45+ comprehensive modules)")"
-    _frame_add "$(_menu_item_str 6 "$sel" "7" "Save / Load named profile" 3)"
-    _frame_add "$(_menu_item_str 7 "$sel" "8" "Back" 1)"
+    _f_item 0 "$sel" "1" "Default   (18 balanced modules)"
+    _f_item 1 "$sel" "2" "Minimal   (11 core essentials)"
+    _f_item 2 "$sel" "3" "Neofetch  (classic neofetch layout)"
+    _f_item 3 "$sel" "4" "Hardware  (CPU, GPU, Vulkan, disks, power)"
+    _f_item 4 "$sel" "5" "Server    (headless: IP, loadavg, procs, users)"
+    _f_item 5 "$sel" "6" "Full      (45+ comprehensive modules)"
+    _f_item 6 "$sel" "7" "Save / Load named profile" 3
+    _f_item 7 "$sel" "8" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Apply  [1-8/q] Shortcut${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Apply  [v] Preview  [z] Undo  [1-8/q] Shortcut${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local act=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g)   sel=0; continue ;;
+      END|G)    sel=$((count - 1)); continue ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|q|Q) act="$_KEY" ;;
+      1|2|3|4|5|6|7|8|v|V|z|Z|q|Q) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
-    _cursor_show
     case "$act" in
-      1) apply_preset default; _tui_pause; printf '\033[2J\033[H' ;;
-      2) apply_preset minimal; _tui_pause; printf '\033[2J\033[H' ;;
-      3) apply_preset neofetch; _tui_pause; printf '\033[2J\033[H' ;;
-      4) apply_preset hardware; _tui_pause; printf '\033[2J\033[H' ;;
-      5) apply_preset server; _tui_pause; printf '\033[2J\033[H' ;;
-      6) apply_preset full; _tui_pause; printf '\033[2J\033[H' ;;
+      1) apply_preset default >/dev/null 2>&1 || true; toast="Applied preset: default (press [v] to preview)"; dirty=1 ;;
+      2) apply_preset minimal >/dev/null 2>&1 || true; toast="Applied preset: minimal (press [v] to preview)"; dirty=1 ;;
+      3) apply_preset neofetch >/dev/null 2>&1 || true; toast="Applied preset: neofetch (press [v] to preview)"; dirty=1 ;;
+      4) apply_preset hardware >/dev/null 2>&1 || true; toast="Applied preset: hardware (press [v] to preview)"; dirty=1 ;;
+      5) apply_preset server >/dev/null 2>&1 || true; toast="Applied preset: server (press [v] to preview)"; dirty=1 ;;
+      6) apply_preset full >/dev/null 2>&1 || true; toast="Applied preset: full (press [v] to preview)"; dirty=1 ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
       7)
+        _cursor_show
         manage_profile list
         echo ""
         local pcmd="" pname=""
@@ -2773,59 +3045,69 @@ tui_presets() {
           read -r -p "Profile name: " pname </dev/tty
           [ -n "$pname" ] && manage_profile "$pcmd" "$pname" || true
           _tui_pause
+          dirty=1
         fi
         printf '\033[2J\033[H' ;;
-      8|q|Q) break ;;
+      8|q|Q) _cursor_show; break ;;
     esac
   done
 }
 
 # ── TUI Modules Menu ────────────────────────────────────────
 tui_modules() {
-  local sel=0 count=9
+  local sel=0 count=10 dirty=1 mods_line=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
-    local mods_line; mods_line=$(list_modules | tr '\n' ' ')
-    [ "${#mods_line}" -gt 52 ] && mods_line="${mods_line:0:49}..."
+    if [ "$dirty" -eq 1 ]; then
+      mods_line=$(list_modules | tr '\n' ' ')
+      [ "${#mods_line}" -gt 50 ] && mods_line="${mods_line:0:47}..."
+      dirty=0
+    fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}Modules${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}Modules${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add "  ${C_DIM}Active: ${mods_line}${C_RST}"
     _frame_add ""
-    _frame_add "$(_menu_item_str 0 "$sel" "1" "Visual Editor (arrow-key reorder & toggle)" 3)"
-    _frame_add "$(_menu_item_str 1 "$sel" "2" "Add a module")"
-    _frame_add "$(_menu_item_str 2 "$sel" "3" "Remove a module")"
-    _frame_add "$(_menu_item_str 3 "$sel" "4" "Move a module by position")"
-    _frame_add "$(_menu_item_str 4 "$sel" "5" "Set module property")"
-    _frame_add "$(_menu_item_str 5 "$sel" "6" "Easy set (key + format)")"
-    _frame_add "$(_menu_item_str 6 "$sel" "7" "Display settings (separator, key color, compact)")"
-    _frame_add "$(_menu_item_str 7 "$sel" "8" "Module presets & profiles")"
-    _frame_add "$(_menu_item_str 8 "$sel" "9" "Back" 1)"
+    _f_item 0 "$sel" "1" "Visual Editor (reorder & remove active modules)" 3
+    _f_item 1 "$sel" "2" "Module Catalog Picker (browse & toggle 40+ modules)" 3
+    _f_item 2 "$sel" "3" "Add a module by name"
+    _f_item 3 "$sel" "4" "Remove a module by name"
+    _f_item 4 "$sel" "5" "Move a module by position"
+    _f_item 5 "$sel" "6" "Set module property"
+    _f_item 6 "$sel" "7" "Easy set (key + format)"
+    _f_item 7 "$sel" "8" "Display settings (separator, key color, compact)"
+    _f_item 8 "$sel" "9" "Module presets & profiles"
+    _f_item 9 "$sel" "0" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-9/q] Shortcut${C_RST}"
+    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-9/0/q] Shortcut${C_RST}"
     _frame_flush
 
     _read_key
     local act=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
-      ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|9|q|Q) act="$_KEY" ;;
+      HOME|g)   sel=0; continue ;;
+      END|G)    sel=$((count - 1)); continue ;;
+      ENTER)
+        if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
     _cursor_show
     case "$act" in
-      1) tui_modules_visual; printf '\033[2J\033[H' ;;
-      2) local name=""; read -r -p "Module name to add: " name </dev/tty; add_module "$name"; _tui_pause; printf '\033[2J\033[H' ;;
-      3) local name=""; read -r -p "Module name to remove: " name </dev/tty; remove_module "$name"; _tui_pause; printf '\033[2J\033[H' ;;
-      4) local name="" pos=""; read -r -p "Module name: " name </dev/tty; read -r -p "New position (1-based): " pos </dev/tty; move_module "$name" "$pos"; _tui_pause; printf '\033[2J\033[H' ;;
-      5) local name="" key="" val=""; read -r -p "Module name: " name </dev/tty; read -r -p "Property key: " key </dev/tty; read -r -p "Property value: " val </dev/tty; set_module "$name" "$key" "$val"; _tui_pause; printf '\033[2J\033[H' ;;
-      6) local name="" key="" fmt="" nlow=""
+      1) tui_modules_visual; dirty=1; printf '\033[2J\033[H' ;;
+      2) tui_module_picker; dirty=1; printf '\033[2J\033[H' ;;
+      3) local name=""; read -r -p "Module name to add: " name </dev/tty; [ -n "$name" ] && { add_module "$name"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
+      4) local name=""; read -r -p "Module name to remove: " name </dev/tty; [ -n "$name" ] && { remove_module "$name"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
+      5) local name="" pos=""; read -r -p "Module name: " name </dev/tty; read -r -p "New position (1-based): " pos </dev/tty; [ -n "$name" ] && { move_module "$name" "$pos"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
+      6) local name="" key="" val=""; read -r -p "Module name: " name </dev/tty; read -r -p "Property key: " key </dev/tty; read -r -p "Property value: " val </dev/tty; [ -n "$name" ] && { set_module "$name" "$key" "$val"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
+      7) local name="" key="" fmt="" nlow=""
          read -r -p "Module name: " name </dev/tty; read -r -p "Display label (key): " key </dev/tty; read -r -p "Display value (format): " fmt </dev/tty
          nlow=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
          if [ -z "$nlow" ] || [ "$(module_exists "$nlow")" -eq 0 ]; then
@@ -2834,9 +3116,10 @@ tui_modules() {
            set_module "$nlow" "key" "$key"
            set_module "$nlow" "format" "$fmt"
            echo -e "${C_GREEN}Easy-set complete: $name -> $fmt${C_RST}"
+           dirty=1
          fi
          _tui_pause; printf '\033[2J\033[H' ;;
-      7)
+      8)
         manage_display show
         echo ""
         local dsub="" dval=""
@@ -2844,181 +3127,235 @@ tui_modules() {
         if [ -n "$dsub" ]; then
           [ "$dsub" != "reset" ] && read -r -p "Value: " dval </dev/tty
           manage_display "$dsub" "$dval"
+          dirty=1
           _tui_pause
         fi
         printf '\033[2J\033[H' ;;
-      8) tui_presets; printf '\033[2J\033[H' ;;
-      9|q|Q) break ;;
+      9) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
+      0|q|Q) break ;;
     esac
   done
 }
 
 # ── TUI Logo Menu ───────────────────────────────────────────
 tui_logo() {
-  local sel=0 count=8
+  local sel=0 count=8 dirty=1 ltype="auto" lsrc="auto" lpos="left" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
-    local lsrc="" ltype="" lpos=""
-    IFS=$'\t' read -r ltype lsrc lpos < <(jq_read -r '[.logo.type // "auto", (if (.logo.source // "") == "" then "auto" else .logo.source end), .logo.position // "left"] | @tsv' "$CONFIG_FILE")
+    if [ "$dirty" -eq 1 ]; then
+      IFS=$'\t' read -r ltype lsrc lpos < <(jq_read -r '[.logo.type // "auto", (if (.logo.source // "") == "" then "auto" else .logo.source end), .logo.position // "left"] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tauto\tleft')
+      dirty=0
+    fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}Logo${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}Logo${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add "  ${C_DIM}Current: ${lsrc}  (${ltype}, pos: ${lpos})${C_RST}"
     _frame_add ""
-    _frame_add "$(_menu_item_str 0 "$sel" "1" "Enter logo name or file path")"
-    _frame_add "$(_menu_item_str 1 "$sel" "2" "Roll a random built-in logo")"
-    _frame_add "$(_menu_item_str 2 "$sel" "3" "Pick from bundled custom ASCII logos")"
-    _frame_add "$(_menu_item_str 3 "$sel" "4" "Set logo position (left / top / right)")"
-    _frame_add "$(_menu_item_str 4 "$sel" "5" "Set logo padding (right or top right left)")"
-    _frame_add "$(_menu_item_str 5 "$sel" "6" "Auto-detect OS logo")"
-    _frame_add "$(_menu_item_str 6 "$sel" "7" "Open Logo Gallery (built-in + custom)" 3)"
-    _frame_add "$(_menu_item_str 7 "$sel" "8" "Back" 1)"
+    _f_item 0 "$sel" "1" "Enter logo name or file path"
+    _f_item 1 "$sel" "2" "Roll a random built-in logo"
+    _f_item 2 "$sel" "3" "Pick from bundled custom ASCII logos"
+    _f_item 3 "$sel" "4" "Set logo position (left / top / right)"
+    _f_item 4 "$sel" "5" "Set logo padding (right or top right left)"
+    _f_item 5 "$sel" "6" "Auto-detect OS logo"
+    _f_item 6 "$sel" "7" "Open Logo Gallery (built-in + custom)" 3
+    _f_item 7 "$sel" "8" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-8/q] Shortcut${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-8/q] Shortcut${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local act=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g)   sel=0; continue ;;
+      END|G)    sel=$((count - 1)); continue ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|q|Q) act="$_KEY" ;;
+      1|2|3|4|5|6|7|8|v|V|q|Q) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
-    _cursor_show
     case "$act" in
       1)
+        _cursor_show
         local name=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name or path (or 'auto'/'none'): ")" name </dev/tty
-        [ -n "$name" ] && { set_logo "$name"; _tui_pause; }
+        [ -n "$name" ] && { set_logo "$name"; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
-      2) set_random_logo; _tui_pause; printf '\033[2J\033[H' ;;
+      2)
+        local picked=""
+        picked=$(set_random_logo 2>&1 | head -n 1 || true)
+        toast="${picked:-Rolled random logo} (press [v] to preview)"
+        dirty=1 ;;
       3)
+        _cursor_show
         install_custom_logos >/dev/null 2>&1 || true
         echo "Bundled custom logos: dragon, sword, robot, cat, pacman, dog, bear, wolf"
         local cname=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Pick custom logo: ")" cname </dev/tty
-        [ -n "$cname" ] && { set_logo "$cname"; _tui_pause; }
+        [ -n "$cname" ] && { set_logo "$cname"; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
       4)
+        _cursor_show
         local pos=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Position (left / top / right): ")" pos </dev/tty
-        [ -n "$pos" ] && { set_logo_position "$pos" || true; _tui_pause; }
+        [ -n "$pos" ] && { set_logo_position "$pos" || true; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
       5)
+        _cursor_show
         local p1="" p2="" p3=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Padding (e.g. '4' or '1 4 2' or 'reset'): ")" p1 p2 p3 </dev/tty
-        [ -n "$p1" ] && { set_logo_padding "$p1" "$p2" "$p3" || true; _tui_pause; }
+        [ -n "$p1" ] && { set_logo_padding "$p1" "$p2" "$p3" || true; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
-      6) set_logo "auto"; _tui_pause; printf '\033[2J\033[H' ;;
-      7) gallery; printf '\033[2J\033[H' ;;
-      8|q|Q) break ;;
+      6)
+        set_logo "auto" >/dev/null 2>&1 || true
+        toast="Logo reset to auto-detect"
+        dirty=1 ;;
+      7) gallery; dirty=1; printf '\033[2J\033[H' ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      8|q|Q) _cursor_show; break ;;
     esac
   done
 }
 
 # ── TUI Image Rendering Menu ────────────────────────────────
 tui_chafa() {
-  local sel=0 count=9
+  local sel=0 count=9 dirty=1 cur_img="" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      cur_img=$(get_image 2>/dev/null || echo "off")
+      dirty=0
+    fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}Image rendering${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}Image rendering${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Current: $(get_image)${C_RST}"
+    _frame_add "  ${C_DIM}Current: ${cur_img}${C_RST}"
     _frame_add ""
-    _frame_add "$(_menu_item_str 0 "$sel" "1" "Enable chafa")"
-    _frame_add "$(_menu_item_str 1 "$sel" "2" "Enable chafa with image")"
-    _frame_add "$(_menu_item_str 2 "$sel" "3" "Enable chafa raw")"
-    _frame_add "$(_menu_item_str 3 "$sel" "4" "Enable kitty (native image)")"
-    _frame_add "$(_menu_item_str 4 "$sel" "5" "Enable kitty-direct")"
-    _frame_add "$(_menu_item_str 5 "$sel" "6" "Enable kitty with image")"
-    _frame_add "$(_menu_item_str 6 "$sel" "7" "Disable image rendering")"
-    _frame_add "$(_menu_item_str 7 "$sel" "8" "Re-fit / set manual box size")"
-    _frame_add "$(_menu_item_str 8 "$sel" "9" "Back" 1)"
+    _f_item 0 "$sel" "1" "Enable chafa"
+    _f_item 1 "$sel" "2" "Enable chafa with image"
+    _f_item 2 "$sel" "3" "Enable chafa raw"
+    _f_item 3 "$sel" "4" "Enable kitty (native image)"
+    _f_item 4 "$sel" "5" "Enable kitty-direct"
+    _f_item 5 "$sel" "6" "Enable kitty with image"
+    _f_item 6 "$sel" "7" "Disable image rendering"
+    _f_item 7 "$sel" "8" "Re-fit / set manual box size"
+    _f_item 8 "$sel" "9" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-9/q] Shortcut${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-9/q] Shortcut${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local act=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g)   sel=0; continue ;;
+      END|G)    sel=$((count - 1)); continue ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|9|q|Q|b|B) act="$_KEY" ;;
+      1|2|3|4|5|6|7|8|9|v|V|q|Q|b|B) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
-    _cursor_show
     case "$act" in
-      1) set_chafa on; _tui_pause; printf '\033[2J\033[H' ;;
-      2) local img=""; read -r -p "Image file path: " img </dev/tty; img=$(_expand_path "$img"); [ -f "$img" ] && set_chafa on "$img" || echo -e "${C_RED}File not found: $img${C_RST}"; _tui_pause; printf '\033[2J\033[H' ;;
-      3) set_chafa raw; _tui_pause; printf '\033[2J\033[H' ;;
-      4) set_kitty on; _tui_pause; printf '\033[2J\033[H' ;;
-      5) set_kitty direct; _tui_pause; printf '\033[2J\033[H' ;;
-      6) local img=""; read -r -p "Image file path: " img </dev/tty; img=$(_expand_path "$img"); [ -f "$img" ] && set_kitty on "$img" || echo -e "${C_RED}File not found: $img${C_RST}"; _tui_pause; printf '\033[2J\033[H' ;;
-      7) set_chafa off; _tui_pause; printf '\033[2J\033[H' ;;
-      8) local sz=""; read -r -p "Size (e.g. 40x16, or leave blank to auto-fit): " sz </dev/tty; [ -n "$sz" ] && set_logo_size "$sz" || set_logo_fit; _tui_pause; printf '\033[2J\033[H' ;;
-      9|q|Q|b|B) break ;;
+      1) _cursor_show; set_chafa on; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      2) _cursor_show; local img=""; read -r -p "Image file path: " img </dev/tty; img=$(_expand_path "$img"); [ -f "$img" ] && { set_chafa on "$img"; dirty=1; } || echo -e "${C_RED}File not found: $img${C_RST}"; _tui_pause; printf '\033[2J\033[H' ;;
+      3) _cursor_show; set_chafa raw; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      4) _cursor_show; set_kitty on; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      5) _cursor_show; set_kitty direct; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      6) _cursor_show; local img=""; read -r -p "Image file path: " img </dev/tty; img=$(_expand_path "$img"); [ -f "$img" ] && { set_kitty on "$img"; dirty=1; } || echo -e "${C_RED}File not found: $img${C_RST}"; _tui_pause; printf '\033[2J\033[H' ;;
+      7) set_chafa off >/dev/null 2>&1 || true; toast="Image rendering disabled"; dirty=1 ;;
+      8) _cursor_show; local sz=""; read -r -p "Size (e.g. 40x16, or leave blank to auto-fit): " sz </dev/tty; [ -n "$sz" ] && set_logo_size "$sz" || set_logo_fit; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      9|q|Q|b|B) _cursor_show; break ;;
     esac
   done
 }
 
 # ── TUI OS Name Menu ────────────────────────────────────────
 tui_osname() {
-  local sel=0 count=4
+  local sel=0 count=4 dirty=1 cur_os="" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      cur_os=$(get_osname 2>/dev/null || echo "auto")
+      dirty=0
+    fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}OS Name${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}OS Name${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Current: $(get_osname)${C_RST}"
+    _frame_add "  ${C_DIM}Current: ${cur_os}${C_RST}"
     _frame_add ""
-    _frame_add "$(_menu_item_str 0 "$sel" "1" "Set custom OS name")"
-    _frame_add "$(_menu_item_str 1 "$sel" "2" "Roll a random OS name (150+ distros & retro OSes)")"
-    _frame_add "$(_menu_item_str 2 "$sel" "3" "Restore auto-detection")"
-    _frame_add "$(_menu_item_str 3 "$sel" "4" "Back" 1)"
+    _f_item 0 "$sel" "1" "Set custom OS name"
+    _f_item 1 "$sel" "2" "Roll a random OS name (150+ distros & retro OSes)"
+    _f_item 2 "$sel" "3" "Restore auto-detection"
+    _f_item 3 "$sel" "4" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-4/q] Shortcut${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-4/q] Shortcut${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local act=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g)   sel=0; continue ;;
+      END|G)    sel=$((count - 1)); continue ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|q|Q) act="$_KEY" ;;
+      1|2|3|4|v|V|q|Q) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
-    _cursor_show
     case "$act" in
       1)
+        _cursor_show
         local name=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} OS name (or 'auto'): ")" name </dev/tty
-        [ -n "$name" ] && { set_osname "$name"; _tui_pause; }
+        [ -n "$name" ] && { set_osname "$name" >/dev/null 2>&1 || true; toast="OS name set to: ${name}"; dirty=1; }
         printf '\033[2J\033[H' ;;
-      2) set_osname_random; _tui_pause; printf '\033[2J\033[H' ;;
-      3) set_osname "auto"; _tui_pause; printf '\033[2J\033[H' ;;
-      4|q|Q) break ;;
+      2)
+        local rolled=""
+        rolled=$(set_osname_random 2>&1 | head -n 1 || true)
+        toast="${rolled:-Rolled random OS name}"
+        dirty=1 ;;
+      3)
+        set_osname "auto" >/dev/null 2>&1 || true
+        toast="OS name restored to auto-detect"
+        dirty=1 ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      4|q|Q) _cursor_show; break ;;
     esac
   done
 }
 
-# ── TUI Color Themes Picker (with Live 24-bit Swatches) ─────
+# ── TUI Color Themes Picker (Precomputed 24-bit Swatches, Zero-Fork Loop) ─
 tui_color_themes() {
   local themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
   local swatches=(
@@ -3035,40 +3372,67 @@ tui_color_themes() {
     "#A7C080 #83C092 #7FBBB3 #DBBC7F"
     "#7E9CD8 #7FB4CA #957FB8 #E6C384"
   )
-  local sel=0 count=${#themes[@]}
+  local sel=0 count=${#themes[@]} toast=""
+  # Precompute swatch strings and padding ONCE (eliminates 60 subshells/keypress)
+  local -a pre_sw=() pre_pad=()
+  local i=0 c="" sw="" pad=""
+  for ((i=0; i<count; i++)); do
+    sw=""
+    for c in ${swatches[$i]}; do
+      sw+="$(_hex_swatch "$c") "
+    done
+    pre_sw+=("$sw")
+    printf -v pad '%*s' $((14 - ${#themes[$i]})) ""
+    pre_pad+=("$pad")
+  done
+
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}Color Themes  ${C_DIM}(${count} palettes)${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}Color Themes  ${C_DIM}(${count} palettes)${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     for ((i=0; i<count; i++)); do
-      local sw="" c=""
-      for c in ${swatches[$i]}; do
-        sw+="$(_hex_swatch "$c") "
-      done
-      local lbl=""
-      printf -v lbl "%-14s %s" "${themes[$i]}" "$sw"
       if [ "$i" -eq "$sel" ]; then
-        _frame_add " ${C_CYAN_B}▸${C_RST} ${C_WHITE}${C_UNDER}${themes[$i]}${C_RST}$(printf '%*s' $((14 - ${#themes[$i]})) '') ${sw}"
+        _frame_add " ${C_CYAN_B}▸${C_RST} ${C_WHITE}${C_UNDER}${themes[$i]}${C_RST}${pre_pad[$i]} ${pre_sw[$i]}"
       else
-        _frame_add "   ${themes[$i]}$(printf '%*s' $((14 - ${#themes[$i]})) '') ${sw}"
+        _frame_add "   ${themes[$i]}${pre_pad[$i]} ${pre_sw[$i]}"
       fi
     done
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Apply Theme  [q/Esc] Back${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Apply  [v] Apply & Preview  [r] Rand  [0] Reset  [z] Undo  [q] Back${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )) ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )) ;;
+      HOME|g)   sel=0 ;;
+      END|G)    sel=$((count - 1)) ;;
       ENTER)
-        _cursor_show
-        apply_color_theme "${themes[$sel]}"
-        sleep 0.5
-        break ;;
+        apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
+        toast="Applied theme: ${themes[$sel]} (press [v] to preview, [q] back)" ;;
+      v|V)
+        apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
+        tui_live_preview
+        printf '\033[2J\033[H' ;;
+      r|R)
+        sel=$(( RANDOM % count ))
+        apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
+        toast="Rolled theme: ${themes[$sel]} (press [v] to preview)" ;;
+      0)
+        reset_colors >/dev/null 2>&1 || true
+        toast="Cleared all logo color overrides" ;;
+      z|Z)
+        undo_last >/dev/null 2>&1 || true
+        toast="Undid last change" ;;
       q|Q|ESC)
         _cursor_show; break ;;
     esac
@@ -3077,165 +3441,264 @@ tui_color_themes() {
 
 # ── TUI Colors Menu ─────────────────────────────────────────
 tui_colors() {
-  local sel=0 count=6
+  local sel=0 count=6 dirty=1 toast=""
+  local -a col_rows=()
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      col_rows=()
+      local cols="" line=""
+      cols=$(get_colors 2>/dev/null || true)
+      if [ -n "$cols" ]; then
+        while IFS= read -r line; do
+          local hex_part="${line#*: }"
+          col_rows+=("    $(_hex_swatch "$hex_part") ${line}")
+        done <<< "$cols"
+      fi
+      dirty=0
+    fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}Logo Colors${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}Logo Colors${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    local cols; cols=$(get_colors)
-    if [ -n "$cols" ]; then
-      local line=""
-      while IFS= read -r line; do
-        local hex_part="${line#*: }"
-        _frame_add "    $(_hex_swatch "$hex_part") ${line}"
-      done <<< "$cols"
+    if [ "${#col_rows[@]}" -gt 0 ]; then
+      local cr=""
+      for cr in "${col_rows[@]}"; do
+        _frame_add "$cr"
+      done
     else
       _frame_add "  ${C_DIM}No color overrides set${C_RST}"
     fi
     _frame_add ""
-    _frame_add "$(_menu_item_str 0 "$sel" "1" "Set color for slot (1-9)")"
-    _frame_add "$(_menu_item_str 1 "$sel" "2" "Pick a Color Theme (12 swatch palettes)" 3)"
-    _frame_add "$(_menu_item_str 2 "$sel" "3" "Set global display key & title color")"
-    _frame_add "$(_menu_item_str 3 "$sel" "4" "Search 175+ named colors (with swatches)")"
-    _frame_add "$(_menu_item_str 4 "$sel" "5" "Reset all color overrides" 2)"
-    _frame_add "$(_menu_item_str 5 "$sel" "6" "Back" 1)"
+    _f_item 0 "$sel" "1" "Set color for slot (1-9)"
+    _f_item 1 "$sel" "2" "Pick a Color Theme (12 swatch palettes)" 3
+    _f_item 2 "$sel" "3" "Set global display key & title color"
+    _f_item 3 "$sel" "4" "Search 175+ named colors (with swatches)"
+    _f_item 4 "$sel" "5" "Reset all color overrides" 2
+    _f_item 5 "$sel" "6" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-6/q] Shortcut${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-6/q] Shortcut${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local act=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g)   sel=0; continue ;;
+      END|G)    sel=$((count - 1)); continue ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|q|Q) act="$_KEY" ;;
+      1|2|3|4|5|6|v|V|q|Q) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
-    _cursor_show
     case "$act" in
       1)
+        _cursor_show
         local slot="" color=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color slot (1-9): ")" slot </dev/tty
         if [ -n "$slot" ] && [ "$slot" != "q" ]; then
           read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color (name, hex, or ANSI code): ")" color </dev/tty
-          [ -n "$color" ] && set_color "$slot" "$color"
+          [ -n "$color" ] && { set_color "$slot" "$color"; dirty=1; }
           _tui_pause
         fi
         printf '\033[2J\033[H' ;;
-      2) tui_color_themes; printf '\033[2J\033[H' ;;
+      2) tui_color_themes; dirty=1; printf '\033[2J\033[H' ;;
       3)
+        _cursor_show
         local dc=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display key/title color (name, hex, or 'reset'): ")" dc </dev/tty
-        [ -n "$dc" ] && { manage_display color "$dc"; _tui_pause; }
+        [ -n "$dc" ] && { manage_display color "$dc"; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
       4)
+        _cursor_show
         local term=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Search color name: ")" term </dev/tty
         [ -n "$term" ] && { search_colors "$term"; _tui_pause; }
         printf '\033[2J\033[H' ;;
-      5) reset_colors; _tui_pause; printf '\033[2J\033[H' ;;
-      6|q|Q) break ;;
+      5)
+        reset_colors >/dev/null 2>&1 || true
+        toast="All logo color overrides cleared"
+        dirty=1 ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      6|q|Q) _cursor_show; break ;;
     esac
   done
 }
 
-# ── TUI Status & Live Preview ───────────────────────────────
+# ── TUI Interactive Status & Diagnostics Hub ────────────────
 tui_status() {
-  _cursor_show
-  printf '\033[2J\033[H'
-  _tui_line
-  _tui_center "${C_CYAN_B}${C_BOLD}Status${C_RST}"
-  _tui_sep "─"
-  echo -e "  ${C_DIM}Config:${C_RST}     $CONFIG_FILE"
-  echo -e "  ${C_DIM}Logo:${C_RST}       $(get_logo)"
-  echo -e "  ${C_DIM}Image:${C_RST}      $(get_image)"
-  echo -e "  ${C_DIM}OS name:${C_RST}    $(get_osname)"
-  echo -e "  ${C_DIM}Logos dir:${C_RST}  $LOGOS_DIR"
-  echo -e "  ${C_DIM}Version:${C_RST}    $VERSION"
-  local cols; cols=$(get_colors)
-  if [ -n "$cols" ]; then
-    echo -e "  ${C_DIM}Logo colors:${C_RST}"
-    while IFS= read -r line; do
-      echo -e "    $(_hex_swatch "${line#*: }") $line"
-    done <<< "$cols"
-  fi
-  echo -e "  ${C_DIM}Modules:${C_RST}    $(list_modules | tr '\n' ' ')"
-  echo ""
-  _tui_bot
-  echo ""
-  _tui_pause
+  while true; do
+    _cursor_hide
+    printf '\033[2J\033[H'
+    _tui_line
+    _tui_center "${C_CYAN_B}${C_BOLD}Status & Diagnostics${C_RST}"
+    _tui_sep "─"
+    echo -e "  ${C_DIM}Config:${C_RST}     $CONFIG_FILE"
+    echo -e "  ${C_DIM}Logo:${C_RST}       $(get_logo)"
+    echo -e "  ${C_DIM}Image:${C_RST}      $(get_image)"
+    echo -e "  ${C_DIM}OS name:${C_RST}    $(get_osname)"
+    echo -e "  ${C_DIM}Logos dir:${C_RST}  $LOGOS_DIR"
+    echo -e "  ${C_DIM}Version:${C_RST}    $VERSION"
+    local cols="" line=""
+    cols=$(get_colors)
+    if [ -n "$cols" ]; then
+      echo -e "  ${C_DIM}Logo colors:${C_RST}"
+      while IFS= read -r line; do
+        echo -e "    $(_hex_swatch "${line#*: }") $line"
+      done <<< "$cols"
+    fi
+    echo -e "  ${C_DIM}Modules:${C_RST}    $(list_modules | tr '\n' ' ')"
+    echo ""
+    _tui_bot
+    echo -e "  ${C_DIM}[d] Doctor  [f] Doctor --fix  [e] Edit JSON  [b] Bench  [v] Preview  [q/Enter] Back${C_RST}"
+
+    _read_key
+    case "$_KEY" in
+      RESIZE) continue ;;
+      d|D)
+        _cursor_show; printf '\033[2J\033[H'
+        doctor || true; echo ""; _tui_pause ;;
+      f|F)
+        _cursor_show; printf '\033[2J\033[H'
+        doctor --fix || true; echo ""; _tui_pause ;;
+      e|E)
+        local was_alt="$_ALT_ACTIVE"
+        _alt_leave; _cursor_show
+        edit_config || true
+        [ "$was_alt" -eq 1 ] && _alt_enter ;;
+      b|B)
+        _cursor_show; printf '\033[2J\033[H'
+        bench_fastfetch 5 || true; echo ""; _tui_pause ;;
+      v|V)
+        tui_live_preview ;;
+      q|Q|ESC|ENTER)
+        _cursor_show; break ;;
+    esac
+  done
 }
 
+# ── TUI Interactive Live Preview Sandbox ────────────────────
 tui_live_preview() {
-  _cursor_show
-  printf '\033[2J\033[H'
-  _tui_line
-  _tui_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}"
-  _tui_bot
-  echo ""
-  if command -v fastfetch &>/dev/null; then
-    fastfetch --config "$CONFIG_FILE" 2>&1 || true
-  else
-    warn "fastfetch is not installed"
-  fi
-  echo ""
-  _tui_pause
+  local preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
+  local pt_idx=0 status_msg=""
+  while true; do
+    _cursor_hide
+    printf '\033[2J\033[H'
+    _tui_line
+    if [ -n "$status_msg" ]; then
+      _tui_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}  ${C_GREEN_B}${status_msg}${C_RST}"
+    else
+      _tui_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}"
+    fi
+    _tui_bot
+    echo ""
+    if command -v fastfetch &>/dev/null; then
+      fastfetch --config "$CONFIG_FILE" --pipe false 2>&1 || true
+    else
+      warn "fastfetch is not installed"
+    fi
+    echo ""
+    echo -e "  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Cycle Theme  [z] Undo  [b] Bench  [q/Enter/Esc] Back${C_RST}"
+
+    _read_key
+    status_msg=""
+    case "$_KEY" in
+      RESIZE|r|R) continue ;;
+      x|X)
+        shuffle_setup >/dev/null 2>&1 || true
+        status_msg="(shuffled!)" ;;
+      l|L)
+        local picked=""
+        picked=$(set_random_logo 2>&1 | head -n 1 || true)
+        status_msg="(${picked#Picked: })" ;;
+      c|C)
+        local th="${preview_themes[$pt_idx]}"
+        apply_color_theme "$th" >/dev/null 2>&1 || true
+        pt_idx=$(( (pt_idx + 1) % ${#preview_themes[@]} ))
+        status_msg="(theme: ${th})" ;;
+      z|Z)
+        undo_last >/dev/null 2>&1 || true
+        status_msg="(undid)" ;;
+      b|B)
+        _cursor_show; printf '\033[2J\033[H'
+        bench_fastfetch 5 || true; echo ""; _tui_pause ;;
+      q|Q|ESC|ENTER)
+        _cursor_show; break ;;
+    esac
+  done
 }
 
 # ── TUI Reset Menu ──────────────────────────────────────────
 tui_reset() {
-  local sel=0 count=5
+  local sel=0 count=5 toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _frame_add "$(_tui_center_str "${C_CYAN_B}${C_BOLD}Reset & Undo${C_RST}")"
+    _f_center "${C_CYAN_B}${C_BOLD}Reset & Undo${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add ""
-    _frame_add "$(_menu_item_str 0 "$sel" "1" "Undo last config change (instant)" 3)"
-    _frame_add "$(_menu_item_str 1 "$sel" "2" "Reset entire config to default" 1)"
-    _frame_add "$(_menu_item_str 2 "$sel" "3" "Reset a single module" 2)"
-    _frame_add "$(_menu_item_str 3 "$sel" "4" "Reset all modules to default" 2)"
-    _frame_add "$(_menu_item_str 4 "$sel" "5" "Back" 1)"
+    _f_item 0 "$sel" "1" "Undo last config change (instant)" 3
+    _f_item 1 "$sel" "2" "Reset entire config to default" 1
+    _f_item 2 "$sel" "3" "Reset a single module" 2
+    _f_item 3 "$sel" "4" "Reset all modules to default" 2
+    _f_item 4 "$sel" "5" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-5/q] Shortcut${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-5/q] Shortcut${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local act=""
     case "$_KEY" in
+      RESIZE)   continue ;;
       UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g)   sel=0; continue ;;
+      END|G)    sel=$((count - 1)); continue ;;
       ENTER)    act=$((sel + 1)) ;;
       1|2|3|4|5|q|Q) act="$_KEY" ;;
       ESC)      _cursor_show; break ;;
       *)        continue ;;
     esac
-    _cursor_show
     case "$act" in
-      1) undo_last; _tui_pause; printf '\033[2J\033[H' ;;
-      2) reset_config; _tui_pause; printf '\033[2J\033[H' ;;
-      3) local name=""; read -r -p "Module name to reset: " name </dev/tty; reset_module "$name"; _tui_pause; printf '\033[2J\033[H' ;;
+      1)
+        if [ -f "$UNDO_FILE" ]; then
+          undo_last >/dev/null 2>&1 || true
+          toast="Undid last config change (press 1 again to redo)"
+        else
+          toast="Nothing to undo yet"
+        fi ;;
+      2) _cursor_show; reset_config; _tui_pause; printf '\033[2J\033[H' ;;
+      3) _cursor_show; local name=""; read -r -p "Module name to reset: " name </dev/tty; [ -n "$name" ] && { reset_module "$name"; _tui_pause; }; printf '\033[2J\033[H' ;;
       4)
+        _cursor_show
         for m in title separator os host kernel uptime packages shell de wm cpu memory swap gpu disk locale break colors; do
           [ "$(module_exists "$m")" -gt 0 ] && reset_module "$m"
         done
         echo "All modules reset to default"
         _tui_pause; printf '\033[2J\033[H' ;;
-      5|q|Q) break ;;
+      5|q|Q) _cursor_show; break ;;
     esac
   done
 }
 
-# ── Main 2-Column TUI Menu (Same Classic Layout + Arrow Keys) ─
+# ── Main 2-Column TUI Menu (Zero-Fork, Cached, Alt-Screen) ──
 _tui_2col_row() {
   local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
   local l_ptr=" " r_ptr=" "
@@ -3259,16 +3722,19 @@ tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
   # 2 columns x 7 rows (0..6 left column, 7..13 right column)
-  local sel=0
+  local sel=0 dirty=1 toast=""
+  local cur_logo="auto" cur_mods="0"
   local actions=("1" "2" "3" "4" "5" "p" "0" "6" "7" "8" "9" "l" "a" "f")
 
-  printf '\033[2J\033[H'
+  _alt_enter
   while true; do
     _cursor_hide
-    local cur_logo="" cur_mods=""
-    IFS=$'\t' read -r cur_logo cur_mods < <(jq_read -r '[((.logo.source // "") | if . == "" then "auto" else . end), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t0')
-    cur_logo="${cur_logo##*/}"
-    [ "${#cur_logo}" -gt 18 ] && cur_logo="${cur_logo:0:15}..."
+    if [ "$dirty" -eq 1 ]; then
+      IFS=$'\t' read -r cur_logo cur_mods < <(jq_read -r '[((.logo.source // "") | if . == "" then "auto" else . end), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t0')
+      cur_logo="${cur_logo##*/}"
+      [ "${#cur_logo}" -gt 18 ] && cur_logo="${cur_logo:0:15}..."
+      dirty=0
+    fi
 
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
@@ -3276,20 +3742,25 @@ tui_menu() {
     _f_center "${C_DIM}logo: ${cur_logo}  |  modules: ${cur_mods}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
     _frame_add ""
-    _frame_add "$(_tui_2col_row "$sel" 0 "1" "Modules"   7  "6" "Images"           "$C_GREEN_B")"
-    _frame_add "$(_tui_2col_row "$sel" 1 "2" "Logo"      8  "7" "Reset / Undo"     "$C_GREEN_B")"
-    _frame_add "$(_tui_2col_row "$sel" 2 "3" "OS Name"   9  "8" "Update"           "$C_GREEN_B")"
-    _frame_add "$(_tui_2col_row "$sel" 3 "4" "Colors"    10 "9" "Backup / Restore" "$C_GREEN_B")"
-    _frame_add "$(_tui_2col_row "$sel" 4 "5" "Status"    11 "L" "Logo Gallery"     "$C_CYAN_B")"
-    _frame_add "$(_tui_2col_row "$sel" 5 "P" "Presets"   12 "A" "Help"             "$C_CYAN_B" "$C_CYAN_B")"
+    _f_2col "$sel" 0 "1" "Modules"   7  "6" "Images"           "$C_GREEN_B"
+    _f_2col "$sel" 1 "2" "Logo"      8  "7" "Reset / Undo"     "$C_GREEN_B"
+    _f_2col "$sel" 2 "3" "OS Name"   9  "8" "Update"           "$C_GREEN_B"
+    _f_2col "$sel" 3 "4" "Colors"    10 "9" "Backup / Restore" "$C_GREEN_B"
+    _f_2col "$sel" 4 "5" "Status"    11 "L" "Logo Gallery"     "$C_CYAN_B"
+    _f_2col "$sel" 5 "P" "Presets"   12 "A" "Help"             "$C_CYAN_B" "$C_CYAN_B"
     _frame_add ""
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _frame_add "$(_tui_row_str "$(_tui_2col_row "$sel" 6 "0" "Exit" 13 "F" "Pay Respects" "$C_MAGENTA_B" "$C_GREEN_B")")"
+    _f_2col_box "$sel" 6 "0" "Exit" 13 "F" "Pay Respects" "$C_MAGENTA_B" "$C_GREEN_B"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓/←/→] Move  [Enter] Select  [V] Preview  [X] Shuffle  [Z] Undo${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓/←/→/Tab] Move  [Enter] Select  [V] Preview  [X] Shuffle  [E] Edit  [Z] Undo${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local choice=""
     case "$_KEY" in
       RESIZE) continue ;;
@@ -3313,6 +3784,13 @@ tui_menu() {
       RIGHT)
         [ "$sel" -lt 7 ] && sel=$(( sel + 7 ))
         continue ;;
+      TAB|SHIFT_TAB)
+        if [ "$sel" -lt 7 ]; then sel=$(( sel + 7 )); else sel=$(( sel - 7 )); fi
+        continue ;;
+      HOME|g)
+        sel=0; continue ;;
+      END|G)
+        sel=6; continue ;;
       ENTER)
         choice="${actions[$sel]}" ;;
       *)
@@ -3320,26 +3798,55 @@ tui_menu() {
     esac
 
     case "$choice" in
-      1) tui_modules; printf '\033[2J\033[H' ;;
-      2) tui_logo; printf '\033[2J\033[H' ;;
-      3) tui_osname; printf '\033[2J\033[H' ;;
-      4) tui_colors; printf '\033[2J\033[H' ;;
-      5) tui_status; printf '\033[2J\033[H' ;;
-      6|c|C) tui_chafa; printf '\033[2J\033[H' ;;
-      7) tui_reset; printf '\033[2J\033[H' ;;
-      8|u|U) _cursor_show; printf '\033[2J\033[H'; self_update; _tui_pause; printf '\033[2J\033[H' ;;
-      9|b|B) tui_backup; printf '\033[2J\033[H' ;;
-      p|P) tui_presets; printf '\033[2J\033[H' ;;
-      l|L) gallery; printf '\033[2J\033[H' ;;
-      v|V) tui_live_preview; printf '\033[2J\033[H' ;;
-      x|X) _cursor_show; printf '\033[2J\033[H'; shuffle_setup; echo; _tui_pause; printf '\033[2J\033[H' ;;
-      z|Z) _cursor_show; undo_last; sleep 0.5; printf '\033[2J\033[H' ;;
-      a|A|?) _cursor_show; printf '\033[2J\033[H'; usage; echo; _tui_pause; printf '\033[2J\033[H' ;;
-      0|q|Q|ESC) _cursor_show; printf '\033[2J\033[H'; echo -e "${C_GREEN}Goodbye!${C_RST}"; echo; ff 2>/dev/null || true; break ;;
-      f|F) _cursor_show; echo -e "${C_MAGENTA_B}F's in the chat. Press enter...${C_RST}"; read -r _ </dev/tty 2>/dev/null || true; printf '\033[2J\033[H' ;;
+      1) tui_modules; dirty=1; printf '\033[2J\033[H' ;;
+      2) tui_logo; dirty=1; printf '\033[2J\033[H' ;;
+      3) tui_osname; dirty=1; printf '\033[2J\033[H' ;;
+      4) tui_colors; dirty=1; printf '\033[2J\033[H' ;;
+      5) tui_status; dirty=1; printf '\033[2J\033[H' ;;
+      6|c|C) tui_chafa; dirty=1; printf '\033[2J\033[H' ;;
+      7) tui_reset; dirty=1; printf '\033[2J\033[H' ;;
+      8|u|U) _cursor_show; printf '\033[2J\033[H'; self_update; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      9|b|B) tui_backup; dirty=1; printf '\033[2J\033[H' ;;
+      p|P) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
+      l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      e|E)
+        _alt_leave; _cursor_show
+        edit_config || true
+        _alt_enter
+        dirty=1 ;;
+      x|X)
+        shuffle_setup >/dev/null 2>&1 || true
+        dirty=1
+        toast="Shuffled logo + color theme! Press [V] to preview or [Z] to undo." ;;
+      z|Z)
+        if [ -f "$UNDO_FILE" ]; then
+          undo_last >/dev/null 2>&1 || true
+          dirty=1
+          toast="Undid last config change (press [Z] again to redo)"
+        else
+          toast="Nothing to undo yet"
+        fi ;;
+      a|A|'?') _cursor_show; printf '\033[2J\033[H'; usage; echo; _tui_pause; printf '\033[2J\033[H' ;;
+      0|q|Q|ESC)
+        _alt_leave; _cursor_show
+        echo -e "${C_GREEN}Goodbye!${C_RST}"; echo
+        if command -v fastfetch &>/dev/null; then
+          auto_logo_mode
+          _cleanup
+          if [ "${FF_IS_IMAGE:-0}" -eq 1 ]; then
+            auto_fit_and_run --pipe false
+          else
+            auto_fit_and_run
+          fi
+        fi
+        break ;;
+      f|F)
+        toast="F's in the chat." ;;
       *) ;;
     esac
   done
+  _alt_leave
   _cursor_show
 }
 
@@ -3393,6 +3900,7 @@ gallery() {
   local logos=() builtin_orig=() custom_orig=() orig=()
   local page=1 per_page=15 total=0 filter="${1:-}"
   local name="" start=0 end=0 choice="" idx=0 cursor=0
+  local dirty=1 cur_active="" toast="" own_alt=0
 
   while IFS= read -r name; do
     [ -n "$name" ] && builtin_orig+=("$name")
@@ -3416,7 +3924,13 @@ gallery() {
   fi
   total=${#logos[@]}
 
-  printf '\033[2J\033[H'
+  if [ "$_ALT_ACTIVE" -eq 0 ]; then
+    _alt_enter
+    own_alt=1
+  else
+    printf '\033[2J\033[H'
+  fi
+
   while true; do
     _cursor_hide
     local total_pages=$(( (total + per_page - 1) / per_page ))
@@ -3431,9 +3945,11 @@ gallery() {
     [ "$cursor" -ge "$rows" ] && cursor=$(( rows > 0 ? rows - 1 : 0 ))
     [ "$cursor" -lt 0 ] && cursor=0
 
-    local cur_active=""
-    cur_active=$(get_logo 2>/dev/null || true)
-    cur_active="${cur_active##*/}"
+    if [ "$dirty" -eq 1 ]; then
+      cur_active=$(get_logo 2>/dev/null || true)
+      cur_active="${cur_active##*/}"
+      dirty=0
+    fi
     local mode_lbl="Built-in (${total}, cached)"
     [ "$mode" = "custom" ] && mode_lbl="Custom dir (${total} files)"
 
@@ -3471,9 +3987,14 @@ gallery() {
     done
 
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] move  [←/→] page  [Enter/<num>] preview  [a]pply  [Tab] custom  [/]search  [x]rand  [q]uit${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] move  [←/→] page  [Enter/<num>] preview  [a]pply  [Tab] custom  [/]search  [x]rand  [q]uit${C_RST}"
+    fi
     _frame_flush
 
+    toast=""
     local num_buf=""
     choice=""
     while true; do
@@ -3500,7 +4021,7 @@ gallery() {
         LEFT|PGUP|p|P|b|B) choice="p"; break ;;
         HOME|g) page=1; cursor=0; choice="REDRAW"; break ;;
         END|G) page="$total_pages"; cursor=0; choice="REDRAW"; break ;;
-        TAB|t|T) choice="toggle_src"; break ;;
+        TAB|SHIFT_TAB|t|T) choice="toggle_src"; break ;;
         q|Q|ESC) choice="q"; break ;;
         r|R) choice="r"; break ;;
         a|A) choice="apply_sel"; break ;;
@@ -3560,11 +4081,9 @@ gallery() {
       apply_sel)
         idx=$(( start + cursor ))
         if [ "$idx" -ge 0 ] && [ "$idx" -lt "$total" ]; then
-          _cursor_show
-          set_logo "${logos[$idx]}"
-          echo -e "${C_GREEN}Applied '${logos[$idx]}'!${C_RST}"
-          sleep 0.5
-          printf '\033[2J\033[H'
+          set_logo "${logos[$idx]}" >/dev/null 2>&1 || true
+          cur_active="${logos[$idx]}"
+          toast="Applied '${logos[$idx]}'!"
         fi ;;
       random)
         if [ "$total" -gt 0 ]; then
@@ -3583,7 +4102,7 @@ gallery() {
         total=${#logos[@]}; page=1; cursor=0
         if [ "$total" -eq 0 ]; then
           logos=("${orig[@]}"); total=${#logos[@]}; filter=""
-          _cursor_show; echo -e "${C_RED}No matches${C_RST}"; sleep 0.7
+          toast="No matches for '${choice:1}'"
         fi
         printf '\033[2J\033[H' ;;
       *)
@@ -3610,10 +4129,9 @@ gallery() {
             case "$_KEY" in
               RESIZE) continue ;;
               y|Y|ENTER)
-                echo ""
-                set_logo "${logos[$idx]}"
-                echo -e "${C_GREEN}Applied '${logos[$idx]}'!${C_RST}"
-                sleep 0.5
+                set_logo "${logos[$idx]}" >/dev/null 2>&1 || true
+                cur_active="${logos[$idx]}"
+                toast="Applied '${logos[$idx]}'!"
                 break ;;
               RIGHT|n|N)
                 idx=$(( (idx + 1) % total ))
@@ -3636,13 +4154,13 @@ gallery() {
           done
           printf '\033[2J\033[H'
         else
-          _cursor_show; echo -e "${C_RED}Invalid number (1-$total)${C_RST}"; sleep 0.7
-          printf '\033[2J\033[H'
+          toast="Invalid number (1-$total)"
         fi ;;
     esac
   done
+  [ "$own_alt" -eq 1 ] && _alt_leave
   _cursor_show
-  printf '\033[2J\033[H'
+  [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
 # ── Main dispatch ────────────────────────────────────────────
