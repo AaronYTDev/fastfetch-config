@@ -79,6 +79,11 @@ ff --static              # render a GIF/video logo as a single static frame
 ff logo myclip           # pick any file in ~/.config/fastfetch/logos/ (extension optional)
 ff cpu "butt"            # quick-set any module output (gpu, ram, host, kernel, shell, ...)
 ff cpu auto              # restore real detection for a module (or `off` / `on`)
+ff os off                # remove OS / OS name line (`ff os on` or `ff os auto` to restore)
+ff title off             # remove user@hostname header & underline
+ff terminalfont off      # remove Terminal Font line (or `ff terminal font off`)
+ff colors off            # remove color palette blocks (or `ff color off`)
+ff logo-only             # hide ALL info modules (pure logo or subpar YouTube player!)
 fetch tui                # edit ~/.config/fetch/config (areofyl/fetch 3D spinning logos)
 fetch gallery            # browse 500+ logos, live-preview them spinning in 3D & apply!
 fetch speed 2.0          # tweak 3D spin speed, axis, size, depth, colors, or custom fields
@@ -94,7 +99,7 @@ ff color 1 cyan          # recolor a logo slot
 ff color theme nord      # apply a logo color theme
 ff display separator " -> " # customize key-value separator
 ff module add memory     # add a module
-ff preset minimal        # swap the module list for a preset
+ff preset minimal        # swap the module list for a preset (or `ff preset logo-only`)
 ff profile save work     # save/load named full config profiles
 ff undo                  # undo (or redo) your last config change
 ff backup                # save the current config

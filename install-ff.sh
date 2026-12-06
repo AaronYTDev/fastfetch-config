@@ -1519,10 +1519,16 @@ _measure_info_width() {
       return 0
     fi
   fi
-  w=$(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe 2>/dev/null \
-    | awk '{ gsub(/\033\[[0-9;]*[a-zA-Z]/, ""); if (length($0) > max) max = length($0) } END { print max+0 }')
-  if [ -z "$w" ] || [ "$w" -lt 10 ]; then
-    w=$(( cols > 80 ? cols * 45 / 100 : cols * 5 / 10 ))
+  local mod_cnt=""
+  mod_cnt=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo 1)
+  if [ "${mod_cnt:-0}" -eq 0 ]; then
+    w=0
+  else
+    w=$(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe 2>/dev/null \
+      | awk '{ gsub(/\033\[[0-9;]*[a-zA-Z]/, ""); if (length($0) > max) max = length($0) } END { print max+0 }')
+    if [ -z "$w" ] || [ "$w" -lt 10 ]; then
+      w=$(( cols > 80 ? cols * 45 / 100 : cols * 5 / 10 ))
+    fi
   fi
   printf '%s %s\n' "${mtime}:${cols}" "$w" > "$FIT_CACHE" 2>/dev/null || true
   echo "$w"
@@ -1607,22 +1613,36 @@ logo_fit_dims() {
 
   info_width=$(_measure_info_width "$cols")
 
-  cw=$(( cols - info_width - 4 ))
-  [ "$cw" -lt 16 ] && cw=16
-  if [ "$info_width" -lt $(( cols * 36 / 100 )) ]; then
-    local cap=$(( cols * 6 / 10 ))
-    [ "$cw" -gt "$cap" ] && cw=$cap
-  fi
-  [ "$cw" -gt 64 ] && cw=64
-  ch=$(( lines - 5 ))
-  [ "$ch" -lt 8 ] && ch=8; [ "$ch" -gt 36 ] && ch=36
+  if [ "${info_width:-0}" -eq 0 ]; then
+    # Logo-Only / Player mode (0 info modules): allow larger theater box
+    cw=$(( cols - 4 ))
+    [ "$cw" -lt 16 ] && cw=16; [ "$cw" -gt 78 ] && cw=78
+    ch=$(( lines - 4 ))
+    [ "$ch" -lt 8 ] && ch=8;   [ "$ch" -gt 38 ] && ch=38
+    if [ "$t" = "chafa" ] || [ "$t" = "chafaRaw" ]; then
+      cw=$(( cw * 88 / 100 ))
+      ch=$(( ch * 88 / 100 ))
+      [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 64 ] && cw=64
+      [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 30 ] && ch=30
+    fi
+  else
+    cw=$(( cols - info_width - 4 ))
+    [ "$cw" -lt 16 ] && cw=16
+    if [ "$info_width" -lt $(( cols * 36 / 100 )) ]; then
+      local cap=$(( cols * 6 / 10 ))
+      [ "$cw" -gt "$cap" ] && cw=$cap
+    fi
+    [ "$cw" -gt 64 ] && cw=64
+    ch=$(( lines - 5 ))
+    [ "$ch" -lt 8 ] && ch=8; [ "$ch" -gt 36 ] && ch=36
 
-  # Keep chafa slightly more compact (~82%) so block-art sits neatly next to system info
-  if [ "$t" = "chafa" ] || [ "$t" = "chafaRaw" ]; then
-    cw=$(( cw * 82 / 100 ))
-    ch=$(( ch * 82 / 100 ))
-    [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 46 ] && cw=46
-    [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 26 ] && ch=26
+    # Keep chafa slightly more compact (~82%) so block-art sits neatly next to system info
+    if [ "$t" = "chafa" ] || [ "$t" = "chafaRaw" ]; then
+      cw=$(( cw * 82 / 100 ))
+      ch=$(( ch * 82 / 100 ))
+      [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 46 ] && cw=46
+      [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 26 ] && ch=26
+    fi
   fi
 
   # Fastfetch's kitty-icat passes --place WxH@XxY to kitten icat and requires BOTH
@@ -2111,17 +2131,25 @@ _render_gif_in_logo_area() {
   lines=$(tput lines 2>/dev/null || echo 30)
 
   # Capture colored Fastfetch system info lines (without logo)
+  local mod_cnt=""
+  mod_cnt=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo 1)
   local -a info_lines=()
   local line=""
-  while IFS= read -r line; do
-    info_lines+=("$line")
-  done < <(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false "$@" 2>/dev/null)
+  if [ "${mod_cnt:-0}" -gt 0 ]; then
+    while IFS= read -r line; do
+      info_lines+=("$line")
+    done < <(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false "$@" 2>/dev/null)
+  fi
   local n_info=${#info_lines[@]}
 
-  # Measure actual visible width of info lines
-  info_w=$(printf '%s\n' "${info_lines[@]}" \
-    | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); if (length($0) > m) m = length($0) } END { print m+0 }')
-  [ "${info_w:-0}" -lt 20 ] && info_w=40
+  # Measure actual visible width of info lines (0 when all info modules are removed)
+  if [ "$n_info" -eq 0 ]; then
+    info_w=0
+  else
+    info_w=$(printf '%s\n' "${info_lines[@]}" \
+      | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); if (length($0) > m) m = length($0) } END { print m+0 }')
+    [ "${info_w:-0}" -lt 20 ] && info_w=40
+  fi
 
   local pos="" pad_top="0" pad_left="0" pad_right="4" cfg_w="" cfg_h=""
   IFS=$'\t' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
@@ -2132,8 +2160,13 @@ _render_gif_in_logo_area() {
   is_numeric "$pad_left" || pad_left=0
   is_numeric "$pad_right" || pad_right=4
 
-  # Keep chafa animated box slightly compact (~82%) so it sits neatly next to system info
-  if [ "$pos" = "top" ]; then
+  # Keep chafa animated box slightly compact (~82%) next to info, or wider in logo-only mode
+  if [ "$n_info" -eq 0 ]; then
+    cw=$(( (cols - pad_left - 2) * 88 / 100 ))
+    [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 64 ] && cw=64
+    ch=$(( (lines - pad_top - 3) * 88 / 100 ))
+    [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 28 ] && ch=28
+  elif [ "$pos" = "top" ]; then
     cw=$(( (cols - pad_left - 2) * 82 / 100 ))
     [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 48 ] && cw=48
     ch=$(( (lines - n_info - 5) * 82 / 100 ))
@@ -2440,6 +2473,9 @@ _stream_video_kitty_60fps() {
   fi
   if is_numeric "${pw:-}" && is_numeric "${ph:-}" && [ "$pw" -gt 0 ] && [ "$ph" -gt 0 ]; then
     local max_w=420 max_h=300
+    if [ "${bw:-0}" -gt 54 ] || [ "${bh:-0}" -gt 26 ]; then
+      max_w=560; max_h=360
+    fi
     if [ $(( max_w * ph )) -le $(( max_h * pw )) ]; then
       out_w="$max_w"
       out_h=$(( max_w * ph / pw ))
@@ -2669,16 +2705,24 @@ _stream_video_in_logo_area() {
   cols=$(tput cols 2>/dev/null || echo 100)
   lines=$(tput lines 2>/dev/null || echo 30)
 
+  local mod_cnt=""
+  mod_cnt=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo 1)
   local -a info_lines=()
   local line=""
-  while IFS= read -r line; do
-    info_lines+=("$line")
-  done < <(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false "$@" 2>/dev/null)
+  if [ "${mod_cnt:-0}" -gt 0 ]; then
+    while IFS= read -r line; do
+      info_lines+=("$line")
+    done < <(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false "$@" 2>/dev/null)
+  fi
   local n_info=${#info_lines[@]}
 
-  info_w=$(printf '%s\n' "${info_lines[@]}" \
-    | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); if (length($0) > m) m = length($0) } END { print m+0 }')
-  [ "${info_w:-0}" -lt 20 ] && info_w=40
+  if [ "$n_info" -eq 0 ]; then
+    info_w=0
+  else
+    info_w=$(printf '%s\n' "${info_lines[@]}" \
+      | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); if (length($0) > m) m = length($0) } END { print m+0 }')
+    [ "${info_w:-0}" -lt 20 ] && info_w=40
+  fi
 
   local pos="" pad_top="0" pad_left="0" pad_right="4" cfg_w="" cfg_h=""
   IFS=$'\t' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
@@ -2690,7 +2734,12 @@ _stream_video_in_logo_area() {
   is_numeric "$pad_right" || pad_right=4
 
   if [ "$render_mode" = "kitty" ]; then
-    if [ "$pos" = "top" ]; then
+    if [ "$n_info" -eq 0 ]; then
+      cw=$(( cols - pad_left - 2 ))
+      [ "$cw" -lt 16 ] && cw=16; [ "$cw" -gt 84 ] && cw=84
+      ch=$(( lines - pad_top - 3 ))
+      [ "$ch" -lt 8 ] && ch=8;   [ "$ch" -gt 38 ] && ch=38
+    elif [ "$pos" = "top" ]; then
       cw=$(( cols - pad_left - 2 ))
       [ "$cw" -lt 16 ] && cw=16; [ "$cw" -gt 64 ] && cw=64
       ch=$(( lines - n_info - 5 ))
@@ -2702,8 +2751,13 @@ _stream_video_in_logo_area() {
       [ "$ch" -lt 8 ] && ch=8;   [ "$ch" -gt 34 ] && ch=34
     fi
   else
-    # Compact ~82% box for chafa
-    if [ "$pos" = "top" ]; then
+    # Compact ~82% box for chafa (or larger theater player box when n_info == 0)
+    if [ "$n_info" -eq 0 ]; then
+      cw=$(( (cols - pad_left - 2) * 88 / 100 ))
+      [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 68 ] && cw=68
+      ch=$(( (lines - pad_top - 3) * 88 / 100 ))
+      [ "$ch" -lt 7 ] && ch=7;   [ "$ch" -gt 30 ] && ch=30
+    elif [ "$pos" = "top" ]; then
       cw=$(( (cols - pad_left - 2) * 82 / 100 ))
       [ "$cw" -lt 14 ] && cw=14; [ "$cw" -gt 48 ] && cw=48
       ch=$(( (lines - n_info - 5) * 82 / 100 ))
@@ -3041,6 +3095,7 @@ _read_logo_cfg_fast() {
 
 auto_logo_mode() {
   local src="" t="" resolved=""
+  _heal_os_off
   _read_logo_cfg_fast
   t="$FF_CFG_TYPE"; src="$FF_CFG_SRC"
   FF_IS_IMAGE=0
@@ -3088,10 +3143,35 @@ auto_logo_mode() {
   fi
 }
 
+# Auto-heal configs where an earlier version saved "OS: off" ({type:"custom", key:"OS", format:"off"})
+_heal_os_off() {
+  [ -f "$CONFIG_FILE" ] || return 0
+  if grep -Fq '"OS"' "$CONFIG_FILE" 2>/dev/null && grep -Eiq '"format"[[:space:]]*:[[:space:]]*"(off|hide|none|disable)"' "$CONFIG_FILE" 2>/dev/null; then
+    _SKIP_UNDO=1
+    jq_apply '
+      .modules = [.modules[] | select(if (type == "object" and .type == "custom" and .key == "OS" and ((.format // "" | ascii_downcase) | IN("off","hide","none","disable"))) then false else true end)] |
+      if ([.modules[] | select(if type == "string" then (. != "separator" and . != "break") else (.type != "separator" and .type != "break") end)] | length) == 0 then
+        .modules = [] | .logo.printRemaining = true
+      else . end
+    ' 2>/dev/null || true
+    _SKIP_UNDO=0
+  fi
+}
+
+clear_all_modules() {
+  jq_apply '.modules = [] | .logo.printRemaining = true'
+  echo "All info modules removed (Logo-Only / YouTube Player mode). Run 'ff preset default' to restore."
+}
+
 # ── OS Name ──────────────────────────────────────────────────
 get_osname() {
+  _heal_os_off
+  if [ "$(module_exists os)" -eq 0 ]; then
+    echo "hidden"
+    return 0
+  fi
   local val
-  val=$(jq_read -r '.modules[] | select(type == "object") | select(.type == "custom" and .key == "OS") | .format // ""' "$CONFIG_FILE")
+  val=$(jq_read -r '.modules[] | select(type == "object") | select((.type == "custom" and .key == "OS") or .type == "os") | .format // ""' "$CONFIG_FILE" | head -n 1)
   [ -z "$val" ] && echo "auto" || echo "$val"
 }
 
@@ -3139,26 +3219,49 @@ set_osname_random() {
 set_osname() {
   local name="${1:-}"
   [ -z "$name" ] && { echo "Canceled (no OS name specified)"; return 0; }
-  if [ "$name" = "auto" ]; then
-    jq_apply '
-      ([.modules | to_entries[] | select(.value | type == "object") | select(.value.type == "custom" and .value.key == "OS") | .key] | first) as $idx |
-      if $idx then .modules[$idx] = {type: "os", keyIcon: "\uf17c"} else . end
-    '
-    echo "OS name set to auto-detection"
+  local nlow
+  nlow=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
+  case "$nlow" in
+    off|hide|disable|remove|rm|none)
+      remove_module os
+      return 0 ;;
+    on|show|enable|add)
+      if [ "$(module_exists os)" -eq 0 ]; then
+        add_module os
+      else
+        reset_module os
+      fi
+      return 0 ;;
+    auto|reset|default)
+      if [ "$(module_exists os)" -gt 0 ]; then
+        jq_apply '
+          ([.modules | to_entries[] | select(.value | if type == "string" then . == "os" elif (.type == "custom" and .key == "OS") then true else .type == "os" end) | .key] | first) as $idx |
+          if $idx != null then .modules[$idx] = {type: "os", keyIcon: "\uf17c"} else . end
+        '
+      else
+        add_module os >/dev/null 2>&1 || true
+      fi
+      echo "OS name set to auto-detection"
+      return 0 ;;
+    toggle)
+      toggle_module os
+      return 0 ;;
+    random|rand)
+      set_osname_random
+      return 0 ;;
+  esac
+  local has_custom
+  has_custom=$(jq_read '[.modules[] | select(type == "object") | select(.type == "custom" and .key == "OS")] | length' "$CONFIG_FILE")
+  if [ "$has_custom" -gt 0 ]; then
+    jq_apply --arg n "$name" '(.modules[] | select(type == "object") | select(.type == "custom" and .key == "OS") | .format) = $n'
   else
-    local has_custom
-    has_custom=$(jq_read '[.modules[] | select(type == "object") | select(.type == "custom" and .key == "OS")] | length' "$CONFIG_FILE")
-    if [ "$has_custom" -gt 0 ]; then
-      jq_apply --arg n "$name" '(.modules[] | select(type == "object") | select(.type == "custom" and .key == "OS") | .format) = $n'
-    else
-      jq_apply --arg n "$name" '
-        ([.modules | to_entries[] | select(.value | if type == "string" then . == "os" else .type == "os" end) | .key] | first) as $idx |
-        if $idx then .modules[$idx] = {type: "custom", key: "OS", format: $n}
-        else .modules += [{type: "custom", key: "OS", format: $n}] end
-      '
-    fi
-    echo "OS name set to: $name"
+    jq_apply --arg n "$name" '
+      ([.modules | to_entries[] | select(.value | if type == "string" then . == "os" else .type == "os" end) | .key] | first) as $idx |
+      if $idx != null then .modules[$idx] = {type: "custom", key: "OS", format: $n}
+      else .modules += [{type: "custom", key: "OS", format: $n}] end
+    '
   fi
+  echo "OS name set to: $name"
 }
 
 # ── Logo Colors & Themes ────────────────────────────────────
@@ -3245,29 +3348,47 @@ get_default_pos() {
   case "$1" in
     title) echo 0 ;; separator) echo 1 ;; os) echo 2 ;; host) echo 3 ;;
     kernel) echo 4 ;; uptime) echo 5 ;; packages) echo 6 ;; shell) echo 7 ;;
-    de) echo 8 ;; wm) echo 9 ;; cpu) echo 10 ;; memory) echo 11 ;;
-    swap) echo 12 ;; gpu) echo 13 ;; disk) echo 14 ;; locale) echo 15 ;;
-    break) echo 16 ;; colors) echo 17 ;;
+    de) echo 8 ;; wm) echo 9 ;; terminal) echo 10 ;; terminalfont) echo 11 ;;
+    cpu) echo 12 ;; memory) echo 13 ;; swap) echo 14 ;; gpu) echo 15 ;;
+    disk) echo 16 ;; locale) echo 17 ;; break) echo 18 ;; colors) echo 19 ;;
     *) echo -1 ;;
   esac
 }
 
 list_modules() {
+  _heal_os_off
   jq_read -r '.modules[] | if type == "object" then (if .type == "custom" and .key == "OS" then "os" else .type end) else . end' "$CONFIG_FILE"
 }
 show_module() {
-  jq_read --arg n "$1" '.modules[] | select(if type == "string" then . == $n elif ($n == "os" and .type == "custom" and .key == "OS") then true else .type == $n end)' "$CONFIG_FILE"
+  local name="${1:-}" cmod=""
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
+  jq_read --arg n "$name" '.modules[] | select(if type == "string" then . == $n elif ($n == "os" and .type == "custom" and .key == "OS") then true else .type == $n end)' "$CONFIG_FILE"
 }
 module_exists() {
-  jq_read -r --arg n "$1" '[.modules[] | select(if type == "string" then . == $n elif ($n == "os" and .type == "custom" and .key == "OS") then true else .type == $n end)] | length' "$CONFIG_FILE"
+  local name="${1:-}" cmod=""
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
+  jq_read -r --arg n "$name" '[.modules[] | select(if type == "string" then . == $n elif ($n == "os" and .type == "custom" and .key == "OS") then true else .type == $n end)] | length' "$CONFIG_FILE"
 }
 
 add_module() {
-  local name="${1:-}"
+  local name="${1:-}" cmod=""
   [ -z "$name" ] && return 0
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
   [ "$(module_exists "$name")" -gt 0 ] && { echo "Module '$name' already exists"; return 0; }
   local pos; pos=$(get_default_pos "$name")
-  if [ "$pos" -ge 0 ]; then
+  if [ "$name" = "title" ]; then
+    if [ "$(module_exists separator)" -eq 0 ]; then
+      jq_apply '.modules = (["title", "separator"] + .modules)'
+    else
+      jq_apply '.modules = (["title"] + .modules)'
+    fi
+  elif [ "$name" = "colors" ]; then
+    if [ "$(module_exists break)" -eq 0 ] && [ "$(jq_read '(.modules // []) | length' "$CONFIG_FILE")" -gt 0 ]; then
+      jq_apply '.modules += ["break", "colors"]'
+    else
+      jq_apply '.modules += ["colors"]'
+    fi
+  elif [ "$pos" -ge 0 ]; then
     if [ "$name" = "disk" ]; then
       jq_apply --arg n "$name" --argjson p "$pos" '.modules = (.modules[:$p] + [{type: $n, folders: "/"}] + .modules[$p:])'
     elif [ "$name" = "os" ]; then
@@ -3283,16 +3404,37 @@ add_module() {
 }
 
 remove_module() {
-  local name="${1:-}"
+  local name="${1:-}" cmod=""
   [ -z "$name" ] && return 0
-  [ "$(module_exists "$name")" -eq 0 ] && { echo "Module '$name' not found"; return 0; }
-  jq_apply --arg n "$name" '.modules = [.modules[] | select(if type == "string" then . != $n elif ($n == "os" and .type == "custom" and .key == "OS") then false else .type != $n end)]'
+  case "$name" in
+    all|none|clear|empty|'*')
+      clear_all_modules
+      return 0 ;;
+  esac
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
+  _heal_os_off
+  if [ "$(module_exists "$name")" -eq 0 ]; then
+    echo "Module '$name' not found (already removed)"
+    return 0
+  fi
+  jq_apply --arg n "$name" '
+    .modules = [.modules[] | select(if type == "string" then . != $n elif ($n == "os" and .type == "custom" and .key == "OS") then false else .type != $n end)] |
+    if $n == "title" and (.modules | length) > 0 and ((.modules[0] | if type == "string" then . else .type end) == "separator") then
+      .modules = .modules[1:]
+    elif $n == "colors" and (.modules | length) > 0 and ((.modules[(.modules | length) - 1] | if type == "string" then . else .type end) == "break") then
+      .modules = .modules[:(.modules | length) - 1]
+    else . end |
+    if ([.modules[] | select(if type == "string" then (. != "separator" and . != "break") else (.type != "separator" and .type != "break") end)] | length) == 0 then
+      .modules = [] | .logo.printRemaining = true
+    else . end
+  '
   echo "Removed module: $name"
 }
 
 # Smart typed property setter: preserves booleans, null, and integers
 set_module() {
-  local name="$1" key="$2" value="$3"
+  local name="$1" key="$2" value="$3" cmod=""
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
   local val_flag="--arg"
   case "$value" in
     true|false|null) val_flag="--argjson" ;;
@@ -3316,8 +3458,9 @@ set_module() {
 }
 
 reset_module() {
-  local name="${1:-}"
+  local name="${1:-}" cmod=""
   [ -z "$name" ] && return 0
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
   [ "$(module_exists "$name")" -eq 0 ] && { echo "Module '$name' not found"; return 0; }
   jq_apply --arg n "$name" '
     (.modules | to_entries[] | select(.value | if type == "string" then . == $n elif ($n == "os" and .type == "custom" and .key == "OS") then true else .type == $n end)) as $e |
@@ -3332,8 +3475,9 @@ reset_module() {
 }
 
 move_module() {
-  local name="${1:-}" new_pos="${2:-}"
+  local name="${1:-}" new_pos="${2:-}" cmod=""
   [ -z "$name" ] || [ -z "$new_pos" ] && return 0
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
   is_numeric "$new_pos" || { echo "Position must be a positive integer"; return 0; }
   [ "$(module_exists "$name")" -eq 0 ] && { echo "Module '$name' not found"; return 0; }
   local total; total=$(jq_read '.modules | length' "$CONFIG_FILE")
@@ -3356,7 +3500,8 @@ swap_module_idx() {
 }
 
 toggle_module() {
-  local name="$1"
+  local name="$1" cmod=""
+  if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
   if [ "$(module_exists "$name")" -gt 0 ]; then
     remove_module "$name"
   else
@@ -3364,39 +3509,52 @@ toggle_module() {
   fi
 }
 
-# ── Shorthand Module Setters (e.g. `ff cpu "butt"`) ─────────
+# ── Shorthand Module Setters (e.g. `ff cpu "butt"`, `ff os off`, `ff colors off`) ─
 _canonical_module() {
   local raw="${1:-}"
   [ -z "$raw" ] && return 1
   if [[ "$raw" =~ [A-Z] ]]; then
     raw=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
   fi
-  case "$raw" in
-    ram|mem)                       printf 'memory'; return 0 ;;
-    pkgs|pkg)                      printf 'packages'; return 0 ;;
-    term)                          printf 'terminal'; return 0 ;;
-    termfont|terminal-font)        printf 'terminalfont'; return 0 ;;
-    ip|lan)                        printf 'localip'; return 0 ;;
-    pubip|wan)                     printf 'publicip'; return 0 ;;
-    bat|batt)                      printf 'battery'; return 0 ;;
-    power|ac)                      printf 'poweradapter'; return 0 ;;
-    res|resolution|monitor|monitors) printf 'display'; return 0 ;;
-    proc|procs)                    printf 'processes'; return 0 ;;
-    load)                          printf 'loadavg'; return 0 ;;
-    audio|vol|volume)              printf 'sound'; return 0 ;;
-    bt)                            printf 'bluetooth'; return 0 ;;
-    net)                           printf 'netio'; return 0 ;;
-    init)                          printf 'initsystem'; return 0 ;;
-    mobo|motherboard)              printf 'board'; return 0 ;;
-    music|song)                    printf 'player'; return 0 ;;
-    title|separator|host|bios|bootmgr|board|chassis|kernel|initsystem|uptime|loadavg|processes|packages|shell|display|brightness|lm|de|wm|wmtheme|theme|icons|font|cursor|terminal|terminalfont|terminalsize|terminaltheme|cpu|cpuusage|gpu|memory|swap|disk|diskio|physicaldisk|physicalmemory|btrfs|zpool|battery|poweradapter|player|media|publicip|localip|dns|wifi|datetime|locale|vulkan|opengl|opencl|users|bluetooth|bluetoothradio|sound|camera|gamepad|weather|netio|wallpaper|break|colors)
-      printf '%s' "$raw"; return 0 ;;
+  local norm="${raw//[ _-]/}"
+  case "$norm" in
+    os|osname|distro)              printf 'os'; return 0 ;;
+    title|header|user|username|hostname|userhost) printf 'title'; return 0 ;;
+    separator|sep|line|underline|rule|hr) printf 'separator'; return 0 ;;
+    ram|mem|memory)                printf 'memory'; return 0 ;;
+    pkgs|pkg|packages)             printf 'packages'; return 0 ;;
+    term|terminal)                 printf 'terminal'; return 0 ;;
+    termfont|terminalfont)         printf 'terminalfont'; return 0 ;;
+    termsize|terminalsize)         printf 'terminalsize'; return 0 ;;
+    termtheme|terminaltheme)       printf 'terminaltheme'; return 0 ;;
+    ip|lan|localip)                printf 'localip'; return 0 ;;
+    pubip|wan|publicip)            printf 'publicip'; return 0 ;;
+    bat|batt|battery)              printf 'battery'; return 0 ;;
+    power|ac|poweradapter)         printf 'poweradapter'; return 0 ;;
+    res|resolution|monitor|monitors|display) printf 'display'; return 0 ;;
+    proc|procs|processes)          printf 'processes'; return 0 ;;
+    load|loadavg)                  printf 'loadavg'; return 0 ;;
+    audio|vol|volume|sound)        printf 'sound'; return 0 ;;
+    bt|bluetooth)                  printf 'bluetooth'; return 0 ;;
+    net|netio)                     printf 'netio'; return 0 ;;
+    init|initsystem)               printf 'initsystem'; return 0 ;;
+    mobo|motherboard|board)        printf 'board'; return 0 ;;
+    music|song|player)             printf 'player'; return 0 ;;
+    colors|colorblocks|palette|blocks) printf 'colors'; return 0 ;;
+    break|spacer|blank|newline)    printf 'break'; return 0 ;;
+    all|every|everything|logoonly) printf 'all'; return 0 ;;
+    host|bios|bootmgr|chassis|kernel|uptime|shell|brightness|lm|de|wm|wmtheme|theme|icons|font|cursor|cpu|cpuusage|gpu|swap|disk|diskio|physicaldisk|physicalmemory|btrfs|zpool|media|dns|wifi|datetime|locale|vulkan|opengl|opencl|users|bluetoothradio|camera|gamepad|weather|wallpaper)
+      printf '%s' "$norm"; return 0 ;;
     *) return 1 ;;
   esac
 }
 
 set_module_text() {
   local name="$1" val="$2"
+  if [ "$name" = "os" ]; then
+    set_osname "$val"
+    return $?
+  fi
   if [ "$(module_exists "$name")" -eq 0 ]; then
     add_module "$name" >/dev/null 2>&1 || true
   fi
@@ -3416,12 +3574,23 @@ set_module_text() {
 
 quick_module_cmd() {
   local mod="$1"; shift
-  if [ "$mod" = "os" ]; then
-    [ $# -eq 0 ] && { echo "Current OS name: $(get_osname)"; return 0; }
-    set_osname "$*"
-    return $?
+  # Support unquoted two-word module names like `ff terminal font off` or `ff os name off`
+  if [ "$mod" = "terminal" ] && [ $# -ge 1 ]; then
+    case "${1:-}" in
+      font)  mod="terminalfont"; shift ;;
+      size)  mod="terminalsize"; shift ;;
+      theme) mod="terminaltheme"; shift ;;
+    esac
+  elif [ "$mod" = "os" ] && [ "${1:-}" = "name" ] && [ $# -ge 2 ]; then
+    shift
   fi
+
   if [ $# -eq 0 ]; then
+    if [ "$mod" = "os" ]; then
+      echo "Current OS name: $(get_osname)"
+      echo "Tip: ff os \"custom text\"  |  ff os auto  |  ff os off"
+      return 0
+    fi
     if [ "$(module_exists "$mod")" -gt 0 ]; then
       echo "Current '$mod' module:"
       show_module "$mod"
@@ -3432,10 +3601,15 @@ quick_module_cmd() {
     fi
     return 0
   fi
+
   if [ $# -eq 1 ]; then
-    case "$1" in
+    local act_low
+    act_low=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    case "$act_low" in
       auto|reset|default)
-        if [ "$(module_exists "$mod")" -gt 0 ]; then
+        if [ "$mod" = "os" ]; then
+          set_osname auto
+        elif [ "$(module_exists "$mod")" -gt 0 ]; then
           reset_module "$mod"
         else
           add_module "$mod"
@@ -3445,12 +3619,21 @@ quick_module_cmd() {
         remove_module "$mod"
         return 0 ;;
       on|show|enable|add)
-        add_module "$mod"
+        if [ "$mod" = "os" ]; then
+          set_osname on
+        else
+          add_module "$mod"
+        fi
         return 0 ;;
       toggle)
         toggle_module "$mod"
         return 0 ;;
     esac
+  fi
+
+  if [ "$mod" = "os" ]; then
+    set_osname "$*"
+    return $?
   fi
   set_module_text "$mod" "$*"
 }
@@ -3608,11 +3791,11 @@ _yt_preview_thumbnail() {
 }
 
 # Interactive Audio Choice Modal when a user clicks or selects a YouTube video
-# Sets _YT_MODAL_CHOICE to: "audio" | "muted" | "apply" | "cancel"
+# Sets _YT_MODAL_CHOICE to: "audio" | "muted" | "player" | "apply" | "cancel"
 _YT_MODAL_CHOICE="cancel"
 _tui_yt_audio_modal() {
   local vid_id="$1" vid_title="$2" vid_chan="$3" vid_dur="$4" vid_views="$5" is_cached="$6"
-  local sel=0 count=5
+  local sel=0 count=6
   _YT_MODAL_CHOICE="cancel"
   printf '\033[2J\033[H'
   while true; do
@@ -3657,6 +3840,7 @@ _tui_yt_audio_modal() {
     local -a opts=(
       "Y|Yes - Play with Audio (logo + OS title + sound)|$C_GREEN_B"
       "N|No  - Video Only / Muted (logo + OS title)|$C_CYAN_B"
+      "P|Player Mode (hide all info + play video w/ Audio)|$C_GREEN_B"
       "S|Apply Only (set logo & OS title, run 'ff' later)|$C_YELLOW_B"
       "T|Preview Video Thumbnail|$C_MAGENTA_B"
       "0|Cancel (back to YouTube results)|$C_RED_B"
@@ -3674,7 +3858,7 @@ _tui_yt_audio_modal() {
     done
     _f_dyn_row "$mw" ""
     _frame_add "${C_CYAN_B}╚${bar_d}╝${C_RST}"
-    _frame_add "  ${C_DIM}[Click / ↑↓ / Enter] Choose   [Y] Audio   [N] Muted   [S] Apply   [T] Thumb   [Esc] Back${C_RST}"
+    _frame_add "  ${C_DIM}[Click / ↑↓ / Enter] Choose  [Y] Audio  [N] Muted  [P] Player  [S] Apply  [T] Thumb  [Esc] Back${C_RST}"
     _frame_flush
 
     _read_key
@@ -3695,17 +3879,19 @@ _tui_yt_audio_modal() {
       ENTER|SPACE) pick="$sel" ;;
       y|Y|1) pick="0" ;;
       n|N|2) pick="1" ;;
-      s|S|3) pick="2" ;;
-      t|T|4) pick="3" ;;
+      p|P|3) pick="2" ;;
+      s|S|4) pick="3" ;;
+      t|T|5) pick="4" ;;
       *) continue ;;
     esac
 
     case "$pick" in
       0) _YT_MODAL_CHOICE="audio";  return 0 ;;
       1) _YT_MODAL_CHOICE="muted";  return 0 ;;
-      2) _YT_MODAL_CHOICE="apply";  return 0 ;;
-      3) _yt_preview_thumbnail "$vid_id" "$vid_title"; printf '\033[2J\033[H' ;;
-      4) _YT_MODAL_CHOICE="cancel"; return 0 ;;
+      2) _YT_MODAL_CHOICE="player"; return 0 ;;
+      3) _YT_MODAL_CHOICE="apply";  return 0 ;;
+      4) _yt_preview_thumbnail "$vid_id" "$vid_title"; printf '\033[2J\033[H' ;;
+      5) _YT_MODAL_CHOICE="cancel"; return 0 ;;
     esac
   done
 }
@@ -3925,12 +4111,13 @@ tui_youtube_search() {
 
     # Clickable toolbar row
     local tb_row="$_FRAME_ROW"
-    _hit_add "$tb_row" 2 14  "act:search"
-    _hit_add "$tb_row" 15 28 "act:more"
-    _hit_add "$tb_row" 29 41 "act:cached"
-    _hit_add "$tb_row" 42 54 "act:thumb"
-    _hit_add "$tb_row" 55 "$bw" "act:quit"
-    _f_dyn_row "$bw" "  ${C_GREEN_B}[S]${C_RST} Search   ${C_CYAN_B}[M]${C_RST} Load More   ${C_YELLOW_B}[C]${C_RST} Cached   ${C_MAGENTA_B}[T]${C_RST} Thumb   ${C_RED_B}[Q]${C_RST} Back"
+    _hit_add "$tb_row" 2 13  "act:search"
+    _hit_add "$tb_row" 14 25 "act:more"
+    _hit_add "$tb_row" 26 37 "act:cached"
+    _hit_add "$tb_row" 38 49 "act:thumb"
+    _hit_add "$tb_row" 50 64 "act:player"
+    _hit_add "$tb_row" 65 "$bw" "act:quit"
+    _f_dyn_row "$bw" "  ${C_GREEN_B}[S]${C_RST} Search  ${C_CYAN_B}[M]${C_RST} More  ${C_YELLOW_B}[C]${C_RST} Cached  ${C_MAGENTA_B}[T]${C_RST} Thumb  ${C_GREEN_B}[P]${C_RST} Player Mode  ${C_RED_B}[Q]${C_RST} Back"
     _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
 
     if [ "$total" -eq 0 ]; then
@@ -4046,6 +4233,17 @@ tui_youtube_search() {
         fi
         printf '\033[2J\033[H'
         continue ;;
+      p|P)
+        local cur_mcount=0
+        cur_mcount=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo 0)
+        if [ "$cur_mcount" -gt 0 ]; then
+          clear_all_modules >/dev/null 2>&1 || true
+          toast="Player Mode ON (all info hidden - pure video player!)"
+        else
+          apply_preset default >/dev/null 2>&1 || true
+          toast="Player Mode OFF (restored default info modules)"
+        fi
+        continue ;;
       t|T)
         if [ "$total" -gt 0 ] && [[ "${yt_ids[$sel]}" != file:* ]]; then
           _yt_preview_thumbnail "${yt_ids[$sel]}" "${yt_titles[$sel]}"
@@ -4076,6 +4274,17 @@ tui_youtube_search() {
                 printf '\033[2J\033[H'
               fi
               continue ;;
+            act:player)
+              local cur_mcount=0
+              cur_mcount=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo 0)
+              if [ "$cur_mcount" -gt 0 ]; then
+                clear_all_modules >/dev/null 2>&1 || true
+                toast="Player Mode ON (all info hidden - pure video player!)"
+              else
+                apply_preset default >/dev/null 2>&1 || true
+                toast="Player Mode OFF (restored default info modules)"
+              fi
+              continue ;;
             act:quit) break ;;
           esac
         fi ;;
@@ -4098,19 +4307,23 @@ tui_youtube_search() {
         printf '\033[2J\033[H'
         continue
       fi
+      if [ "$_YT_MODAL_CHOICE" = "player" ]; then
+        clear_all_modules >/dev/null 2>&1 || true
+        _YT_MODAL_CHOICE="audio"
+      fi
 
       local -a yt_args=()
       if [[ "$pid" == file:* ]]; then
         local local_f="$LOGOS_DIR/${pid#file:}"
         if [ "$_YT_MODAL_CHOICE" = "apply" ]; then
-          set_osname "$ptitle" >/dev/null 2>&1 || true
+          [ "$(module_exists os)" -gt 0 ] && { set_osname "$ptitle" >/dev/null 2>&1 || true; }
           set_logo "$local_f" >/dev/null 2>&1 || true
           toast="Applied '${ptitle}'! Run 'ff' or 'ff --audio' anytime."
           printf '\033[2J\033[H'
           continue
         fi
         _alt_leave; _cursor_show
-        set_osname "$ptitle"
+        [ "$(module_exists os)" -gt 0 ] && set_osname "$ptitle"
         set_logo "$local_f"
         auto_logo_mode
         local prev_int=""
@@ -4177,10 +4390,11 @@ set_youtube_logo() {
       tui_youtube_search "$@"
       return $? ;;
     -h|--help|help)
-      echo "Usage: ff youtube <url> [--audio] [--play] [--fps N] [-f]"
+      echo "Usage: ff youtube <url> [--audio] [--play] [--player] [--fps N] [-f]"
       echo "       ff youtube search [query]   Open interactive YouTube Search TUI"
       echo "  Downloads the YouTube video (<=480p mp4) into ~/.config/fastfetch/logos/"
       echo "  named after the video title, sets your OS name to the title, and sets your logo."
+      echo "  Pass --player (or run 'ff logo-only') to hide all info and use it as a pure video player."
       return 0 ;;
   esac
 
@@ -4189,12 +4403,12 @@ set_youtube_logo() {
       tui_youtube_search
       return $?
     fi
-    echo "Usage: ff youtube <url> [--audio] [--play] [--fps N] [-f]"
+    echo "Usage: ff youtube <url> [--audio] [--play] [--player] [--fps N] [-f]"
     echo "       ff youtube search [query]"
     return 1
   fi
 
-  local url="" play_audio=0 auto_play=0 force_dl=0 req_fps=""
+  local url="" play_audio=0 auto_play=0 force_dl=0 req_fps="" player_mode=0
   local pre_id="" pre_title="" pre_chan="" pre_dur=""
   local arg=""
   while [ $# -gt 0 ]; do
@@ -4202,6 +4416,7 @@ set_youtube_logo() {
     case "$arg" in
       --audio) play_audio=1; auto_play=1 ;;
       --play)  auto_play=1 ;;
+      --player|--logo-only|--no-info) player_mode=1 ;;
       -f|--force) force_dl=1 ;;
       --fps)      [ $# -gt 0 ] && { req_fps="$1"; shift; } ;;
       --fps=*)    req_fps="${arg#--fps=}" ;;
@@ -4215,7 +4430,7 @@ set_youtube_logo() {
   done
 
   if [ -z "$url" ]; then
-    echo "Usage: ff youtube <url> [--audio] [--play] [--fps N] [-f]"
+    echo "Usage: ff youtube <url> [--audio] [--play] [--player] [--fps N] [-f]"
     echo "       ff youtube search [query]"
     return 1
   fi
@@ -4317,11 +4532,21 @@ set_youtube_logo() {
   fi
 
   _yt_index_save "$vid_id" "$(basename "$dest")" "$vid_title" "$vid_chan" "$vid_dur"
-  set_osname "$vid_title"
+  if [ "$player_mode" -eq 1 ]; then
+    clear_all_modules >/dev/null 2>&1 || true
+  fi
+  # Only set OS name if the os module is active (preserve logo-only / removed-os setups)
+  if [ "$(module_exists os)" -gt 0 ]; then
+    set_osname "$vid_title"
+  fi
   set_logo "$dest"
   echo ""
-  echo "YouTube logo & OS name applied!"
-  echo "  OS name: $vid_title"
+  echo "YouTube logo applied!"
+  if [ "$(module_exists os)" -gt 0 ]; then
+    echo "  OS name: $vid_title"
+  else
+    echo "  Mode:    Logo-only / YouTube player (OS line hidden)"
+  fi
   echo "  Logo:    $(basename "$dest")"
   echo "Run 'ff' to play (or 'ff --audio' for sound)."
 
@@ -4338,6 +4563,8 @@ set_youtube_logo() {
 preset_modules() {
   case "$1" in
     default) gen_default_config | jq -c '.modules' ;;
+    none|empty|logo|logo-only|logoonly|player|youtube|clean)
+      printf '%s' '[]' ;;
     minimal)
       printf '%s' '["title","separator",{"type":"os","keyIcon":"\uf17c"},"host","kernel","uptime","shell","cpu","memory","break","colors"]' ;;
     pfetch)
@@ -4367,16 +4594,21 @@ preset_modules() {
 apply_preset() {
   local name="${1:-}" mods count
   case "$name" in
-    default|minimal|pfetch|neofetch|hardware|server|full) ;;
-    "") echo "Usage: fastfetch-config preset <default|minimal|pfetch|neofetch|hardware|server|full>"; return 1 ;;
-    *) echo "Unknown preset: $name"; echo "Presets: default, minimal, pfetch, neofetch, hardware, server, full"; return 1 ;;
+    default|minimal|pfetch|neofetch|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) ;;
+    "") echo "Usage: fastfetch-config preset <default|minimal|pfetch|neofetch|hardware|server|full|logo-only>"; return 1 ;;
+    *) echo "Unknown preset: $name"; echo "Presets: default, minimal, pfetch, neofetch, hardware, server, full, logo-only (or player/none)"; return 1 ;;
   esac
   mods=$(preset_modules "$name")
   [ -n "$mods" ] || { echo "Couldn't build the '$name' preset"; return 1; }
   count=$(printf '%s' "$mods" | jq 'length')
   backup_config "pre-preset-$name-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-  jq_apply --argjson m "$mods" '.modules = $m'
-  echo "Applied '$name' preset ($count modules, backup saved)"
+  if [ "$count" -eq 0 ]; then
+    jq_apply --argjson m "$mods" '.modules = $m | .logo.printRemaining = true'
+    echo "Applied '$name' preset (0 modules - logo-only / YouTube player mode, backup saved)"
+  else
+    jq_apply --argjson m "$mods" '.modules = $m'
+    echo "Applied '$name' preset ($count modules, backup saved)"
+  fi
 }
 
 # ── Real Binary Lookup (skips ~/.local/bin wrapper) ─────────
@@ -4401,7 +4633,7 @@ _find_real_bin() {
 run_fetch_style() {
   local style="${1:-}"
   case "$style" in
-    default|minimal|pfetch|neofetch|hardware|server|full) shift ;;
+    default|minimal|pfetch|neofetch|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) shift ;;
     *)
       auto_logo_mode
       check_update_quiet
@@ -7247,12 +7479,15 @@ Logo:
 Display, OS & Quick Module Setters:
   <module> "<text>"     Quick-set any module output! e.g. ff cpu "butt", ff gpu "RTX 9090",
                         ff ram "64TB", ff kernel "6.9-nice", ff host "toaster"
-  <module> auto|off|on  Reset a module to real detection, hide it, or enable it
+  <module> auto|off|on  Reset a module to real detection, hide/remove it, or enable it
+                        (works on all modules: ff os off, ff title off, ff terminalfont off,
+                        ff colors off, ff separator off, ff all off)
+  logo-only|player      Remove all info modules so only your logo or YouTube video shows
   display show          Show display separator, key color, and compact settings
   display separator <s> Set key-value separator string (e.g. " -> " or "reset")
   display color <c>     Set global key & title color (name, hex, or "reset")
   display compact <on|off>  Toggle compact spacing
-  os|osname [name|random] Show/set OS name, "random" to roll one, or "auto"
+  os|osname [name|random|auto|off|on] Show/set OS name, roll random, reset auto, or hide
   osname-logo <n> [l]     Set OS name and logo (one arg sets both)
 
 Fetch (areofyl/fetch 3D) & Neofetch Config Support:
@@ -7270,13 +7505,14 @@ Fetch (areofyl/fetch 3D) & Neofetch Config Support:
 Modules & Profiles:
   module|variable|var   List all modules
   module add <name>     Add a module (inserted at default pos)
-  module remove <name>  Remove a module from the config
+  module remove <name>  Remove a module (or "all" for logo-only mode)
+  module clear          Remove all info modules (logo-only / YouTube player mode)
   module toggle <name>  Toggle a module on or off
   module move <name> <pos> Move a module to position (1-based)
   module set <n> <k> <v> Set a property on a module (auto-types bools/ints)
   module eset <n> <f>   Set key+format in one go ("Kernel" "MyOS")
   module reset <all|n>  Reset all modules or one module to default
-  preset <name>         Swap modules: default, minimal, pfetch, neofetch, hardware, server, full
+  preset <name>         Swap modules: default, minimal, pfetch, neofetch, hardware, server, full, logo-only
   profile <list|save|load|delete> [name]  Manage named full config profiles
 
 Other:
@@ -7388,7 +7624,7 @@ tui_module_picker() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Space/Enter] Toggle  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Space/Enter] Toggle  [c] Clear All (Logo-Only)  [d] Defaults  [v] Preview  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -7421,6 +7657,14 @@ tui_module_picker() {
           toast="Added module: ${nm}"
         fi
         dirty=1 ;;
+      c|C)
+        clear_all_modules >/dev/null 2>&1 || true
+        toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
+        dirty=1 ;;
+      d|D)
+        apply_preset default >/dev/null 2>&1 || true
+        toast="Restored default modules"
+        dirty=1 ;;
       z|Z)
         undo_last >/dev/null 2>&1 || true
         toast="Undid last change"
@@ -7444,18 +7688,16 @@ tui_modules_visual() {
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
+      _heal_os_off
       mods=(); mod_fmts=()
       local m="" mf=""
       while IFS=$'\t' read -r m mf; do
         [ -n "$m" ] && { mods+=("$m"); mod_fmts+=("$mf"); }
-      done < <(jq_read -r '.modules[]? | if type == "string" then [., ""] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
+      done < <(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
       total=${#mods[@]}
       dirty=0
     fi
-    if [ "$total" -eq 0 ]; then
-      _cursor_show; echo "No modules in config."; _tui_pause; return 0
-    fi
-    [ "$sel" -ge "$total" ] && sel=$((total - 1))
+    [ "$total" -gt 0 ] && [ "$sel" -ge "$total" ] && sel=$((total - 1))
     [ "$sel" -lt 0 ] && sel=0
 
     local win=14 start=0
@@ -7471,30 +7713,39 @@ tui_modules_visual() {
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_center "${C_CYAN_B}${C_BOLD}Visual Module Editor  ${C_DIM}(${total} active)${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    for ((i=start; i<=end; i++)); do
-      local num="" fdisp="" mtxt="${mods[$i]}"
-      printf -v num "%2d" $((i + 1))
-      if [ -n "${mod_fmts[$i]}" ]; then
-        fdisp="${mod_fmts[$i]}"
-        [ "${#fdisp}" -gt 24 ] && fdisp="${fdisp:0:21}..."
-        fdisp="  ${C_YELLOW_B}-> \"${fdisp}\"${C_RST}"
-      fi
-      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
-      if [ "$i" -eq "$sel" ]; then
-        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}. ${C_WHITE}${C_BOLD}${mtxt}${C_RST}${C_SEL_BG}${fdisp}${C_RST}"
-      else
-        _f_gpad " ${C_DIM}${num}.${C_RST} ${mtxt}${fdisp}"
-      fi
-    done
-    local pad_rows=$(( win - (end - start + 1) ))
-    for ((j=0; j<pad_rows; j++)); do
-      _frame_add "${C_CYAN_B}║${C_RST}                                                         ${C_CYAN_B}║${C_RST}"
-    done
+    if [ "$total" -eq 0 ]; then
+      _f_gpad "${C_YELLOW_B}0 active modules - Logo-Only / YouTube Player mode!${C_RST}"
+      _f_gpad "${C_DIM}Press [p] Catalog Picker, [a] Add module, or [0] Restore Defaults${C_RST}"
+      local j=0
+      for ((j=2; j<win; j++)); do
+        _frame_add "${C_CYAN_B}║${C_RST}                                                         ${C_CYAN_B}║${C_RST}"
+      done
+    else
+      for ((i=start; i<=end; i++)); do
+        local num="" fdisp="" mtxt="${mods[$i]}"
+        printf -v num "%2d" $((i + 1))
+        if [ -n "${mod_fmts[$i]}" ]; then
+          fdisp="${mod_fmts[$i]}"
+          [ "${#fdisp}" -gt 24 ] && fdisp="${fdisp:0:21}..."
+          fdisp="  ${C_YELLOW_B}-> \"${fdisp}\"${C_RST}"
+        fi
+        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+        if [ "$i" -eq "$sel" ]; then
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}. ${C_WHITE}${C_BOLD}${mtxt}${C_RST}${C_SEL_BG}${fdisp}${C_RST}"
+        else
+          _f_gpad " ${C_DIM}${num}.${C_RST} ${mtxt}${fdisp}"
+        fi
+      done
+      local pad_rows=$(( win - (end - start + 1) ))
+      for ((j=0; j<pad_rows; j++)); do
+        _frame_add "${C_CYAN_B}║${C_RST}                                                         ${C_CYAN_B}║${C_RST}"
+      done
+    fi
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter/e] text  [Wheel/↑↓] sel  [[/]/u/d] move  [r] auto  [p]ick  [a]dd  [x] rm  [v]iew  [q] back${C_RST}"
+      _frame_add "  ${C_DIM}[Enter/e] text  [[/]/u/d] move  [x] rm  [c] Clear All (Logo-Only)  [0] Defaults  [p]ick  [v]iew  [q] back${C_RST}"
     fi
     _frame_flush
 
@@ -7517,38 +7768,50 @@ tui_modules_visual() {
     fi
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % total )) ;;
+      UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )) ;;
+      DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )) ;;
       HOME|g)   sel=0 ;;
-      END|G)    sel=$((total - 1)) ;;
-      PGUP)     sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
-      PGDN)     sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)) ;;
+      END|G)    [ "$total" -gt 0 ] && sel=$((total - 1)) ;;
+      PGUP)     [ "$total" -gt 0 ] && { sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0; } ;;
+      PGDN)     [ "$total" -gt 0 ] && { sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)); } ;;
       "["|u|U|SHIFT_UP)
-        if [ "$sel" -gt 0 ]; then
+        if [ "$total" -gt 0 ] && [ "$sel" -gt 0 ]; then
           swap_module_idx "$sel" $((sel - 1))
           sel=$((sel - 1))
           dirty=1
         fi ;;
       "]"|d|D|SHIFT_DOWN)
-        if [ "$sel" -lt $((total - 1)) ]; then
+        if [ "$total" -gt 0 ] && [ "$sel" -lt $((total - 1)) ]; then
           swap_module_idx "$sel" $((sel + 1))
           sel=$((sel + 1))
           dirty=1
         fi ;;
       e|E|ENTER)
-        _cursor_show
-        local emod="${mods[$sel]}" etxt=""
-        read -r -p "Custom text for '${emod}' (or 'auto' to reset): " etxt </dev/tty
-        if [ -n "$etxt" ]; then
-          quick_module_cmd "$emod" "$etxt" >/dev/null 2>&1 || true
-          toast="Updated ${emod} -> ${etxt}"
-          dirty=1
-        fi
-        printf '\033[2J\033[H' ;;
+        if [ "$total" -gt 0 ]; then
+          _cursor_show
+          local emod="${mods[$sel]}" etxt=""
+          read -r -p "Custom text for '${emod}' (or 'auto' to reset, 'off' to remove): " etxt </dev/tty
+          if [ -n "$etxt" ]; then
+            quick_module_cmd "$emod" "$etxt" >/dev/null 2>&1 || true
+            toast="Updated ${emod} -> ${etxt}"
+            dirty=1
+          fi
+          printf '\033[2J\033[H'
+        fi ;;
       r|R)
-        local rmod="${mods[$sel]}"
-        reset_module "$rmod" >/dev/null 2>&1 || true
-        toast="Reset ${rmod} to auto"
+        if [ "$total" -gt 0 ]; then
+          local rmod="${mods[$sel]}"
+          reset_module "$rmod" >/dev/null 2>&1 || true
+          toast="Reset ${rmod} to auto"
+          dirty=1
+        fi ;;
+      c|C)
+        clear_all_modules >/dev/null 2>&1 || true
+        toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
+        dirty=1 ;;
+      0)
+        apply_preset default >/dev/null 2>&1 || true
+        toast="Restored default modules"
         dirty=1 ;;
       p|P)
         tui_module_picker
@@ -7557,7 +7820,7 @@ tui_modules_visual() {
       a|A)
         _cursor_show
         local new_m=""
-        read -r -p "Module name to add (e.g. battery, wifi, vulkan): " new_m </dev/tty
+        read -r -p "Module name to add (e.g. os, title, terminalfont, colors, battery): " new_m </dev/tty
         if [ -n "$new_m" ]; then
           add_module "$new_m" >/dev/null 2>&1 || true
           toast="Added: ${new_m}"
@@ -7565,10 +7828,12 @@ tui_modules_visual() {
         fi
         printf '\033[2J\033[H' ;;
       x|X|BACKSPACE|DELETE)
-        local rem="${mods[$sel]}"
-        remove_module "$rem" >/dev/null 2>&1 || true
-        toast="Removed: ${rem}"
-        dirty=1 ;;
+        if [ "$total" -gt 0 ]; then
+          local rem="${mods[$sel]}"
+          remove_module "$rem" >/dev/null 2>&1 || true
+          toast="Removed: ${rem}"
+          dirty=1
+        fi ;;
       v|V)
         tui_live_preview
         dirty=1
@@ -7717,7 +7982,7 @@ tui_backup() {
 
 # ── TUI Presets & Profiles ──────────────────────────────────
 tui_presets() {
-  local sel=0 count=8 dirty=1 mod_count="0" toast=""
+  local sel=0 count=9 dirty=1 mod_count="0" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
@@ -7736,14 +8001,15 @@ tui_presets() {
     _f_item 3 "$sel" "4" "Hardware  (CPU, GPU, Vulkan, disks, power)"
     _f_item 4 "$sel" "5" "Server    (headless: IP, loadavg, procs, users)"
     _f_item 5 "$sel" "6" "Full      (45+ comprehensive modules)"
-    _f_item 6 "$sel" "7" "Save / Load named profile" 3
-    _f_item 7 "$sel" "8" "Back" 1
+    _f_item 6 "$sel" "7" "Logo-Only / Player (0 modules - just your logo or video!)" 3
+    _f_item 7 "$sel" "8" "Save / Load named profile" 3
+    _f_item 8 "$sel" "9" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Apply  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [1-8/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Apply  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [1-9/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -7765,7 +8031,7 @@ tui_presets() {
           continue
         fi ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|v|V|z|Z|q|Q) act="$_KEY" ;;
+      1|2|3|4|5|6|7|8|9|0|v|V|z|Z|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
@@ -7776,9 +8042,10 @@ tui_presets() {
       4) apply_preset hardware >/dev/null 2>&1 || true; toast="Applied preset: hardware (press [v] to preview)"; dirty=1 ;;
       5) apply_preset server >/dev/null 2>&1 || true; toast="Applied preset: server (press [v] to preview)"; dirty=1 ;;
       6) apply_preset full >/dev/null 2>&1 || true; toast="Applied preset: full (press [v] to preview)"; dirty=1 ;;
+      7) apply_preset logo-only >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active (0 info modules)!"; dirty=1 ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
       z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
-      7)
+      8)
         _cursor_show
         manage_profile list
         echo ""
@@ -7791,20 +8058,25 @@ tui_presets() {
           dirty=1
         fi
         printf '\033[2J\033[H' ;;
-      8|q|Q) _cursor_show; break ;;
+      9|0|q|Q) _cursor_show; break ;;
     esac
   done
 }
 
 # ── TUI Modules Menu ────────────────────────────────────────
 tui_modules() {
-  local sel=0 count=10 dirty=1 mods_line=""
+  local sel=0 count=10 dirty=1 mods_line="" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
       mods_line=$(list_modules | tr '\n' ' ')
-      [ "${#mods_line}" -gt 50 ] && mods_line="${mods_line:0:47}..."
+      mods_line="${mods_line%"${mods_line##*[![:space:]]}"}"
+      if [ -z "$mods_line" ]; then
+        mods_line="(0 modules - Logo-Only / YouTube Player mode)"
+      elif [ "${#mods_line}" -gt 50 ]; then
+        mods_line="${mods_line:0:47}..."
+      fi
       dirty=0
     fi
     _frame_begin
@@ -7816,19 +8088,24 @@ tui_modules() {
     _f_item 0 "$sel" "1" "Visual Editor (reorder & remove active modules)" 3
     _f_item 1 "$sel" "2" "Module Catalog Picker (browse & toggle 40+ modules)" 3
     _f_item 2 "$sel" "3" "Add a module by name"
-    _f_item 3 "$sel" "4" "Remove a module by name"
+    _f_item 3 "$sel" "4" "Remove a module by name (or 'all' for Logo-Only)"
     _f_item 4 "$sel" "5" "Move a module by position"
     _f_item 5 "$sel" "6" "Set module property"
     _f_item 6 "$sel" "7" "Easy set (key + format)"
     _f_item 7 "$sel" "8" "Display settings (separator, key color, compact)"
-    _f_item 8 "$sel" "9" "Module presets & profiles"
+    _f_item 8 "$sel" "9" "Module presets & profiles (includes Logo-Only)"
     _f_item 9 "$sel" "0" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [s] Quick-Set Text  [1-9/0/q] Shortcut${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [s] Quick-Set/Toggle  [c] Clear All (Logo-Only)  [d] Defaults  [1-9/0/q]${C_RST}"
+    fi
     _frame_flush
 
     _read_key
+    toast=""
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
@@ -7849,6 +8126,10 @@ tui_modules() {
       ENTER)
         if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
       s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H'; continue ;;
+      c|C) clear_all_modules >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active (0 modules)!"; dirty=1; continue ;;
+      d|D) apply_preset default >/dev/null 2>&1 || true; toast="Restored default modules"; dirty=1; continue ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
       1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
@@ -7858,7 +8139,7 @@ tui_modules() {
       1) tui_modules_visual; dirty=1; printf '\033[2J\033[H' ;;
       2) tui_module_picker; dirty=1; printf '\033[2J\033[H' ;;
       3) local name=""; read -r -p "Module name to add: " name </dev/tty; [ -n "$name" ] && { add_module "$name"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
-      4) local name=""; read -r -p "Module name to remove: " name </dev/tty; [ -n "$name" ] && { remove_module "$name"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
+      4) local name=""; read -r -p "Module name to remove (or 'all' for Logo-Only): " name </dev/tty; [ -n "$name" ] && { remove_module "$name"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
       5) local name="" pos=""; read -r -p "Module name: " name </dev/tty; read -r -p "New position (1-based): " pos </dev/tty; [ -n "$name" ] && { move_module "$name" "$pos"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
       6) local name="" key="" val=""; read -r -p "Module name: " name </dev/tty; read -r -p "Property key: " key </dev/tty; read -r -p "Property value: " val </dev/tty; [ -n "$name" ] && { set_module "$name" "$key" "$val"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
       7) local name="" key="" fmt="" nlow=""
@@ -8162,7 +8443,7 @@ tui_chafa() {
 
 # ── TUI OS Name Menu ────────────────────────────────────────
 tui_osname() {
-  local sel=0 count=4 dirty=1 cur_os="" toast=""
+  local sel=0 count=7 dirty=1 cur_os="" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
@@ -8172,20 +8453,23 @@ tui_osname() {
     fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}OS Name${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}OS Name & Info Header${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Current: ${cur_os}${C_RST}"
+    _frame_add "  ${C_DIM}Current OS line: ${cur_os}${C_RST}"
     _frame_add ""
     _f_item 0 "$sel" "1" "Set custom OS name"
     _f_item 1 "$sel" "2" "Roll a random OS name (150+ distros & retro OSes)"
-    _f_item 2 "$sel" "3" "Restore auto-detection"
-    _f_item 3 "$sel" "4" "Back" 1
+    _f_item 2 "$sel" "3" "Restore auto-detection (show real OS)"
+    _f_item 3 "$sel" "4" "Hide / Remove OS line (ff os off)" 2
+    _f_item 4 "$sel" "5" "Toggle User@Host header & line (ff title toggle)" 2
+    _f_item 5 "$sel" "6" "Logo-Only / YouTube Player mode (hide ALL info)" 3
+    _f_item 6 "$sel" "7" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-4/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [1-7/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -8207,7 +8491,7 @@ tui_osname() {
           continue
         fi ;;
       ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|v|V|q|Q) act="$_KEY" ;;
+      1|2|3|4|5|6|7|0|v|V|z|Z|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
@@ -8215,8 +8499,12 @@ tui_osname() {
       1)
         _cursor_show
         local name=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} OS name (or 'auto'): ")" name </dev/tty
-        [ -n "$name" ] && { set_osname "$name" >/dev/null 2>&1 || true; toast="OS name set to: ${name}"; dirty=1; }
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} OS name (or 'auto' / 'off'): ")" name </dev/tty
+        if [ -n "$name" ]; then
+          set_osname "$name" >/dev/null 2>&1 || true
+          toast="OS name updated: $(get_osname)"
+          dirty=1
+        fi
         printf '\033[2J\033[H' ;;
       2)
         local rolled=""
@@ -8227,8 +8515,30 @@ tui_osname() {
         set_osname "auto" >/dev/null 2>&1 || true
         toast="OS name restored to auto-detect"
         dirty=1 ;;
+      4)
+        set_osname "off" >/dev/null 2>&1 || true
+        toast="OS line removed (use option 3 or 'ff os on' to restore)"
+        dirty=1 ;;
+      5)
+        if [ "$(module_exists title)" -gt 0 ]; then
+          remove_module title >/dev/null 2>&1 || true
+          toast="Removed User@Host title & separator line"
+        else
+          add_module title >/dev/null 2>&1 || true
+          add_module separator >/dev/null 2>&1 || true
+          toast="Restored User@Host title & separator line"
+        fi
+        dirty=1 ;;
+      6)
+        clear_all_modules >/dev/null 2>&1 || true
+        toast="Logo-Only / YouTube Player mode active (all info removed)!"
+        dirty=1 ;;
+      z|Z)
+        undo_last >/dev/null 2>&1 || true
+        toast="Undid last change"
+        dirty=1 ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      4|q|Q) _cursor_show; break ;;
+      7|0|q|Q) _cursor_show; break ;;
     esac
   done
 }
@@ -8654,17 +8964,38 @@ tui_reset() {
 
 # ── TUI Quick Module Text Editor (`S` in main TUI) ──────────
 tui_quick_module() {
-  local -a qmods=(os cpu gpu memory host kernel uptime shell packages de wm terminal display disk battery localip wifi weather media sound)
-  local total=${#qmods[@]} sel=0 dirty=1 toast="" win=14
+  local -a base_qmods=(
+    title separator os host kernel uptime packages shell
+    de wm terminal terminalfont display
+    cpu gpu memory swap disk battery
+    localip wifi locale weather media sound
+    colors break
+  )
+  local -a qmods=()
+  local total=0 sel=0 dirty=1 toast="" win=14
   local -a qstate=() qval=()
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
+      _heal_os_off
+      qmods=("${base_qmods[@]}")
       qstate=(); qval=()
       local raw_map=""
-      raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
-      local qm="" found=0 val="" line="" mt="" mf=""
+      raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
+      # Append any other active modules in the user's config so nothing is ever hidden from the list
+      local mt="" mf="" qm="" exists_in_q=0
+      while IFS=$'\t' read -r mt mf; do
+        [ -z "$mt" ] && continue
+        exists_in_q=0
+        for qm in "${qmods[@]}"; do
+          [ "$qm" = "$mt" ] && { exists_in_q=1; break; }
+        done
+        [ "$exists_in_q" -eq 0 ] && qmods+=("$mt")
+      done <<< "$raw_map"
+
+      total=${#qmods[@]}
+      local found=0 val=""
       for qm in "${qmods[@]}"; do
         found=0; val=""
         while IFS=$'\t' read -r mt mf; do
@@ -8677,6 +9008,8 @@ tui_quick_module() {
       done
       dirty=0
     fi
+    [ "$sel" -ge "$total" ] && sel=$((total - 1))
+    [ "$sel" -lt 0 ] && sel=0
 
     local start=0
     if [ "$total" -gt "$win" ]; then
@@ -8689,7 +9022,7 @@ tui_quick_module() {
 
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Quick Module Text Editor${C_RST}  ${C_DIM}(like ff cpu \"text\")${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Quick Module Editor${C_RST}  ${C_DIM}(Toggle On/Off or Set Text)${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     local i=0
     for ((i=start; i<=end; i++)); do
@@ -8698,16 +9031,24 @@ tui_quick_module() {
       local vl="${qval[$i]}"
       local mark="${C_DIM}[ ]${C_RST}"
       [ "$st" -eq 1 ] && mark="${C_GREEN_B}[✓]${C_RST}"
-      local pad_n=$(( 11 - ${#nm} ))
+      local pad_n=$(( 14 - ${#nm} ))
       [ "$pad_n" -lt 1 ] && pad_n=1
       local sp=""
       printf -v sp '%*s' "$pad_n" ""
       local vdisp="${C_DIM}(auto-detect)${C_RST}"
+      case "$nm" in
+        title)        vdisp="${C_DIM}(user@host header)${C_RST}" ;;
+        separator)    vdisp="${C_DIM}(--- underline)${C_RST}" ;;
+        os)           vdisp="${C_DIM}(OS name - auto)${C_RST}" ;;
+        terminalfont) vdisp="${C_DIM}(Terminal Font)${C_RST}" ;;
+        colors)       vdisp="${C_DIM}(color palette blocks)${C_RST}" ;;
+        break)        vdisp="${C_DIM}(blank spacer line)${C_RST}" ;;
+      esac
       if [ "$st" -eq 0 ]; then
-        vdisp="${C_DIM}(hidden)${C_RST}"
+        vdisp="${C_DIM}(hidden / removed)${C_RST}"
       elif [ -n "$vl" ]; then
         local vcut="$vl"
-        [ "${#vcut}" -gt 28 ] && vcut="${vcut:0:25}..."
+        [ "${#vcut}" -gt 26 ] && vcut="${vcut:0:23}..."
         vdisp="${C_YELLOW_B}\"${vcut}\"${C_RST}"
       fi
       _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
@@ -8721,7 +9062,7 @@ tui_quick_module() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Set Text  [r] Auto  [t/Space] Toggle  [v] Preview  [z] Undo  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Space/t/x] Toggle/Remove  [Enter] Text  [c] Clear All (Logo-Only)  [d] Defaults  [v] View  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -8730,7 +9071,13 @@ tui_quick_module() {
     if [ "$_KEY" = "MOUSE_CLICK" ]; then
       if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
         case "$_HIT_MATCH" in
-          row:*) sel="${_HIT_MATCH#row:}"; _KEY="ENTER" ;;
+          row:*)
+            local crow="${_HIT_MATCH#row:}"
+            if [ "$crow" -eq "$sel" ]; then
+              _KEY="SPACE"
+            else
+              sel="$crow"; continue
+            fi ;;
         esac
       else
         continue
@@ -8740,16 +9087,29 @@ tui_quick_module() {
       RESIZE) continue ;;
       UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + total) % total )) ;;
       DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % total )) ;;
+      PGUP) sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
+      PGDN) sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)) ;;
       HOME|g) sel=0 ;;
       END|G)  sel=$((total - 1)) ;;
       ENTER|e|E)
         _cursor_show
         local em="${qmods[$sel]}" et=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom text for '${em}' (or 'auto' / 'off'): ")" et </dev/tty
-        if [ -n "$et" ]; then
-          quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
-          toast="Set ${em} -> ${et}"
+        if [ "$em" = "separator" ] || [ "$em" = "colors" ] || [ "$em" = "break" ]; then
+          if [ "${qstate[$sel]}" -eq 1 ]; then
+            quick_module_cmd "$em" off >/dev/null 2>&1 || true
+            toast="Removed module: ${em}"
+          else
+            quick_module_cmd "$em" on >/dev/null 2>&1 || true
+            toast="Added module: ${em}"
+          fi
           dirty=1
+        else
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom text for '${em}' (or 'auto' to reset, 'off' to remove): ")" et </dev/tty
+          if [ -n "$et" ]; then
+            quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
+            toast="Updated ${em} -> ${et}"
+            dirty=1
+          fi
         fi
         printf '\033[2J\033[H' ;;
       r|R)
@@ -8761,11 +9121,24 @@ tui_quick_module() {
         local tm="${qmods[$sel]}"
         if [ "${qstate[$sel]}" -eq 1 ]; then
           quick_module_cmd "$tm" off >/dev/null 2>&1 || true
-          toast="Hidden module: ${tm}"
+          toast="Removed module: ${tm}"
         else
           quick_module_cmd "$tm" on >/dev/null 2>&1 || true
           toast="Enabled module: ${tm}"
         fi
+        dirty=1 ;;
+      x|X|DELETE|BACKSPACE)
+        local xm="${qmods[$sel]}"
+        quick_module_cmd "$xm" off >/dev/null 2>&1 || true
+        toast="Removed module: ${xm}"
+        dirty=1 ;;
+      c|C)
+        clear_all_modules >/dev/null 2>&1 || true
+        toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
+        dirty=1 ;;
+      d|D|0)
+        apply_preset default >/dev/null 2>&1 || true
+        toast="Restored default modules"
         dirty=1 ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
       z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
@@ -9439,6 +9812,12 @@ main() {
       fi ;;
     color)
       case "${2:-}" in
+        off|hide|disable|remove|rm|none)
+          remove_module colors ;;
+        on|show|enable|add)
+          add_module colors ;;
+        toggle)
+          toggle_module colors ;;
         list)
           cols=$(get_colors)
           echo "Current logo color overrides:"
@@ -9457,7 +9836,7 @@ main() {
                 search_colors "$3" ;;
         reset) reset_colors ;;
         *)
-          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color theme <name>"; echo "       fastfetch-config color list"; echo "       fastfetch-config color reset"; exit 1; }
+          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color off|on|toggle  (hide/show color blocks)"; echo "       fastfetch-config color theme <name>"; echo "       fastfetch-config color list"; echo "       fastfetch-config color reset"; exit 1; }
           set_color "$2" "$3" ;;
       esac ;;
     display)
@@ -9548,7 +9927,15 @@ main() {
         done <<< "$cols"
       fi
       echo "Modules: $(list_modules | tr '\n' ' ')" ;;
-    stats|info) show_stats ;;
+    stats) show_stats ;;
+    info)
+      case "${2:-}" in
+        off|hide|disable|remove|rm|none|clear) clear_all_modules ;;
+        on|show|enable|default|reset|restore)  apply_preset default ;;
+        *) show_stats ;;
+      esac ;;
+    logo-only|logoonly|player|clear-info|noinfo|no-info)
+      clear_all_modules ;;
     clean)
       days="${2:-30}"
       is_numeric "$days" || { echo "Error: days must be a positive integer"; exit 1; }
@@ -9561,13 +9948,17 @@ main() {
     undo) undo_last ;;
     edit) edit_config ;;
     preview) fastfetch --config "$CONFIG_FILE" ;;
-    module|var|variable)
+    module|var|variable|modules)
       case "${2:-}" in
         list|"") echo "Current modules:"; list_modules ;;
-        add)     [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module add <name>"; exit 1; }
-                 add_module "$3" ;;
-        remove|rm) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module remove <name>"; exit 1; }
-                   remove_module "$3" ;;
+        clear|none|empty|off)
+          clear_all_modules ;;
+        add)
+          [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module add <name>"; exit 1; }
+          shift 2; add_module "$*" ;;
+        remove|rm|hide)
+          [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module remove <name|all>"; exit 1; }
+          shift 2; remove_module "$*" ;;
         move|mv|reorder)
           [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: fastfetch-config module move <name> <position>"; exit 1; }
           is_numeric "$4" || { echo "Error: position must be a positive integer"; exit 1; }
@@ -9582,26 +9973,22 @@ main() {
                echo "Easy-set complete: $3 -> $4" ;;
         reset)
           if [ "${3:-}" = "all" ]; then
-            for m in title separator os host kernel uptime packages shell de wm cpu memory swap gpu disk locale break colors; do
-              [ "$(module_exists "$m")" -gt 0 ] && reset_module "$m"
-            done; echo "All modules reset to default"
+            apply_preset default
           elif [ -n "${3:-}" ]; then
-            reset_module "$3"
+            shift 2; reset_module "$*"
           else echo "Usage: fastfetch-config module reset <all|module-name>"; fi ;;
         show|get) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module show <name>"; exit 1; }
-                  show_module "$3" ;;
+                  shift 2; show_module "$*" ;;
         toggle)  [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module toggle <name>"; exit 1; }
-                 toggle_module "$3" ;;
-        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: fastfetch-config module [list|add|remove|toggle|move|set|eset|show|reset]"; exit 1 ;;
+                 shift 2; toggle_module "$*" ;;
+        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: fastfetch-config module [list|add|remove|clear|toggle|move|set|eset|show|reset]"; exit 1 ;;
       esac ;;
     reset)
       if [ -n "${2:-}" ]; then
         if [ "$2" = "all" ]; then
-          for m in title separator os host kernel uptime packages shell de wm cpu memory swap gpu disk locale break colors; do
-            [ "$(module_exists "$m")" -gt 0 ] && reset_module "$m"
-          done; echo "All modules reset to default"
+          apply_preset default
         else
-          reset_module "$2"
+          shift; reset_module "$*"
         fi
       else reset_config; fi ;;
     backup)
@@ -9644,6 +10031,10 @@ main() {
         local _qmod=""
         if _qmod=$(_canonical_module "$1"); then
           shift
+          quick_module_cmd "$_qmod" "$@"
+          return $?
+        elif [ -n "${2:-}" ] && _qmod=$(_canonical_module "$1 $2"); then
+          shift 2
           quick_module_cmd "$_qmod" "$@"
           return $?
         fi
