@@ -7,10 +7,13 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 ## What it can do
 
 - Set the logo to a built-in ASCII art, a custom text file, an image (PNG, JPG, WebP, AVIF, HEIC, JXL, SVG, BMP, TIFF, ICO, etc.), an animated GIF/WebP/APNG, or a video of any length (MP4, WebM, MKV, MOV, AVI, etc.). Drop any of them straight into `~/.config/fastfetch/logos/` and pick them by name (extension optional), just like an ordinary `.txt` or `.png`.
-- Render media with native Kitty graphics (`kitty-icat`, `kitty-direct`, `kitty`) automatically whenever you run `ff` in Kitty, Ghostty, WezTerm, Konsole, or Warp, or with `chafa` in any other terminal. Animated GIFs, animated WebPs, and videos of any length play right inside the Fastfetch logo area on plain `ff`, and `ff --audio` plays the video's audio along with it.
+- Render media with native Kitty graphics automatically whenever you run `ff` in Kitty, Ghostty, WezTerm, Konsole, or Warp, or with `chafa` in any other terminal. Videos play right inside the Fastfetch logo area at up to 60fps in Kitty-compatible terminals (use `ff --fps <N>` to pick a target FPS), and `ff --audio` plays the video's audio in sync.
+- Grab any YouTube video with `ff youtube <url>`: downloads the video into `~/.config/fastfetch/logos/`, sets your OS name to the video's title, and sets your logo to the video.
+- Quick-edit any module with a single command: `ff cpu "butt"`, `ff gpu "RTX 9090"`, `ff ram "64TB"`, `ff host "toaster"`, plus `auto`, `off`, and `on` (e.g. `ff cpu auto` restores real detection).
+- Built-in `fetch` (`areofyl/fetch` 3D spinning logos) and `neofetch` config support: run `fetch tui` or `fetch gallery` to preview logos spinning live in 3D and edit `~/.config/fetch/config` & `~/.config/fetch/logo.txt`, and run `neofetch tui` or `neofetch gallery` (or `neofetch cpu "butt"`) to edit `~/.config/neofetch/config.conf` directly (plain `fetch` and `neofetch` still run your real installed binaries transparently).
 - Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
 - Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
-- Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
+- Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `pfetch`, `neofetch`, `hardware`, `server`, `full`).
 - Recolor the logo by slot, with 175+ named colors (plus hex, ANSI codes, 24-bit swatches, and 12 themes like `nord`, `catppuccin`, `dracula`, `gruvbox`, `tokyonight`, `everforest`, `kanagawa`).
 - Tweak display separators, key colors, compact mode, and save/load full named config profiles.
 - Back up, diff, undo, edit, export, import, benchmark (`ff bench`), auto-repair (`ff doctor --fix`), and reset the config (even with JSONC comments).
@@ -26,7 +29,8 @@ Works best on Arch Linux and Arch-based distros (CachyOS, EndeavourOS, and frien
 - bash
 - fastfetch
 - jq
-- for image/GIF/video logos: chafa, ImageMagick, and ffmpeg (for mp4/webm/mkv videos)
+- for image/GIF/video logos: chafa, ImageMagick, ffmpeg (videos), and python3 (60fps Kitty video streaming)
+- optional: `yt-dlp` for `ff youtube <url>`
 
 The installer tries to grab whatever's missing with your package manager (including Nix on NixOS). If it can't tell what distro you're on, it tells you what to install by hand.
 
@@ -42,7 +46,7 @@ Testing (newest code, might be broken):
 curl -fsSL https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main/install-ff-testing.sh | bash
 ```
 
-The installer drops two things in `~/.local/bin`: `fastfetch-config` and a tiny `ff` wrapper. It writes a default config to `~/.config/fastfetch/config.jsonc`, puts some ASCII logos in `~/.config/fastfetch/logos`, and adds `~/.local/bin` to your PATH in your shell rc.
+The installer drops `fastfetch-config`, `ff`, `fetch`, and `neofetch` into `~/.local/bin`. It writes a default config to `~/.config/fastfetch/config.jsonc`, puts some ASCII logos in `~/.config/fastfetch/logos`, and adds `~/.local/bin` to your PATH in your shell rc.
 
 One note: if you already have a config, the installer backs it up to `~/.config/fastfetch/backups/` before writing the default. To keep your current config untouched, pass `-nodelete`:
 ```
@@ -66,10 +70,21 @@ ff logo arch             # use a built-in logo
 ff logo random           # roll a random built-in logo
 ff logo ~/pic.webp       # use any image (png/jpg/webp/avif/heic/svg/...)
 ff logo ~/anim.gif       # put an animated GIF in the logo area (just run `ff`)
-ff video ~/clip.mp4      # put a video of any length in the logo area (mp4/webm/mkv/mov)
+ff video ~/clip.mp4      # put a video of any length in the logo area (up to 60fps in Kitty)
+ff youtube <url>         # download a YouTube video as your logo & set OS name to its title
 ff --audio               # run fastfetch and play audio along with your video logo
+ff --fps 60              # pick a target video FPS (up to 60 in Kitty)
 ff --static              # render a GIF/video logo as a single static frame
 ff logo myclip           # pick any file in ~/.config/fastfetch/logos/ (extension optional)
+ff cpu "butt"            # quick-set any module output (gpu, ram, host, kernel, shell, ...)
+ff cpu auto              # restore real detection for a module (or `off` / `on`)
+fetch tui                # edit ~/.config/fetch/config (areofyl/fetch 3D spinning logos)
+fetch gallery            # browse 500+ logos, live-preview them spinning in 3D & apply!
+fetch speed 2.0          # tweak 3D spin speed, axis, size, depth, colors, or custom fields
+neofetch tui             # edit ~/.config/neofetch/config.conf directly
+neofetch gallery         # browse/preview logos & set ascii_distro in config.conf
+neofetch cpu "butt"      # quick-edit print_info() in ~/.config/neofetch/config.conf
+ff neofetch import       # import ~/.config/neofetch/config.conf into Fastfetch (ff)
 ff kitty on              # enable native Kitty image rendering
 ff logo fit              # re-fit the logo to this terminal
 ff logo position top     # move logo to left, top, or right
@@ -103,12 +118,12 @@ ff gallery               # browse built-in & custom logos (arrow keys + search)
 - Your logos: `~/.config/fastfetch/logos`
 - Backups: `~/.config/fastfetch/backups`
 - Profiles: `~/.config/fastfetch/profiles`
-- Commands: `~/.local/bin/fastfetch-config` and `~/.local/bin/ff`
+- Commands: `~/.local/bin/fastfetch-config`, `~/.local/bin/ff`, `~/.local/bin/fetch`, and `~/.local/bin/neofetch`
 
 ## Uninstall
 
 ```
-rm -f ~/.local/bin/fastfetch-config ~/.local/bin/ff
+rm -f ~/.local/bin/fastfetch-config ~/.local/bin/ff ~/.local/bin/fetch ~/.local/bin/neofetch
 rm -rf ~/.config/fastfetch
 ```
 
