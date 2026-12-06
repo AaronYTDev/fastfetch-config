@@ -13250,10 +13250,34 @@ tui_menu() {
         sel=13
         respects=$(( respects + 1 ))
         case "$respects" in
-          1) toast="F's in the chat. Respects paid to fastfetch-config. [o7]" ;;
-          2) toast="F's in the chat (x2). Another salute to fastfetch-config!" ;;
-          3) toast="Respects paid x3. The terminal salutes you, soldier. o7" ;;
-          *) toast="F's in the chat (x${respects}). Maximum respect achieved!" ;;
+          1)   toast="F's in the chat. Respects paid to fastfetch-config. [o7]" ;;
+          2)   toast="F's in the chat (x2). Double salute to fastfetch-config!" ;;
+          3)   toast="Respects paid x3. The terminal salutes you, soldier. o7" ;;
+          4)   toast="x4 Respects! Your F key is starting to warm up." ;;
+          5)   toast="x5 Combo! Even fastfetch stopped fetching to watch." ;;
+          6)   toast="x6 Respects! Neofetch just shed a single ASCII tear." ;;
+          7)   toast="x7 Respects! Your F keycap is sweating right now." ;;
+          8)   toast="x8 Respects! Pressing F faster than bash can read keys." ;;
+          9)   toast="x9 Respects! The Linux kernel sends its warmest regards." ;;
+          10)  toast="x10 MEGA RESPECT! Unlocking phantom salute posture. [o7]" ;;
+          12)  toast="x12! That switch is rated for 50M clicks, keep going." ;;
+          15)  toast="x15! Honor level: Legend. Your CPU clock just boosted." ;;
+          20)  toast="x20 RESPECTS! F key durability dropping to 42%..." ;;
+          25)  toast="x25! At this point you are paying rent, not respects." ;;
+          30)  toast="x30! Call of Duty devs just called to say chill out." ;;
+          40)  toast="x40! Even /dev/null is completely full of your F's." ;;
+          50)  toast="x50 ULTRA RESPECT! You officially own the F key. o7" ;;
+          69)  toast="x69! Nice. Most respectful terminal in the galaxy." ;;
+          100) toast="x100 RESPECTS! Hall of Fame unlocked. Take a bow, legend!" ;;
+          *)
+            case $(( respects % 6 )) in
+              0) toast="x${respects} F's in the chat! Respect multiplier rising!" ;;
+              1) toast="x${respects} Respects! Your F key is working overtime." ;;
+              2) toast="x${respects} Salutes! Terminal honor +100. [o7]" ;;
+              3) toast="x${respects} F's! Every pixel on screen respects the hustle." ;;
+              4) toast="x${respects} Combos! Wait, do you ever stop pressing F?" ;;
+              5) toast="x${respects} Respects! System logs are just FFFFFFFFF." ;;
+            esac ;;
         esac ;;
       0|q|Q|ESC)
         _alt_leave; _cursor_show
