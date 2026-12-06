@@ -30,7 +30,9 @@ detect_distro() {
       OS_VERSION=$(sw_vers -productVersion 2>/dev/null || echo "")
       ;;
     *)
-      if [ -f /etc/os-release ]; then
+      if [ -f /etc/NIXOS ]; then
+        DISTRO="nixos"
+      elif [ -f /etc/os-release ]; then
         . /etc/os-release
         DISTRO="${ID:-unknown}"
       elif command -v lsb_release &>/dev/null; then
@@ -47,9 +49,127 @@ detect_distro() {
   fi
 }
 
+print_nixos_declarative_hint() {
+  local pkgs=("$@")
+  [ ${#pkgs[@]} -eq 0 ] && pkgs=(fastfetch jq chafa imagemagick)
+  echo ""
+  info "NixOS declarative config snippet (/etc/nixos/configuration.nix):"
+  echo "    environment.systemPackages = with pkgs; [ ${pkgs[*]} ];"
+  echo "    environment.localBinInPath = true;"
+  echo ""
+  info "Or with Home Manager (home.nix):"
+  echo "    home.packages = with pkgs; [ ${pkgs[*]} ];"
+  echo "    home.sessionPath = [ \"\$HOME/.local/bin\" ];"
+  echo ""
+  info "Or try everything in a temporary shell:"
+  echo "    nix-shell -p ${pkgs[*]}"
+  echo ""
+}
+
+_refresh_nix_path() {
+  local u="${USER:-$(id -un 2>/dev/null || echo "")}"
+  local p
+  for p in "$HOME/.nix-profile/bin" "/etc/profiles/per-user/$u/bin" "/run/current-system/sw/bin"; do
+    if [ -d "$p" ]; then
+      case ":${PATH}:" in
+        *":$p:"*) ;;
+        *) export PATH="$p:$PATH" ;;
+      esac
+    fi
+  done
+  hash -r 2>/dev/null || true
+}
+
+_nixos_collect_missing() {
+  NIX_MISSING=()
+  command -v fastfetch &>/dev/null || NIX_MISSING+=(fastfetch)
+  command -v jq &>/dev/null || NIX_MISSING+=(jq)
+  command -v chafa &>/dev/null || NIX_MISSING+=(chafa)
+  if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
+    NIX_MISSING+=(imagemagick)
+  fi
+}
+
+install_deps_nixos() {
+  _refresh_nix_path
+  _nixos_collect_missing
+  if [ ${#NIX_MISSING[@]} -eq 0 ]; then
+    ok "Dependencies ready"
+    return 0
+  fi
+
+  if [[ " $* " == *" -nix-declarative "* ]] || [[ " $* " == *" --nix-declarative "* ]]; then
+    warn "Skipping imperative Nix install (-nix-declarative). Add these packages to your NixOS config:"
+    print_nixos_declarative_hint "${NIX_MISSING[@]}"
+    return 0
+  fi
+
+  info "Installing missing NixOS dependencies: ${NIX_MISSING[*]}"
+
+  # Method 1: modern `nix profile` (skip if user has a legacy nix-env manifest that conflicts with nix profile)
+  if command -v nix &>/dev/null && [ ! -e "${HOME}/.nix-profile/manifest.nix" ]; then
+    local refs=()
+    local p
+    for p in "${NIX_MISSING[@]}"; do
+      refs+=("nixpkgs#${p}")
+    done
+    info "Running: nix profile install ${refs[*]}"
+    if nix --extra-experimental-features "nix-command flakes" profile install "${refs[@]}" \
+      || nix --extra-experimental-features "nix-command flakes" profile add "${refs[@]}"; then
+      _refresh_nix_path
+      _nixos_collect_missing
+    else
+      warn "'nix profile' did not succeed - trying nix-env fallback..."
+    fi
+  fi
+
+  # Method 2: classic `nix-env -iA` (handles legacy nix-env profiles and channel-based NixOS installs)
+  if [ ${#NIX_MISSING[@]} -gt 0 ] && command -v nix-env &>/dev/null; then
+    local prefix=""
+    if command -v nix-instantiate &>/dev/null; then
+      if nix-instantiate --eval -E '<nixos>' &>/dev/null; then
+        prefix="nixos"
+      elif nix-instantiate --eval -E '<nixpkgs>' &>/dev/null; then
+        prefix="nixpkgs"
+      fi
+    fi
+
+    if [ -n "$prefix" ]; then
+      local attrs=()
+      local p
+      for p in "${NIX_MISSING[@]}"; do
+        attrs+=("${prefix}.${p}")
+      done
+      info "Running: nix-env -iA ${attrs[*]}"
+      nix-env -iA "${attrs[@]}" || true
+    else
+      info "No local nix channel found - installing via nixos-unstable tarball..."
+      nix-env -f https://github.com/NixOS/nixpkgs/archive/nixos-unstable.tar.gz -iA "${NIX_MISSING[@]}" || true
+    fi
+    _refresh_nix_path
+    _nixos_collect_missing
+  fi
+
+  if [ ${#NIX_MISSING[@]} -eq 0 ]; then
+    ok "Dependencies ready (installed into your Nix user profile)"
+    return 0
+  fi
+
+  warn "Could not auto-install some NixOS dependencies: ${NIX_MISSING[*]}"
+  print_nixos_declarative_hint "${NIX_MISSING[@]}"
+  if ! command -v jq &>/dev/null; then
+    warn "Continuing script install so 'ff' is ready as soon as you rebuild or enter a nix-shell."
+  fi
+}
+
 # ── Install deps ────────────────────────────────────────────
 install_deps() {
   echo -e "${CYAN}::${NC} Checking dependencies..."
+  if [ "${DISTRO:-}" = "nixos" ]; then
+    install_deps_nixos "$@"
+    return 0
+  fi
+
   local pkgs=""
   command -v jq &>/dev/null || pkgs="$pkgs jq"
   command -v chafa &>/dev/null || pkgs="$pkgs chafa"
@@ -91,6 +211,10 @@ install_deps() {
         die "No macOS package manager found. Install Homebrew first: https://brew.sh"
       fi ;;
     *)
+      if command -v nix &>/dev/null || command -v nix-env &>/dev/null; then
+        install_deps_nixos "$@"
+        return 0
+      fi
       warn "Unknown distro '${DISTRO}' - install jq, chafa, and imagemagick manually" ;;
   esac
   need_cmd jq
@@ -386,7 +510,14 @@ _cursor_show() {
 }
 
 die() { _cursor_show; echo -e "${C_RED}::${C_RST} $1" >&2; exit 1; }
-need_jq() { command -v jq &>/dev/null || die "jq is required - install it with your package manager"; }
+need_jq() {
+  if ! command -v jq &>/dev/null; then
+    if [ -f /etc/NIXOS ]; then
+      die "jq is required - run 'ff doctor --fix' or 'nix profile install nixpkgs#jq'"
+    fi
+    die "jq is required - install it with your package manager"
+  fi
+}
 
 # Expand ~/ and strip surrounding quotes (for drag-and-drop paths)
 _expand_path() {
@@ -1952,17 +2083,78 @@ bench_fastfetch() {
 }
 
 # ── Doctor (with --fix auto-repair) ─────────────────────────
+_doctor_nix_install() {
+  local pkgs=("$@")
+  [ ${#pkgs[@]} -eq 0 ] && return 0
+  if command -v nix &>/dev/null && [ ! -e "${HOME}/.nix-profile/manifest.nix" ]; then
+    local refs=() p
+    for p in "${pkgs[@]}"; do refs+=("nixpkgs#${p}"); done
+    echo "  [INFO] Installing via nix profile: ${refs[*]}"
+    if nix --extra-experimental-features "nix-command flakes" profile install "${refs[@]}" \
+      || nix --extra-experimental-features "nix-command flakes" profile add "${refs[@]}"; then
+      hash -r 2>/dev/null || true
+      return 0
+    fi
+  fi
+  if command -v nix-env &>/dev/null; then
+    local prefix="" p
+    if command -v nix-instantiate &>/dev/null; then
+      if nix-instantiate --eval -E '<nixos>' &>/dev/null; then prefix="nixos"
+      elif nix-instantiate --eval -E '<nixpkgs>' &>/dev/null; then prefix="nixpkgs"; fi
+    fi
+    if [ -n "$prefix" ]; then
+      local attrs=()
+      for p in "${pkgs[@]}"; do attrs+=("${prefix}.${p}"); done
+      echo "  [INFO] Installing via nix-env: ${attrs[*]}"
+      nix-env -iA "${attrs[@]}" && { hash -r 2>/dev/null || true; return 0; }
+    else
+      nix-env -f https://github.com/NixOS/nixpkgs/archive/nixos-unstable.tar.gz -iA "${pkgs[@]}" \
+        && { hash -r 2>/dev/null || true; return 0; }
+    fi
+  fi
+  return 1
+}
+
 doctor() {
   local autofix=0
   [ "${1:-}" = "--fix" ] || [ "${1:-}" = "fix" ] && autofix=1
   echo "Checking fastfetch-config setup..."
   local issues=0
+  local nix_missing=()
+
+  if [ -f /etc/NIXOS ] && [ "$autofix" -eq 1 ]; then
+    command -v jq &>/dev/null || nix_missing+=(jq)
+    command -v fastfetch &>/dev/null || nix_missing+=(fastfetch)
+    command -v chafa &>/dev/null || nix_missing+=(chafa)
+    if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
+      nix_missing+=(imagemagick)
+    fi
+    if [ ${#nix_missing[@]} -gt 0 ]; then
+      if _doctor_nix_install "${nix_missing[@]}"; then
+        echo "  [FIXED] Installed NixOS deps: ${nix_missing[*]}"
+      else
+        echo "  [WARN] Could not auto-install NixOS deps: ${nix_missing[*]}"
+      fi
+    fi
+    nix_missing=()
+  fi
+
   command -v jq &>/dev/null && echo "  [OK] jq found ($(jq --version 2>/dev/null || echo 'ok'))" \
-    || { echo "  [FAIL] jq not found"; issues=$((issues+1)); }
+    || { echo "  [FAIL] jq not found"; issues=$((issues+1)); nix_missing+=(jq); }
   command -v fastfetch &>/dev/null && echo "  [OK] fastfetch found ($(fastfetch --version 2>/dev/null | head -n 1 || echo 'ok'))" \
-    || { echo "  [FAIL] fastfetch not found"; issues=$((issues+1)); }
+    || { echo "  [FAIL] fastfetch not found"; issues=$((issues+1)); nix_missing+=(fastfetch); }
   command -v chafa &>/dev/null && echo "  [OK] chafa found (image rendering ready)" \
-    || echo "  [WARN] chafa not found (optional, needed for non-Kitty image logos)"
+    || { echo "  [WARN] chafa not found (optional, needed for non-Kitty image logos)"; nix_missing+=(chafa); }
+  if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
+    echo "  [WARN] imagemagick not found (optional, used for image logo conversion)"
+    nix_missing+=(imagemagick)
+  else
+    echo "  [OK] imagemagick found"
+  fi
+  if [ -f /etc/NIXOS ] && [ ${#nix_missing[@]} -gt 0 ]; then
+    echo "  [HINT] On NixOS: run 'ff doctor --fix' to install via nix profile, or add to configuration.nix:"
+    echo "         environment.systemPackages = with pkgs; [ ${nix_missing[*]} ];"
+  fi
   if in_kitty; then
     echo "  [OK] Terminal graphics: Kitty protocol detected (native images supported)"
   elif [ "${TERM_PROGRAM:-}" = "WezTerm" ] || [ "${TERM_PROGRAM:-}" = "ghostty" ] || [ "${TERM_PROGRAM:-}" = "iTerm.app" ]; then
@@ -1972,7 +2164,12 @@ doctor() {
   fi
   case ":${PATH}:" in
     *":${HOME}/.local/bin:"*) echo "  [OK] ~/.local/bin is in PATH" ;;
-    *) echo "  [WARN] ~/.local/bin is not in PATH (add it to your shell rc)" ;;
+    *)
+      if [ -f /etc/NIXOS ]; then
+        echo "  [WARN] ~/.local/bin is not in PATH (set 'environment.localBinInPath = true;' in configuration.nix or 'home.sessionPath = [ \"\$HOME/.local/bin\" ];' in home.nix)"
+      else
+        echo "  [WARN] ~/.local/bin is not in PATH (add it to your shell rc)"
+      fi ;;
   esac
   if [ -f "$CONFIG_FILE" ]; then
     if jq_read . "$CONFIG_FILE" &>/dev/null; then
@@ -3793,6 +3990,22 @@ setup_path() {
   RC_FILE="$HOME/$shell_rc"
   local rc_file="$RC_FILE"
   mkdir -p "$(dirname "$rc_file")"
+
+  # Handle read-only or /nix/store-managed shell rc files (common on NixOS with Home Manager)
+  local rc_target=""
+  [ -L "$rc_file" ] && rc_target=$(readlink -f "$rc_file" 2>/dev/null || readlink "$rc_file" 2>/dev/null || echo "")
+  if [[ "$rc_target" == /nix/store/* ]] || { { [ -e "$rc_file" ] || [ -L "$rc_file" ]; } && [ ! -w "$rc_file" ]; }; then
+    if case ":${PATH}:" in *":${HOME}/.local/bin:"*) true ;; *) false ;; esac \
+      || grep -q '\.local/bin' "$rc_file" 2>/dev/null; then
+      ok "PATH already includes ~/.local/bin (managed by Nix/Home Manager)"
+    else
+      warn "$shell_rc is read-only (managed by NixOS/Home Manager)"
+      info "Add ~/.local/bin to PATH in configuration.nix:  environment.localBinInPath = true;"
+      info "Or in Home Manager (home.nix):                home.sessionPath = [ \"\$HOME/.local/bin\" ];"
+    fi
+    return 0
+  fi
+
   [ ! -f "$rc_file" ] && touch "$rc_file"
 
   if [ "$shell_name" = "fish" ]; then
@@ -3825,7 +4038,7 @@ echo -e "${CYAN}╚════════════════════�
 echo ""
 
 detect_distro
-install_deps
+install_deps "$@"
 install_scripts
 setup_config "$@"
 

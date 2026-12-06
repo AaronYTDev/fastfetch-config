@@ -19,7 +19,7 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 
 ## Support (or lack of it)
 
-Works best on Arch Linux and Arch-based distros (CachyOS, EndeavourOS, and friends), but should work anywhere bash, jq, and fastfetch do. On NixOS you need to install the dependencies yourself. (Can confirm, as I, aaronYTDev, used to use NixOS.) There's experimental macOS support that might be rough around the edges.
+Works best on Arch Linux and Arch-based distros (CachyOS, EndeavourOS, and friends), plus NixOS, Debian/Ubuntu, Fedora, openSUSE, Void, Alpine, Gentoo, and experimental macOS (Homebrew/MacPorts). On NixOS the installer now grabs missing deps (`fastfetch`, `jq`, `chafa`, `imagemagick`) automatically via `nix profile` or `nix-env`, and won't choke on read-only Home Manager shell rc files.
 
 ## Requirements
 
@@ -28,7 +28,7 @@ Works best on Arch Linux and Arch-based distros (CachyOS, EndeavourOS, and frien
 - jq
 - for image logos: chafa and, if you want the installer to convert images, ImageMagick
 
-The installer tries to grab whatever's missing with your package manager. If it can't tell what distro you're on, it tells you what to install by hand.
+The installer tries to grab whatever's missing with your package manager (including Nix on NixOS). If it can't tell what distro you're on, it tells you what to install by hand.
 
 ## Install
 
@@ -47,6 +47,11 @@ The installer drops two things in `~/.local/bin`: `fastfetch-config` and a tiny 
 One note: if you already have a config, the installer backs it up to `~/.config/fastfetch/backups/` before writing the default. To keep your current config untouched, pass `-nodelete`:
 ```
 curl -fsSL https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main/install-ff.sh | bash -s -- -nodelete
+```
+
+On NixOS, if you'd rather keep packages declarative in `configuration.nix` or `home.nix` instead of using `nix profile` / `nix-env`, pass `-nix-declarative` to skip imperative installs and print the exact Nix snippet:
+```
+curl -fsSL https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main/install-ff.sh | bash -s -- -nix-declarative
 ```
 
 Open a new shell (or `source ~/.bashrc`) and you're good.
