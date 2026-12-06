@@ -1855,7 +1855,7 @@ FF_AUDIO_VOL=100
 auto_fit_and_run() {
   local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled="" play_src="" resolved=""
   local force_static=0 force_chafa=0 play_audio=0 req_fps=0 has_logo_override=0 skip_next=""
-  local run_fx="" run_game="" run_interact=0
+  local run_fx="" run_game="" run_interact=0 clean_display="${FF_CLEAN_DISPLAY:-0}"
   local -a pass_args=()
   local arg=""
   for arg in "$@"; do
@@ -1885,6 +1885,7 @@ auto_fit_and_run() {
       --audio)  play_audio=1 ;;
       --once|--no-loop) FF_VIDEO_LOOP=0 ;;
       --loop)   FF_VIDEO_LOOP=1 ;;
+      --clean|--no-controls) clean_display=1 ;;
       --fps)    skip_next="fps" ;;
       --fps=*)  is_numeric "${arg#--fps=}" && req_fps="${arg#--fps=}" ;;
       --volume|--vol) skip_next="vol" ;;
@@ -1908,6 +1909,7 @@ auto_fit_and_run() {
       --glitch) run_fx="glitch" ;;
       --fire) run_fx="fire" ;;
       --wave) run_fx="wave" ;;
+      --canvas) run_fx="canvas" ;;
       --game|--play) skip_next="game" ;;
       --game=*|--play=*) run_game="${arg#*=}" ;;
       --doom|--raycaster) run_game="doom" ;;
@@ -1930,19 +1932,19 @@ auto_fit_and_run() {
 
   if [ -t 1 ] && [ -t 0 ]; then
     if [ "$run_interact" -eq 1 ]; then
-      run_ff_interact
+      FF_CLEAN_DISPLAY="$clean_display" run_ff_interact
       return $?
     elif [ -n "$run_game" ]; then
       run_ff_game "$run_game"
       return $?
     elif [ -n "$run_fx" ]; then
-      run_ff_fx "$run_fx"
+      FF_CLEAN_DISPLAY="$clean_display" run_ff_fx "$run_fx"
       return $?
     elif [ "$force_static" -eq 0 ] && [ -s "$ACTIVE_FX_FILE" ]; then
       local saved_fx=""
       IFS= read -r saved_fx < "$ACTIVE_FX_FILE" 2>/dev/null || saved_fx=""
       if [ -n "$saved_fx" ] && [ "$saved_fx" != "off" ] && [ "$saved_fx" != "none" ]; then
-        FF_FROM_ACTIVE_FX=1 run_ff_fx "$saved_fx"
+        FF_FROM_ACTIVE_FX=1 FF_CLEAN_DISPLAY=1 run_ff_fx "$saved_fx"
         return $?
       fi
     fi
@@ -7698,9 +7700,18 @@ def format_info_line(txt, max_w, is_sel=False, ptr=""):
         return f"{ptr}{hl}\x1b[2;36m{txt}\x1b[0m"
     return f"{ptr}{hl}{title_c_ansi}{txt}\x1b[0m"
 
+clean_mode = (os.environ.get("FF_CLEAN_DISPLAY") == "1") or (category == "clean")
+body_top = 1 if clean_mode else 3
+
 def finish_frame(out, drawn_body_rows, rows, footer_str, toast_str=None):
+    start_row = body_top + drawn_body_rows
+    if clean_mode:
+        for ry in range(start_row, rows + 1):
+            out.append(f"\x1b[{ry};1H\x1b[K")
+        out.append("\x1b[0m\x1b[?2026l")
+        write_tty("".join(out))
+        return
     # Explicitly clear every remaining row down to rows-1 so old text never bleeds through
-    start_row = 3 + drawn_body_rows
     end_row = (rows - 1) if toast_str is not None else rows
     for ry in range(start_row, end_row):
         out.append(f"\x1b[{ry};1H\x1b[K")
@@ -7782,7 +7793,7 @@ logo_c1_ansi = parse_color_ansi(_col_parts[0], "\x1b[1;36m")
 key_c_ansi = parse_color_ansi(_col_parts[1], logo_c1_ansi)
 title_c_ansi = parse_color_ansi(_col_parts[2], "\x1b[1;32m")
 
-persist_fx_route = (category == "interact") or (os.environ.get("FF_FROM_ACTIVE_FX") == "1")
+persist_fx_route = (not clean_mode) and ((category == "interact") or (os.environ.get("FF_FROM_ACTIVE_FX") == "1"))
 fx_prefs_file = os.path.join(os.path.dirname(cfg_file), ".fx_prefs.json")
 
 def load_fx_prefs():
@@ -7925,48 +7936,49 @@ def run_hand_fx():
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     persist_hand()
                     return None
-                elif k == "TAB":
-                    persist_hand()
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    persist_hand()
-                    return "__SANDBOX__"
-                elif k in ("UP", "k", "K", "w", "W"):
-                    target_row = (target_row - 1) % max(1, len(info_lines))
-                    auto_mode = False
-                    persist_hand()
-                elif k in ("DOWN", "j", "J", "s", "S"):
-                    target_row = (target_row + 1) % max(1, len(info_lines))
-                    auto_mode = False
-                    persist_hand()
-                elif k in (" ", "ENTER", "g", "G"):
-                    if hand_state == "IDLE" and target_row not in stolen_lines:
-                        hand_state = "REACHING"
-                        grabbed_idx = target_row
-                        hand_x = logo_w
-                elif k in ("t", "T"):
-                    if stolen_lines:
-                        restore_i = sorted(stolen_lines.keys())[-1]
-                        grabbed_idx = restore_i
-                        grabbed_text = stolen_lines.pop(restore_i)
-                        hand_x = max(4, logo_w // 2)
-                        hand_state = "THROWING"
-                elif k in ("a", "A"):
-                    auto_mode = not auto_mode
-                    auto_timer = t0 + 0.4
-                    persist_hand()
-                elif k in ("r", "R"):
-                    stolen_lines.clear()
-                    hand_state = "IDLE"
-                    crunch_particles.clear()
-                    auto_mode = True
-                    persist_hand()
-            elif ev[0] == "MOUSE":
+                elif not clean_mode:
+                    if k == "TAB":
+                        persist_hand()
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        persist_hand()
+                        return "__SANDBOX__"
+                    elif k in ("UP", "k", "K", "w", "W"):
+                        target_row = (target_row - 1) % max(1, len(info_lines))
+                        auto_mode = False
+                        persist_hand()
+                    elif k in ("DOWN", "j", "J", "s", "S"):
+                        target_row = (target_row + 1) % max(1, len(info_lines))
+                        auto_mode = False
+                        persist_hand()
+                    elif k in (" ", "ENTER", "g", "G"):
+                        if hand_state == "IDLE" and target_row not in stolen_lines:
+                            hand_state = "REACHING"
+                            grabbed_idx = target_row
+                            hand_x = logo_w
+                    elif k in ("t", "T"):
+                        if stolen_lines:
+                            restore_i = sorted(stolen_lines.keys())[-1]
+                            grabbed_idx = restore_i
+                            grabbed_text = stolen_lines.pop(restore_i)
+                            hand_x = max(4, logo_w // 2)
+                            hand_state = "THROWING"
+                    elif k in ("a", "A"):
+                        auto_mode = not auto_mode
+                        auto_timer = t0 + 0.4
+                        persist_hand()
+                    elif k in ("r", "R"):
+                        stolen_lines.clear()
+                        hand_state = "IDLE"
+                        crunch_particles.clear()
+                        auto_mode = True
+                        persist_hand()
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
-                line_idx = mr - 3
+                line_idx = mr - body_top
                 if 0 <= line_idx < len(info_lines):
                     target_row = line_idx
                 if st == "M" and (btn & 3) == 0 and hand_state == "IDLE":
@@ -8014,7 +8026,7 @@ def run_hand_fx():
             hand_x -= 2.4
             if hand_x <= max(4, logo_w // 2):
                 hand_state = "CRUNCHING"
-                hy = 3 + grabbed_idx
+                hy = body_top + grabbed_idx
                 for _ in range(22):
                     ch = random.choice(list(grabbed_text.strip() or "*#@%!"))
                     crunch_particles.append([float(max(4, logo_w // 2)), float(hy), random.uniform(-1.8, 2.2), random.uniform(-0.9, 0.9), ch, random.uniform(0.0, 1.0), 18])
@@ -8030,16 +8042,18 @@ def run_hand_fx():
                 auto_timer = t0 + 0.9
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;36mFASTFETCH INTERACTIVE GRABBER HAND\x1b[0m  \x1b[2m|  Stolen Specs: \x1b[1;33m{len(stolen_lines)}/{len(info_lines)}\x1b[0m  \x1b[2m|  Auto: \x1b[1;32m{'ON' if auto_mode else 'OFF'}\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
+        if not clean_mode:
+            out.append(f" \x1b[1;36mFASTFETCH INTERACTIVE GRABBER HAND\x1b[0m  \x1b[2m|  Stolen Specs: \x1b[1;33m{len(stolen_lines)}/{len(info_lines)}\x1b[0m  \x1b[2m|  Auto: \x1b[1;32m{'ON' if auto_mode else 'OFF'}\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
 
-        max_h = min(rows - 4, max(logo_h, len(info_lines)) + 2)
+        max_avail = (rows - 1) if clean_mode else (rows - 4)
+        max_h = min(max_avail, max(logo_h, len(info_lines)) + (0 if clean_mode else 2))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
             l_col = "\x1b[1;31m" if hand_state == "CRUNCHING" else logo_c1_ansi
             line_buf = f"  {l_col}{l_str}\x1b[0m{gap_spaces}"
             if r < len(info_lines):
-                is_sel = (r == target_row)
+                is_sel = (not clean_mode) and (r == target_row)
                 ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
                 if r in stolen_lines:
                     if hand_state in ("GRABBING", "PULLING") and r == grabbed_idx:
@@ -8052,7 +8066,7 @@ def run_hand_fx():
             out.append(line_buf + "\x1b[K\r\n")
 
         active_r = grabbed_idx if hand_state != "IDLE" else target_row
-        hy = 3 + max(0, min(rows - 5, active_r))
+        hy = body_top + max(0, min(max_avail - 1, active_r))
         arm_start = max(4, logo_w - 2)
         hx = int(hand_x)
         if hand_state == "IDLE":
@@ -8060,7 +8074,7 @@ def run_hand_fx():
         else:
             if hand_state == "GRABBING":
                 jitter_y = hy + random.choice([-1, 0, 1]) if random.random() < 0.5 else hy
-                hy = max(3, min(rows - 3, jitter_y))
+                hy = max(body_top, min(rows - (1 if clean_mode else 3), jitter_y))
             arm_len = max(1, hx - arm_start)
             arm_str = "═" * (arm_len - 1) + "╬"
             claw = "🖐" if hand_state == "REACHING" else ("✊" if hand_state in ("GRABBING", "PULLING") else "💥")
@@ -8071,10 +8085,11 @@ def run_hand_fx():
                 out.append(f"\x1b[{hy};{yank_col}H\x1b[48;2;180;30;60m\x1b[1;37m {clipped} \x1b[0m")
 
         next_p = []
+        p_ymax = rows if clean_mode else (rows - 3)
         for p in crunch_particles:
             p[0] += p[2]; p[1] += p[3]; p[3] += 0.08; p[6] -= 1
             px, py = int(p[0]), int(p[1])
-            if p[6] > 0 and 2 <= px < cols - 1 and 3 <= py < rows - 2:
+            if p[6] > 0 and 2 <= px < cols - 1 and body_top <= py <= p_ymax:
                 r_c, g_c, b_c = hsv_to_rgb(p[5], 0.9, 1.0)
                 out.append(f"\x1b[{py};{px}H{rgb_fg(r_c, g_c, b_c)}\x1b[1m{p[4]}\x1b[0m")
                 next_p.append(p)
@@ -8119,45 +8134,47 @@ def run_3d_fx():
       while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
+        max_avail = (rows - 1) if clean_mode else (rows - 4)
         box_w = min(46, max(28, logo_w + 8))
-        box_h = min(rows - 4, max(18, logo_h + 4))
+        box_h = min(max_avail, max(18, logo_h + 4))
         info_col = box_w + 5
         gap_spaces = "   "
 
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     persist_3d()
                     return None
-                elif k == "TAB":
-                    persist_3d()
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    persist_3d()
-                    return "__SANDBOX__"
-                elif k in ("LEFT", "a", "A", "h"):
-                    yaw -= 0.14; auto_spin = False; persist_3d()
-                elif k in ("RIGHT", "l"):
-                    yaw += 0.14; auto_spin = False; persist_3d()
-                elif k in ("UP", "w", "W", "k"):
-                    pitch -= 0.12; auto_spin = False; persist_3d()
-                elif k in ("DOWN", "j"):
-                    pitch += 0.12; auto_spin = False; persist_3d()
-                elif k == " ":
-                    auto_spin = not auto_spin; persist_3d()
-                elif k in ("+", "="):
-                    zoom = min(2.2, zoom + 0.12); persist_3d()
-                elif k in ("-", "_"):
-                    zoom = max(0.45, zoom - 0.12); persist_3d()
-                elif k in ("d", "D", "[", "]"):
-                    depth_layers = 2 + ((depth_layers - 1) % 8); persist_3d()
-                elif k in ("s", "S", "c", "C"):
-                    shader_mode = (shader_mode + 1) % len(shader_names); persist_3d()
-                elif k in ("r", "R"):
-                    yaw, pitch, zoom, depth_layers, shader_mode, auto_spin = 0.0, 0.15, 1.05, 5, 0, True
-                    persist_3d()
-            elif ev[0] == "MOUSE":
+                elif not clean_mode:
+                    if k == "TAB":
+                        persist_3d()
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        persist_3d()
+                        return "__SANDBOX__"
+                    elif k in ("LEFT", "a", "A", "h"):
+                        yaw -= 0.14; auto_spin = False; persist_3d()
+                    elif k in ("RIGHT", "l"):
+                        yaw += 0.14; auto_spin = False; persist_3d()
+                    elif k in ("UP", "w", "W", "k"):
+                        pitch -= 0.12; auto_spin = False; persist_3d()
+                    elif k in ("DOWN", "j"):
+                        pitch += 0.12; auto_spin = False; persist_3d()
+                    elif k == " ":
+                        auto_spin = not auto_spin; persist_3d()
+                    elif k in ("+", "="):
+                        zoom = min(2.2, zoom + 0.12); persist_3d()
+                    elif k in ("-", "_"):
+                        zoom = max(0.45, zoom - 0.12); persist_3d()
+                    elif k in ("d", "D", "[", "]"):
+                        depth_layers = 2 + ((depth_layers - 1) % 8); persist_3d()
+                    elif k in ("s", "S", "c", "C"):
+                        shader_mode = (shader_mode + 1) % len(shader_names); persist_3d()
+                    elif k in ("r", "R"):
+                        yaw, pitch, zoom, depth_layers, shader_mode, auto_spin = 0.0, 0.15, 1.05, 5, 0, True
+                        persist_3d()
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if btn == 64:
                     zoom = min(2.2, zoom + 0.1); persist_3d()
@@ -8224,10 +8241,11 @@ def run_3d_fx():
                         colbuf[sy][sx] = rgb_fg(70 + 185 * lum, 170 + 85 * lum, 255)
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;36mFASTFETCH 3D EXTRUDED LOGO ENGINE\x1b[0m  \x1b[2m|  Shader: \x1b[1;33m{shader_names[shader_mode]}\x1b[0m  \x1b[2m|  Depth: \x1b[1;32m{depth_layers}x\x1b[0m  \x1b[2m|  Zoom: \x1b[1;37m{zoom:.2f}x\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 94)) + "\x1b[0m\x1b[K\r\n")
+        if not clean_mode:
+            out.append(f" \x1b[1;36mFASTFETCH 3D EXTRUDED LOGO ENGINE\x1b[0m  \x1b[2m|  Shader: \x1b[1;33m{shader_names[shader_mode]}\x1b[0m  \x1b[2m|  Depth: \x1b[1;32m{depth_layers}x\x1b[0m  \x1b[2m|  Zoom: \x1b[1;37m{zoom:.2f}x\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[36m" + ("─" * min(cols - 1, 94)) + "\x1b[0m\x1b[K\r\n")
 
-        total_rows = min(rows - 4, max(box_h, len(info_lines)))
+        total_rows = min(max_avail, max(box_h, len(info_lines)))
         for r in range(total_rows):
             row_chars = []
             if r < box_h:
@@ -8270,28 +8288,29 @@ def run_chomp_fx():
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif k == "TAB":
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    return "__SANDBOX__"
-                elif k in ("UP", "w", "W", "k"):
-                    pac_row = (pac_row - 1) % max(1, len(info_lines))
-                    pac_x = float(info_col)
-                    fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
-                elif k in ("DOWN", "s", "S", "j"):
-                    pac_row = (pac_row + 1) % max(1, len(info_lines))
-                    pac_x = float(info_col)
-                    fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
-                elif k in ("r", "R"):
-                    eaten = [set() for _ in range(len(info_lines))]
-                    bytes_eaten = 0
-                    pac_x = float(logo_w + 1)
-            elif ev[0] == "MOUSE":
+                elif not clean_mode:
+                    if k == "TAB":
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        return "__SANDBOX__"
+                    elif k in ("UP", "w", "W", "k"):
+                        pac_row = (pac_row - 1) % max(1, len(info_lines))
+                        pac_x = float(info_col)
+                        fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
+                    elif k in ("DOWN", "s", "S", "j"):
+                        pac_row = (pac_row + 1) % max(1, len(info_lines))
+                        pac_x = float(info_col)
+                        fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
+                    elif k in ("r", "R"):
+                        eaten = [set() for _ in range(len(info_lines))]
+                        bytes_eaten = 0
+                        pac_x = float(logo_w + 1)
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
-                if st == "M" and 0 <= mr - 3 < len(info_lines):
-                    pac_row = mr - 3
+                if st == "M" and 0 <= mr - body_top < len(info_lines):
+                    pac_row = mr - body_top
                     pac_x = float(info_col)
                     fx_prefs["chomp_row"] = pac_row; save_fx_prefs()
 
@@ -8303,7 +8322,7 @@ def run_chomp_fx():
                 if c_idx not in eaten[pac_row] and info_lines[pac_row][c_idx] != " ":
                     eaten[pac_row].add(c_idx)
                     bytes_eaten += 1
-                    crumbs.append([float(info_col + c_idx), float(3 + pac_row), random.uniform(-0.8, -0.2), random.uniform(-0.5, 0.5), 12])
+                    crumbs.append([float(info_col + c_idx), float(body_top + pac_row), random.uniform(-0.8, -0.2), random.uniform(-0.5, 0.5), 12])
             if rel_c > line_len + 4:
                 uneaten_rows = [i for i in range(len(info_lines)) if len(eaten[i]) < len(info_lines[i].replace(" ", ""))]
                 if uneaten_rows:
@@ -8315,10 +8334,12 @@ def run_chomp_fx():
                     pac_x = float(logo_w + 1)
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;33mFASTFETCH LOGO CHOMPER\x1b[0m  \x1b[2m|  Hardware Specs Eaten: \x1b[1;32m{bytes_eaten} B\x1b[0m  \x1b[2m|  Target Line: \x1b[1;36m#{pac_row + 1}\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+        if not clean_mode:
+            out.append(f" \x1b[1;33mFASTFETCH LOGO CHOMPER\x1b[0m  \x1b[2m|  Hardware Specs Eaten: \x1b[1;32m{bytes_eaten} B\x1b[0m  \x1b[2m|  Target Line: \x1b[1;36m#{pac_row + 1}\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
 
-        max_h = min(rows - 4, max(logo_h, len(info_lines)))
+        max_avail = (rows - 1) if clean_mode else (rows - 4)
+        max_h = min(max_avail, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
             row_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
@@ -8334,15 +8355,16 @@ def run_chomp_fx():
 
         mouth_open = (int(t0 * 14) % 2 == 0)
         pac_sprite = "\x1b[1;33mᗧ\x1b[0m" if mouth_open else "\x1b[1;33m●\x1b[0m"
-        py = 3 + pac_row
+        py = body_top + pac_row
         px = max(2, min(cols - 3, int(pac_x)))
-        if 3 <= py < rows - 1:
+        y_max = rows if clean_mode else (rows - 1)
+        if body_top <= py <= y_max:
             out.append(f"\x1b[{py};{px}H{pac_sprite}")
 
         next_c = []
         for cr in crumbs:
             cr[0] += cr[2]; cr[1] += cr[3]; cr[4] -= 1
-            if cr[4] > 0 and 2 <= int(cr[0]) < cols - 1 and 3 <= int(cr[1]) < rows - 1:
+            if cr[4] > 0 and 2 <= int(cr[0]) < cols - 1 and body_top <= int(cr[1]) <= y_max:
                 out.append(f"\x1b[{int(cr[1])};{int(cr[0])}H\x1b[1;33m*\x1b[0m")
                 next_c.append(cr)
         crumbs = next_c
@@ -8369,27 +8391,28 @@ def run_laser_fx():
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif k == "TAB":
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    return "__SANDBOX__"
-                elif k in ("UP", "w", "W", "k"):
-                    aim_row = (aim_row - 1) % max(1, len(info_lines))
-                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
-                elif k in ("DOWN", "s", "S", "j"):
-                    aim_row = (aim_row + 1) % max(1, len(info_lines))
-                    fx_prefs["laser_row"] = aim_row; save_fx_prefs()
-                elif k == " ":
-                    firing = not firing
-                    fx_prefs["laser_firing"] = firing; save_fx_prefs()
-                elif k in ("r", "R"):
-                    heat_map.clear()
-            elif ev[0] == "MOUSE":
+                elif not clean_mode:
+                    if k == "TAB":
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        return "__SANDBOX__"
+                    elif k in ("UP", "w", "W", "k"):
+                        aim_row = (aim_row - 1) % max(1, len(info_lines))
+                        fx_prefs["laser_row"] = aim_row; save_fx_prefs()
+                    elif k in ("DOWN", "s", "S", "j"):
+                        aim_row = (aim_row + 1) % max(1, len(info_lines))
+                        fx_prefs["laser_row"] = aim_row; save_fx_prefs()
+                    elif k == " ":
+                        firing = not firing
+                        fx_prefs["laser_firing"] = firing; save_fx_prefs()
+                    elif k in ("r", "R"):
+                        heat_map.clear()
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
-                if 0 <= mr - 3 < len(info_lines):
-                    aim_row = mr - 3
+                if 0 <= mr - body_top < len(info_lines):
+                    aim_row = mr - body_top
                     fx_prefs["laser_row"] = aim_row
                 if st == "M" and (btn & 3) == 0:
                     firing = True
@@ -8405,15 +8428,17 @@ def run_laser_fx():
                     break
             beam_end_x = min(cols - 2, info_col + hit_c)
             for _ in range(4):
-                sparks.append([float(beam_end_x), float(3 + aim_row), random.uniform(-1.5, 1.5), random.uniform(-0.8, 0.8), random.choice(["*", "+", "·", "×"]), 10])
+                sparks.append([float(beam_end_x), float(body_top + aim_row), random.uniform(-1.5, 1.5), random.uniform(-0.8, 0.8), random.choice(["*", "+", "·", "×"]), 10])
         else:
             beam_end_x = logo_w // 2
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;31mFASTFETCH LOGO LASER CANNON\x1b[0m  \x1b[2m|  Laser: \x1b[1;33m{'FIRING' if firing else 'STANDBY'}\x1b[0m  \x1b[2m|  Target Row: \x1b[1;36m#{aim_row + 1}\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[31m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+        if not clean_mode:
+            out.append(f" \x1b[1;31mFASTFETCH LOGO LASER CANNON\x1b[0m  \x1b[2m|  Laser: \x1b[1;33m{'FIRING' if firing else 'STANDBY'}\x1b[0m  \x1b[2m|  Target Row: \x1b[1;36m#{aim_row + 1}\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[31m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
 
-        max_h = min(rows - 4, max(logo_h, len(info_lines)))
+        max_avail = (rows - 1) if clean_mode else (rows - 4)
+        max_h = min(max_avail, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
             row_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
@@ -8433,8 +8458,9 @@ def run_laser_fx():
             out.append(row_buf + "\x1b[K\r\n")
 
         origin_x = max(4, logo_w // 2 + 2)
-        target_y = 3 + aim_row
-        if firing and 3 <= target_y < rows - 1 and beam_end_x > origin_x:
+        target_y = body_top + aim_row
+        y_max = rows if clean_mode else (rows - 1)
+        if firing and body_top <= target_y <= y_max and beam_end_x > origin_x:
             beam_len = beam_end_x - origin_x
             core_ch = "═" if int(t0 * 30) % 2 == 0 else "━"
             out.append(f"\x1b[{target_y};{origin_x}H\x1b[1;37;41m◉\x1b[0m\x1b[1;31m{core_ch * max(0, beam_len - 1)}\x1b[1;33m✸\x1b[0m")
@@ -8442,7 +8468,7 @@ def run_laser_fx():
         next_s = []
         for sp in sparks:
             sp[0] += sp[2]; sp[1] += sp[3]; sp[3] += 0.07; sp[5] -= 1
-            if sp[5] > 0 and 2 <= int(sp[0]) < cols - 1 and 3 <= int(sp[1]) < rows - 1:
+            if sp[5] > 0 and 2 <= int(sp[0]) < cols - 1 and body_top <= int(sp[1]) <= y_max:
                 col_s = "\x1b[1;33m" if sp[5] > 5 else "\x1b[1;31m"
                 out.append(f"\x1b[{int(sp[1])};{int(sp[0])}H{col_s}{sp[4]}\x1b[0m")
                 next_s.append(sp)
@@ -8462,12 +8488,12 @@ def run_gravity_fx():
     for r, line in enumerate(logo_grid):
         for c, ch in enumerate(line):
             if ch != " ":
-                particles.append([float(2 + c), float(3 + r), 0.0, 0.0, ch, logo_c1_ansi, float(2 + c), float(3 + r), (logo_h - r) * 0.025 + random.uniform(0.0, 0.15), False])
+                particles.append([float(2 + c), float(body_top + r), 0.0, 0.0, ch, logo_c1_ansi, float(2 + c), float(body_top + r), (logo_h - r) * 0.025 + random.uniform(0.0, 0.15), False])
     for r, line in enumerate(info_lines):
         for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
             if ch != " ":
                 col = key_c_ansi if c < line.find(":") + 1 else "\x1b[1;37m"
-                particles.append([float(info_col + c), float(3 + r), 0.0, 0.0, ch, col, float(info_col + c), float(3 + r), (len(info_lines) - r) * 0.03 + random.uniform(0.02, 0.25), False])
+                particles.append([float(info_col + c), float(body_top + r), 0.0, 0.0, ch, col, float(info_col + c), float(body_top + r), (len(info_lines) - r) * 0.03 + random.uniform(0.02, 0.25), False])
 
     start_t = time.monotonic()
     rewinding = False
@@ -8491,33 +8517,34 @@ def run_gravity_fx():
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        floor_y = rows - 2
-        ceil_y = 3
+        floor_y = rows if clean_mode else (rows - 2)
+        ceil_y = body_top
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif k == "TAB":
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    return "__SANDBOX__"
-                elif k == " ":
-                    blast(cols / 2.0, float(floor_y - 2))
-                elif k in ("g", "G"):
-                    grav_dir = -1.0 if grav_dir == 1.0 else (0.0 if grav_dir == -1.0 else 1.0)
-                    fx_prefs["grav_dir"] = grav_dir; save_fx_prefs()
-                    rewinding = False
-                    for p in particles:
-                        p[9] = False
-                        p[3] += grav_dir * 0.4 + random.uniform(-0.4, 0.4)
-                elif k in ("r", "R"):
-                    rewinding = not rewinding
-                    if not rewinding:
-                        start_t = time.monotonic()
+                elif not clean_mode:
+                    if k == "TAB":
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        return "__SANDBOX__"
+                    elif k == " ":
+                        blast(cols / 2.0, float(floor_y - 2))
+                    elif k in ("g", "G"):
+                        grav_dir = -1.0 if grav_dir == 1.0 else (0.0 if grav_dir == -1.0 else 1.0)
+                        fx_prefs["grav_dir"] = grav_dir; save_fx_prefs()
+                        rewinding = False
                         for p in particles:
                             p[9] = False
-            elif ev[0] == "MOUSE":
+                            p[3] += grav_dir * 0.4 + random.uniform(-0.4, 0.4)
+                    elif k in ("r", "R"):
+                        rewinding = not rewinding
+                        if not rewinding:
+                            start_t = time.monotonic()
+                            for p in particles:
+                                p[9] = False
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M" and (btn & 3) == 0:
                     blast(float(mc), float(mr))
@@ -8620,11 +8647,14 @@ def run_gravity_fx():
 
         g_lbl = "MAGNET REWIND" if rewinding else ("FLOOR COLLISION" if grav_dir > 0 else ("CEILING GRAVITY" if grav_dir < 0 else "ZERO-G FLOAT"))
         out = ["\x1b[?2026h\x1b[2J\x1b[H"]
-        out.append(f" \x1b[1;35mFASTFETCH 2D RIGID-BODY TEXT PHYSICS\x1b[0m  \x1b[2m|  Letters: \x1b[1;33m{len(particles)}\x1b[0m  \x1b[2m|  Mode: \x1b[1;32m{g_lbl}\x1b[0m\r\n")
-        out.append("\x1b[35m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
+        if not clean_mode:
+            out.append(f" \x1b[1;35mFASTFETCH 2D RIGID-BODY TEXT PHYSICS\x1b[0m  \x1b[2m|  Letters: \x1b[1;33m{len(particles)}\x1b[0m  \x1b[2m|  Mode: \x1b[1;32m{g_lbl}\x1b[0m\r\n")
+            out.append("\x1b[35m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
         for (gx, gy), (col, ch) in grid.items():
             out.append(f"\x1b[{gy};{gx}H{col}{ch}\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Space]\x1b[0m\x1b[48;5;235m Blast  \x1b[1;36m[g]\x1b[0m\x1b[48;5;235m Gravity  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Rewind  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
+        if not clean_mode:
+            out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;33m [Click/Space]\x1b[0m\x1b[48;5;235m Blast  \x1b[1;36m[g]\x1b[0m\x1b[48;5;235m Gravity  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Rewind  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.024)
 
@@ -8637,11 +8667,11 @@ def run_vortex_fx():
     for r, line in enumerate(logo_grid):
         for c, ch in enumerate(line):
             if ch != " ":
-                pts.append([float(2 + c), float(3 + r), ch, 0, float(2 + c), float(3 + r)])
+                pts.append([float(2 + c), float(body_top + r), ch, 0, float(2 + c), float(body_top + r)])
     for r, line in enumerate(info_lines):
         for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
             if ch != " ":
-                pts.append([float(info_col + c), float(3 + r), ch, 1, float(info_col + c), float(3 + r)])
+                pts.append([float(info_col + c), float(body_top + r), ch, 1, float(info_col + c), float(body_top + r)])
 
     cx = cols * max(0.05, min(0.95, float(fx_prefs.get("vortex_cx_rel", 0.5))))
     cy = rows * max(0.15, min(0.9, float(fx_prefs.get("vortex_cy_rel", 0.5))))
@@ -8651,26 +8681,28 @@ def run_vortex_fx():
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
+        y_max = rows if clean_mode else (rows - 2)
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif k == "TAB":
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    return "__SANDBOX__"
-                elif k in ("r", "R"):
-                    rewinding = not rewinding
-                    if not rewinding:
-                        cx, cy = cols / 2.0, rows / 2.0
-                        fx_prefs["vortex_cx_rel"] = 0.5; fx_prefs["vortex_cy_rel"] = 0.5; save_fx_prefs()
-                elif k == " ":
-                    repel = not repel
-                    fx_prefs["vortex_repel"] = repel; save_fx_prefs()
-            elif ev[0] == "MOUSE":
+                elif not clean_mode:
+                    if k == "TAB":
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        return "__SANDBOX__"
+                    elif k in ("r", "R"):
+                        rewinding = not rewinding
+                        if not rewinding:
+                            cx, cy = cols / 2.0, rows / 2.0
+                            fx_prefs["vortex_cx_rel"] = 0.5; fx_prefs["vortex_cy_rel"] = 0.5; save_fx_prefs()
+                    elif k == " ":
+                        repel = not repel
+                        fx_prefs["vortex_repel"] = repel; save_fx_prefs()
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
-                cx, cy = float(mc), float(max(4, min(rows - 2, mr)))
+                cx, cy = float(mc), float(max(body_top + 1, min(y_max, mr)))
                 if st == "M" and (btn & 3) == 0:
                     rewinding = False
                     fx_prefs["vortex_cx_rel"] = round(cx / max(1, cols), 3)
@@ -8692,19 +8724,22 @@ def run_vortex_fx():
                 p[0] = cx + math.cos(ang) * rad
                 p[1] = cy + (math.sin(ang) * rad) * 0.5
             gx, gy = int(round(p[0])), int(round(p[1]))
-            if 1 <= gx < cols - 1 and 3 <= gy <= rows - 2:
+            if 1 <= gx < cols - 1 and body_top <= gy <= y_max:
                 hue = (math.atan2(gy - cy, gx - cx) / (2 * math.pi) + t0 * 0.3) % 1.0
                 rc, gc, bc = hsv_to_rgb(hue, 0.85, 1.0)
                 grid[(gx, gy)] = (rgb_fg(rc, gc, bc), p[2])
 
         out = ["\x1b[?2026h\x1b[2J\x1b[H"]
-        out.append(f" \x1b[1;36mFASTFETCH BLACK HOLE SINGULARITY VORTEX\x1b[0m  \x1b[2m|  Core: ({int(cx)}, {int(cy)})  |  Mode: \x1b[1;33m{'REWIND' if rewinding else ('SUPERNOVA' if repel else 'ACCRETION DISK')}\x1b[0m\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
+        if not clean_mode:
+            out.append(f" \x1b[1;36mFASTFETCH BLACK HOLE SINGULARITY VORTEX\x1b[0m  \x1b[2m|  Core: ({int(cx)}, {int(cy)})  |  Mode: \x1b[1;33m{'REWIND' if rewinding else ('SUPERNOVA' if repel else 'ACCRETION DISK')}\x1b[0m\r\n")
+            out.append("\x1b[36m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\r\n")
         for (gx, gy), (col, ch) in grid.items():
             out.append(f"\x1b[{gy};{gx}H{col}{ch}\x1b[0m")
-        if 3 <= int(cy) <= rows - 2 and 2 <= int(cx) < cols - 2:
+        if body_top <= int(cy) <= y_max and 2 <= int(cx) < cols - 2:
             out.append(f"\x1b[{int(cy)};{int(cx)}H\x1b[1;37;45m◎\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/Move]\x1b[0m\x1b[48;5;235m Core  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Supernova  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Restore  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m\x1b[?2026l")
+        if not clean_mode:
+            out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Click/Move]\x1b[0m\x1b[48;5;235m Core  \x1b[1;33m[Space]\x1b[0m\x1b[48;5;235m Supernova  \x1b[1;32m[r]\x1b[0m\x1b[48;5;235m Restore  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit\x1b[K\x1b[0m")
+        out.append("\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.025)
 
@@ -8733,28 +8768,31 @@ def run_fireworks_fx():
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif k == "TAB":
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    return "__SANDBOX__"
-                elif k == " ":
-                    spawn_burst(random.randint(8, cols - 8), random.randint(5, max(6, rows - 8)))
-            elif ev[0] == "MOUSE":
+                elif not clean_mode:
+                    if k == "TAB":
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        return "__SANDBOX__"
+                    elif k == " ":
+                        spawn_burst(random.randint(8, cols - 8), random.randint(body_top + 2, max(body_top + 3, rows - 8)))
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if st == "M":
-                    spawn_burst(mc, max(4, min(rows - 2, mr)))
+                    spawn_burst(mc, max(body_top + 1, min(rows - 2, mr)))
 
         if t0 >= next_launch:
             next_launch = t0 + random.uniform(0.35, 0.75)
-            rockets.append([float(random.randint(4, max(6, logo_w))), float(3 + logo_h // 2), random.uniform(0.5, 2.2), random.uniform(-0.9, -0.35), random.random(), random.randint(10, 22)])
+            rockets.append([float(random.randint(4, max(6, logo_w))), float(body_top + logo_h // 2), random.uniform(0.5, 2.2), random.uniform(-0.9, -0.35), random.random(), random.randint(10, 22)])
 
         out = ["\x1b[?2026h\x1b[H"]
-        out.append(f" \x1b[1;33mFASTFETCH 24-BIT LOGO FIREWORKS\x1b[0m  \x1b[2m|  Active Sparks: \x1b[1;36m{len(sparks)}\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
+        if not clean_mode:
+            out.append(f" \x1b[1;33mFASTFETCH 24-BIT LOGO FIREWORKS\x1b[0m  \x1b[2m|  Active Sparks: \x1b[1;36m{len(sparks)}\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[33m" + ("─" * min(cols - 1, 90)) + "\x1b[0m\x1b[K\r\n")
 
-        max_h = min(rows - 4, max(logo_h, len(info_lines)))
+        max_avail = (rows - 1) if clean_mode else (rows - 4)
+        max_h = min(max_avail, max(logo_h, len(info_lines)))
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
             line_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
@@ -8762,14 +8800,15 @@ def run_fireworks_fx():
                 line_buf += format_info_line(info_lines[r], cols - info_col - 2)
             out.append(line_buf + "\x1b[K\r\n")
 
+        y_max = rows if clean_mode else (rows - 1)
         next_r = []
         for rk in rockets:
             rk[0] += rk[2]; rk[1] += rk[3]; rk[3] += 0.035; rk[5] -= 1
-            if rk[5] <= 0 or rk[1] <= 4:
-                spawn_burst(rk[0], max(4.0, rk[1]))
+            if rk[5] <= 0 or rk[1] <= body_top + 1:
+                spawn_burst(rk[0], max(float(body_top + 1), rk[1]))
             else:
                 rx_i, ry_i = int(rk[0]), int(rk[1])
-                if 2 <= rx_i < cols - 1 and 3 <= ry_i < rows - 1:
+                if 2 <= rx_i < cols - 1 and body_top <= ry_i <= y_max:
                     out.append(f"\x1b[{ry_i};{rx_i}H\x1b[1;33m▲\x1b[0m")
                 next_r.append(rk)
         rockets = next_r
@@ -8778,7 +8817,7 @@ def run_fireworks_fx():
         for sp in sparks:
             sp[0] += sp[2]; sp[1] += sp[3]; sp[3] += 0.04; sp[2] *= 0.96; sp[6] -= 1
             sx_i, sy_i = int(sp[0]), int(sp[1])
-            if sp[6] > 0 and 2 <= sx_i < cols - 1 and 3 <= sy_i < rows - 1:
+            if sp[6] > 0 and 2 <= sx_i < cols - 1 and body_top <= sy_i <= y_max:
                 rc, gc, bc = hsv_to_rgb(sp[5], 0.85, min(1.0, sp[6] / 14.0))
                 out.append(f"\x1b[{sy_i};{sx_i}H{rgb_fg(rc, gc, bc)}\x1b[1m{sp[4]}\x1b[0m")
                 next_sp.append(sp)
@@ -8808,35 +8847,38 @@ def run_shader_fx(kind):
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif k == "TAB":
-                    return "__NEXT__"
-                elif k in ("i", "I"):
-                    return "__SANDBOX__"
-                elif k in ("m", "M", " "):
-                    kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
-                    decode_start = time.monotonic()
-                    if persist_fx_route:
-                        save_active_fx(kind)
-                elif k in ("c", "C"):
-                    palette_idx = (palette_idx + 1) % 4
-                    fx_prefs["shader_palette"] = palette_idx; save_fx_prefs()
-                elif k in ("r", "R"):
-                    decode_start = time.monotonic()
+                elif not clean_mode:
+                    if k == "TAB":
+                        return "__NEXT__"
+                    elif k in ("i", "I"):
+                        return "__SANDBOX__"
+                    elif k in ("m", "M", " "):
+                        kind = shader_modes[(shader_modes.index(kind) + 1) % len(shader_modes)]
+                        decode_start = time.monotonic()
+                        if persist_fx_route:
+                            save_active_fx(kind)
+                    elif k in ("c", "C"):
+                        palette_idx = (palette_idx + 1) % 4
+                        fx_prefs["shader_palette"] = palette_idx; save_fx_prefs()
+                    elif k in ("r", "R"):
+                        decode_start = time.monotonic()
 
         out = ["\x1b[?2026h\x1b[H"]
-        title_map = {
-            "matrix": "MATRIX DIGITAL RAIN DECODER",
-            "glitch": "CYBERPUNK CRT CHROMATIC GLITCH",
-            "wave": "60FPS SINE-WAVE RIPPLE SHADER",
-            "rainbow": "24-BIT HSV PRISM RAINBOW SHADER",
-            "fire": "THERMAL PLASMA FIRE SHADER",
-        }
-        out.append(f" \x1b[1;36mFASTFETCH {title_map.get(kind, kind.upper())}\x1b[0m  \x1b[2m|  [m/Space] Switch Shader  [c] Palette  [r] Replay  [q] Quit\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
+        if not clean_mode:
+            title_map = {
+                "matrix": "MATRIX DIGITAL RAIN DECODER",
+                "glitch": "CYBERPUNK CRT CHROMATIC GLITCH",
+                "wave": "60FPS SINE-WAVE RIPPLE SHADER",
+                "rainbow": "24-BIT HSV PRISM RAINBOW SHADER",
+                "fire": "THERMAL PLASMA FIRE SHADER",
+            }
+            out.append(f" \x1b[1;36mFASTFETCH {title_map.get(kind, kind.upper())}\x1b[0m  \x1b[2m|  [m/Space] Switch Shader  [c] Palette  [r] Replay  [q] Quit\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[36m" + ("─" * min(cols - 1, 92)) + "\x1b[0m\x1b[K\r\n")
 
-        max_h = min(rows - 4, max(logo_h, len(info_lines)) + 2)
+        max_avail = (rows - 1) if clean_mode else (rows - 4)
+        max_h = min(max_avail, max(logo_h, len(info_lines)) + (0 if clean_mode else 2))
         if kind == "matrix":
             for c_i in range(min(len(drops), cols)):
                 if c_i % 2 == 0:
@@ -10518,7 +10560,7 @@ def run_interact_sandbox():
     overlays = ["none", "rainbow", "matrix", "glitch", "fire", "wave"]
     cur_active = read_active_fx()
     ov_idx = overlays.index(cur_active) if cur_active in overlays else 0
-    if cur_active not in overlays and cur_active != "none":
+    if (not clean_mode) and cur_active not in overlays and cur_active != "none":
         save_active_fx("none")
     toast = "Unified Canvas: Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [o/t]Rand [Tab]FX - all changes apply to `ff`!"
     drops = [random.randint(-15, 30) for _ in range(250)]
@@ -10568,118 +10610,119 @@ def run_interact_sandbox():
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
-                if k in ("q", "Q", "ESC", "QUIT"):
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
                     return None
-                elif k == "TAB":
-                    return "__NEXT_FX__"
-                elif k in ("UP", "k", "K"):
-                    sel = (sel - 1) % max(1, len(info_lines))
-                    fx_prefs["canvas_sel"] = sel; save_fx_prefs()
-                elif k in ("DOWN", "j", "J"):
-                    sel = (sel + 1) % max(1, len(info_lines))
-                    fx_prefs["canvas_sel"] = sel; save_fx_prefs()
-                elif k in ("s", "S"):
-                    ov_idx = (ov_idx + 1) % len(overlays)
-                    ov_name = overlays[ov_idx]
-                    save_active_fx(ov_name)
-                    toast = f"Saved `ff` shader: {ov_name.upper()} (applies on normal `ff`)" if ov_name != "none" else "Saved `ff` shader: OFF (normal fastfetch)"
-                elif k in ("o", "O"):
-                    subprocess.run([self_bin, "logo", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    try:
-                        l_out = subprocess.check_output([self_bin, "logo"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace").strip()
-                        toast = f"Saved logo: {l_out} ([z] Undo)"
-                    except Exception:
-                        toast = "Saved random logo!"
-                    reload_canvas_state(reload_logo=True, reload_info=True)
-                    clear_mode_screen()
-                    spawn_sparks(max(4, logo_w // 2), 6)
-                elif k in ("t", "T"):
-                    subprocess.run([self_bin, "color", "theme", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    reload_canvas_state(reload_logo=True, reload_info=True)
-                    toast = "Saved random color theme! ([z] Undo)"
-                    spawn_sparks(max(4, logo_w // 2), 6)
-                elif k in ("+", "="):
-                    add_txt = prompt_inline_text("Add module (e.g. weather, cpu, disk, colors, custom:Key:Val)", "")
-                    if add_txt and add_txt.strip():
-                        val = add_txt.strip()
-                        if val.lower().startswith("custom:") and ":" in val[7:]:
-                            ck, cv = val[7:].split(":", 1)
-                            subprocess.run([self_bin, "_interact-custom-set", "-1", ck.strip(), cv.strip()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        else:
-                            subprocess.run([self_bin, "_interact-add", val], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif not clean_mode:
+                    if k == "TAB":
+                        return "__NEXT_FX__"
+                    elif k in ("UP", "k", "K"):
+                        sel = (sel - 1) % max(1, len(info_lines))
+                        fx_prefs["canvas_sel"] = sel; save_fx_prefs()
+                    elif k in ("DOWN", "j", "J"):
+                        sel = (sel + 1) % max(1, len(info_lines))
+                        fx_prefs["canvas_sel"] = sel; save_fx_prefs()
+                    elif k in ("s", "S"):
+                        ov_idx = (ov_idx + 1) % len(overlays)
+                        ov_name = overlays[ov_idx]
+                        save_active_fx(ov_name)
+                        toast = f"Saved `ff` shader: {ov_name.upper()} (applies on normal `ff`)" if ov_name != "none" else "Saved `ff` shader: OFF (normal fastfetch)"
+                    elif k in ("o", "O"):
+                        subprocess.run([self_bin, "logo", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        try:
+                            l_out = subprocess.check_output([self_bin, "logo"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace").strip()
+                            toast = f"Saved logo: {l_out} ([z] Undo)"
+                        except Exception:
+                            toast = "Saved random logo!"
                         reload_canvas_state(reload_logo=True, reload_info=True)
-                        sel = max(0, len(info_lines) - 1)
-                        toast = f"Added '{val}' to config!"
-                    clear_mode_screen()
-                elif k == "ENTER" or k in ("e", "E"):
-                    do_edit_line(sel)
-                elif k in ("x", "X", "DEL"):
-                    mod_guess, cfg_idx, _ = resolve_line_module(sel)
-                    if cfg_idx is not None and 0 <= cfg_idx < len(mod_names):
-                        subprocess.run([self_bin, "_interact-del-idx", str(cfg_idx)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        clear_mode_screen()
+                        spawn_sparks(max(4, logo_w // 2), 6)
+                    elif k in ("t", "T"):
+                        subprocess.run([self_bin, "color", "theme", "random"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        reload_canvas_state(reload_logo=True, reload_info=True)
+                        toast = "Saved random color theme! ([z] Undo)"
+                        spawn_sparks(max(4, logo_w // 2), 6)
+                    elif k in ("+", "="):
+                        add_txt = prompt_inline_text("Add module (e.g. weather, cpu, disk, colors, custom:Key:Val)", "")
+                        if add_txt and add_txt.strip():
+                            val = add_txt.strip()
+                            if val.lower().startswith("custom:") and ":" in val[7:]:
+                                ck, cv = val[7:].split(":", 1)
+                                subprocess.run([self_bin, "_interact-custom-set", "-1", ck.strip(), cv.strip()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            else:
+                                subprocess.run([self_bin, "_interact-add", val], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            reload_canvas_state(reload_logo=True, reload_info=True)
+                            sel = max(0, len(info_lines) - 1)
+                            toast = f"Added '{val}' to config!"
+                        clear_mode_screen()
+                    elif k == "ENTER" or k in ("e", "E"):
+                        do_edit_line(sel)
+                    elif k in ("x", "X", "DEL"):
+                        mod_guess, cfg_idx, _ = resolve_line_module(sel)
+                        if cfg_idx is not None and 0 <= cfg_idx < len(mod_names):
+                            subprocess.run([self_bin, "_interact-del-idx", str(cfg_idx)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            reload_canvas_state(reload_logo=True, reload_info=True)
+                            sel = min(sel, max(0, len(info_lines) - 1))
+                            toast = f"Removed '{mod_guess or 'module'}' from `ff` ([z] to undo)"
+                            spawn_sparks(info_col + 4, 3 + sel)
+                        elif mod_guess:
+                            subprocess.run([self_bin, mod_guess, "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            reload_canvas_state(reload_logo=True, reload_info=True)
+                            sel = min(sel, max(0, len(info_lines) - 1))
+                            toast = f"Removed '{mod_guess}' from `ff` ([z] to undo)"
+                            spawn_sparks(info_col + 4, 3 + sel)
+                    elif k in ("z", "Z"):
+                        subprocess.run([self_bin, "undo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         reload_canvas_state(reload_logo=True, reload_info=True)
                         sel = min(sel, max(0, len(info_lines) - 1))
-                        toast = f"Removed '{mod_guess or 'module'}' from `ff` ([z] to undo)"
-                        spawn_sparks(info_col + 4, 3 + sel)
-                    elif mod_guess:
-                        subprocess.run([self_bin, mod_guess, "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        reload_canvas_state(reload_logo=True, reload_info=True)
-                        sel = min(sel, max(0, len(info_lines) - 1))
-                        toast = f"Removed '{mod_guess}' from `ff` ([z] to undo)"
-                        spawn_sparks(info_col + 4, 3 + sel)
-                elif k in ("z", "Z"):
-                    subprocess.run([self_bin, "undo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    reload_canvas_state(reload_logo=True, reload_info=True)
-                    sel = min(sel, max(0, len(info_lines) - 1))
-                    clear_mode_screen()
-                    toast = "Undid last config change!"
-                elif k in ("[", "u", "U"):
-                    mod_guess, cfg_idx, _ = resolve_line_module(sel)
-                    if cfg_idx is not None and cfg_idx > 0:
-                        subprocess.run([self_bin, "_interact-swap-idx", str(cfg_idx), str(cfg_idx - 1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        reload_canvas_state(reload_logo=True, reload_info=True)
-                        sel = max(0, sel - 1)
-                        toast = f"Moved '{mod_guess}' up (saved to `ff`)"
-                elif k in ("]", "d", "D"):
-                    mod_guess, cfg_idx, _ = resolve_line_module(sel)
-                    if cfg_idx is not None and cfg_idx < len(mod_names) - 1:
-                        subprocess.run([self_bin, "_interact-swap-idx", str(cfg_idx), str(cfg_idx + 1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        reload_canvas_state(reload_logo=True, reload_info=True)
-                        sel = min(max(0, len(info_lines) - 1), sel + 1)
-                        toast = f"Moved '{mod_guess}' down (saved to `ff`)"
-                elif k in ("g", "G"):
-                    return "hand"
-                elif k == "3":
-                    return "3d"
-                elif k in ("l", "L"):
-                    return "laser"
-                elif k in ("c", "C"):
-                    return "chomp"
-                elif k in ("p", "P"):
-                    return "gravity"
-                elif k in ("v", "V"):
-                    return "vortex"
-                elif k in ("w", "W", "f", "F"):
-                    return "fireworks"
-                elif k == "1":
-                    run_doom_game(); clear_mode_screen()
-                elif k == "2":
-                    run_snake_game(); clear_mode_screen()
-                elif k == "4":
-                    run_breakout_game(); clear_mode_screen()
-                elif k == "5":
-                    run_tetris_game(); clear_mode_screen()
-                elif k == "6":
-                    run_invaders_game(); clear_mode_screen()
-                elif k == "7":
-                    run_2048_game(); clear_mode_screen()
-                elif k == "8":
-                    run_pong_game(); clear_mode_screen()
-                elif k == "9":
-                    run_flappy_game(); clear_mode_screen()
-                elif k == "0":
-                    run_life_game(); clear_mode_screen()
-            elif ev[0] == "MOUSE":
+                        clear_mode_screen()
+                        toast = "Undid last config change!"
+                    elif k in ("[", "u", "U"):
+                        mod_guess, cfg_idx, _ = resolve_line_module(sel)
+                        if cfg_idx is not None and cfg_idx > 0:
+                            subprocess.run([self_bin, "_interact-swap-idx", str(cfg_idx), str(cfg_idx - 1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            reload_canvas_state(reload_logo=True, reload_info=True)
+                            sel = max(0, sel - 1)
+                            toast = f"Moved '{mod_guess}' up (saved to `ff`)"
+                    elif k in ("]", "d", "D"):
+                        mod_guess, cfg_idx, _ = resolve_line_module(sel)
+                        if cfg_idx is not None and cfg_idx < len(mod_names) - 1:
+                            subprocess.run([self_bin, "_interact-swap-idx", str(cfg_idx), str(cfg_idx + 1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            reload_canvas_state(reload_logo=True, reload_info=True)
+                            sel = min(max(0, len(info_lines) - 1), sel + 1)
+                            toast = f"Moved '{mod_guess}' down (saved to `ff`)"
+                    elif k in ("g", "G"):
+                        return "hand"
+                    elif k == "3":
+                        return "3d"
+                    elif k in ("l", "L"):
+                        return "laser"
+                    elif k in ("c", "C"):
+                        return "chomp"
+                    elif k in ("p", "P"):
+                        return "gravity"
+                    elif k in ("v", "V"):
+                        return "vortex"
+                    elif k in ("w", "W", "f", "F"):
+                        return "fireworks"
+                    elif k == "1":
+                        run_doom_game(); clear_mode_screen()
+                    elif k == "2":
+                        run_snake_game(); clear_mode_screen()
+                    elif k == "4":
+                        run_breakout_game(); clear_mode_screen()
+                    elif k == "5":
+                        run_tetris_game(); clear_mode_screen()
+                    elif k == "6":
+                        run_invaders_game(); clear_mode_screen()
+                    elif k == "7":
+                        run_2048_game(); clear_mode_screen()
+                    elif k == "8":
+                        run_pong_game(); clear_mode_screen()
+                    elif k == "9":
+                        run_flappy_game(); clear_mode_screen()
+                    elif k == "0":
+                        run_life_game(); clear_mode_screen()
+            elif ev[0] == "MOUSE" and not clean_mode:
                 btn, mc, mr, st = ev[1], ev[2], ev[3], ev[4]
                 if btn == 64:
                     sel = (sel - 1) % max(1, len(info_lines))
@@ -10695,20 +10738,22 @@ def run_interact_sandbox():
                         return "3d"
 
         ov = overlays[ov_idx]
-        max_h = min(rows - 5, max(logo_h, len(info_lines)))
+        max_avail = (rows - 1) if clean_mode else (rows - 5)
+        max_h = min(max_avail, max(logo_h, len(info_lines)))
         if ov == "matrix":
             for c_i in range(min(len(drops), cols)):
                 if c_i % 2 == 0:
                     drops[c_i] = (drops[c_i] + 1) % (max_h + 10)
 
         out = ["\x1b[?2026h\x1b[H"]
-        ov_tag = f"  \x1b[1;35m[Shader: {ov.upper()}]\x1b[0m" if ov != "none" else ""
-        out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}  \x1b[2m(All changes auto-save to `ff`)\x1b[0m\x1b[K\r\n")
-        out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
+        if not clean_mode:
+            ov_tag = f"  \x1b[1;35m[Shader: {ov.upper()}]\x1b[0m" if ov != "none" else ""
+            out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}  \x1b[2m(All changes auto-save to `ff`)\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
 
         for r in range(max_h):
             l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            is_sel = (r == sel)
+            is_sel = (not clean_mode) and (r == sel)
             ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
             txt = info_lines[r][:max(10, cols - info_col - 4)] if r < len(info_lines) else ""
             raw_full = ("  " + l_str + gap_spaces + ("  " + txt if r < len(info_lines) else ""))[:cols - 2]
@@ -10766,19 +10811,25 @@ def run_interact_sandbox():
                 out.append("".join(rendered) + "\x1b[K\r\n")
 
         next_sp = []
+        sp_ymax = rows if clean_mode else (rows - 3)
         for sp in sparks:
             sp[0] += sp[2]; sp[1] += sp[3]; sp[3] += 0.05; sp[6] -= 1
             sx_i, sy_i = int(sp[0]), int(sp[1])
-            if sp[6] > 0 and 2 <= sx_i < cols - 1 and 3 <= sy_i < rows - 2:
+            if sp[6] > 0 and 2 <= sx_i < cols - 1 and body_top <= sy_i <= sp_ymax:
                 rc, gc, bc = hsv_to_rgb(sp[5], 0.9, 1.0)
                 out.append(f"\x1b[{sy_i};{sx_i}H{rgb_fg(rc, gc, bc)}\x1b[1m{sp[4]}\x1b[0m")
                 next_sp.append(sp)
         sparks = next_sp
 
-        for r in range(3 + max_h, rows - 1):
-            out.append(f"\x1b[{r};1H\x1b[K")
-        out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
-        out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[+/x]\x1b[0m\x1b[48;5;235mAdd/Del \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
+        if clean_mode:
+            for r in range(body_top + max_h, rows + 1):
+                out.append(f"\x1b[{r};1H\x1b[K")
+            out.append("\x1b[0m\x1b[?2026l")
+        else:
+            for r in range(3 + max_h, rows - 1):
+                out.append(f"\x1b[{r};1H\x1b[K")
+            out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
+            out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[+/x]\x1b[0m\x1b[48;5;235mAdd/Del \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.028)
 
@@ -10796,10 +10847,12 @@ fx_aliases = {
     "ripple": "wave", "flag": "wave",
     "flame": "fire", "burn": "fire",
     "prism": "rainbow", "rgb": "rainbow",
+    "interact": "canvas", "sandbox": "canvas", "live": "canvas",
 }
 
 def dispatch_fx_name(fn):
     fn = fx_aliases.get(fn, fn)
+    if fn == "canvas": return run_interact_sandbox()
     if fn == "hand": return run_hand_fx()
     if fn == "3d": return run_3d_fx()
     if fn == "chomp": return run_chomp_fx()
@@ -10836,7 +10889,7 @@ try:
     else:
         cur_cat = category
         cur_mode = fx_aliases.get(mode, mode)
-        if cur_cat == "fx" and cur_mode not in fx_cycle:
+        if cur_cat == "fx" and cur_mode not in fx_cycle and cur_mode != "canvas":
             cur_mode = "hand"
         while not stop_flag:
             if cur_cat == "interact":
@@ -10880,6 +10933,10 @@ PYFXENGINE
 
 run_ff_fx() {
   local sub="${1:-}" arg2="${2:-}"
+  if [ "$arg2" = "--clean" ] || [ "$arg2" = "--no-controls" ]; then
+    FF_CLEAN_DISPLAY=1
+    arg2="${3:-}"
+  fi
   case "$sub" in
     ""|tui|menu|studio)
       tui_fx_studio 1
@@ -10898,6 +10955,7 @@ run_ff_fx() {
       echo "  glitch     Cyberpunk CRT scanline & RGB chromatic aberration glitching"
       echo "  fire       Rising thermal plasma fire shader"
       echo "  wave       60fps sine-wave flag ripple shader across logo & system info"
+      echo "  canvas     Clean Fastfetch display canvas (use --clean on any mode to hide controls)"
       local cur_fx="off"
       [ -s "$ACTIVE_FX_FILE" ] && cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
       echo "Startup default effect: $cur_fx (change with 'ff fx set <name|off>')"
@@ -10917,6 +10975,9 @@ run_ff_fx() {
       rm -f "$ACTIVE_FX_FILE" "$FAST_META" 2>/dev/null || true
       echo "Default startup effect disabled"
       return 0 ;;
+    canvas|interact|sandbox|live)
+      _ff_run_interactive_engine "interact" "sandbox"
+      return $? ;;
     random|rand)
       local -a fx_pool=(hand 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire)
       sub="${fx_pool[$(( RANDOM % ${#fx_pool[@]} ))]}" ;;
@@ -10950,7 +11011,11 @@ run_ff_game() {
 }
 
 run_ff_interact() {
-  _ff_run_interactive_engine "interact" "sandbox"
+  if [ "${1:-}" = "--clean" ] || [ "${1:-}" = "--no-controls" ] || [ "${1:-}" = "clean" ]; then
+    FF_CLEAN_DISPLAY=1 _ff_run_interactive_engine "interact" "sandbox"
+  else
+    _ff_run_interactive_engine "interact" "sandbox"
+  fi
 }
 
 # ── Doctor (with --fix auto-repair) ─────────────────────────
@@ -14295,7 +14360,8 @@ main() {
     life|conway)
       run_ff_game life ;;
     interact|sandbox|live)
-      run_ff_interact ;;
+      shift
+      run_ff_interact "$@" ;;
     _interact-dump)
       local _ic1="" _ikc="" _itc=""
       IFS=$'\t' read -r _ic1 _ikc _itc < <(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // "")] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '\t\t')
