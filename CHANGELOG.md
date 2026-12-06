@@ -6,11 +6,12 @@ Not the world's most organized changelog, but here's roughly what changed.
 
 Got tired of hammering number keys and watching the terminal flicker, so this update mostly makes the TUI nicer to use and fixes a pile of bugs.
 
-- Arrow keys work in the TUI now (`↑`/`↓`/`←`/`→`, vim keys too, `Enter` to pick). Old number/letter hotkeys still work.
-- Rewrote the TUI drawing loop to buffer frames instead of clearing and redrawing line by line. Way less flicker, way fewer subshells.
-- Logo gallery is actually fast now. Built-in logos get cached once per fastfetch version, `Tab` swaps to your custom logos, `←`/`→` flips through previews without kicking you back to the list, `a` applies immediately, and `x` jumps to a random one.
-- `ff` starts faster too (caches terminal width math and checks for updates in the background instead of making you wait on curl).
-- Added a bunch of extra stuff: visual module reorder editor, interactive backup picker with diff, 10 color themes with color swatches, a `server` preset, named config profiles (`ff profile`), display tweaks (`ff display`), logo padding/position, `ff undo` (or `Z` in the TUI), `ff edit`, and `ff doctor --fix`.
+- Arrow keys work in the TUI now (`↑`/`↓`/`←`/`→`, vim keys too, `Enter` to pick), and resizing the terminal no longer scrambles the box. Old number/letter hotkeys still work.
+- Rewrote the TUI drawing loop to buffer frames instead of clearing and redrawing line by line, and added a quick logo/module count line up top. Way less flicker, way fewer subshells.
+- Logo gallery is actually fast now and shows built-in previews in full color (fixed `--pipe` stripping color). Built-in logos get cached once per fastfetch version, `Tab` swaps to custom logos, `←`/`→` flips through previews without kicking you back, `a` applies immediately, `x` jumps to a random one, `c` cycles color themes right in the preview, and `*` marks whatever logo you're already using.
+- `ff` starts faster too. Terminal width math AND downscaled ASCII logos get cached on disk, `sed`+`awk` pipes were merged into single passes, and update checks run in the background instead of making you wait on curl.
+- Added a bunch of extra stuff: visual module reorder editor, interactive backup picker with diff, 12 color themes with swatches (added `everforest`, `kanagawa`, and `random`), `ff random` / `X` in the TUI to roll a logo + theme combo, `ff bench` to time how fast your config runs, `ff completions install` so you don't have to copy-paste completion scripts, a `server` preset, named config profiles (`ff profile`), display tweaks (`ff display`), logo padding/position, `ff undo` (or `Z` in the TUI), `ff edit`, and `ff doctor --fix` (now checks terminal image support and PATH too).
+- Installer now backs up your old `config.jsonc` before overwriting it even if you forget `-nodelete`.
 - Bug fixes: real JSONC comment stripping (without breaking `https://` URLs), Fish shell PATH actually using fish syntax instead of bash `export`, atomic config writes, `~/` path expansion, booleans/numbers not turning into strings in `ff module set`, gallery crashing at page 1/last under `set -e`, macOS bash 3.2 `diff` error, and `ff reset os` ignoring custom OS names.
 
 ## V1.7.0

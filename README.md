@@ -10,11 +10,11 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 - Render images with chafa, or with the Kitty graphics protocol if you're in Kitty. In auto mode it picks whichever one fits.
 - Resize the logo to your terminal on every run, so nothing wraps.
 - Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
-- Add, remove, toggle, visually reorder, and tweak modules — or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
-- Recolor the logo by slot, with 175+ named colors (plus hex, ANSI codes, 24-bit swatches, and 10 themes like `nord`, `catppuccin`, `dracula`, `gruvbox`, `tokyonight`).
+- Add, remove, toggle, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
+- Recolor the logo by slot, with 175+ named colors (plus hex, ANSI codes, 24-bit swatches, and 12 themes like `nord`, `catppuccin`, `dracula`, `gruvbox`, `tokyonight`, `everforest`, `kanagawa`).
 - Tweak display separators, key colors, compact mode, and save/load full named config profiles.
-- Back up, diff, undo, edit, export, import, auto-repair (`ff doctor --fix`), and reset the config (even with JSONC comments).
-- Browse fastfetch's built-in and custom logos in a cached gallery, flip through previews with arrow keys, and apply one.
+- Back up, diff, undo, edit, export, import, benchmark (`ff bench`), auto-repair (`ff doctor --fix`), and reset the config (even with JSONC comments).
+- Browse fastfetch's built-in and custom logos in a cached gallery, flip through full-color previews with arrow keys, test themes live, and apply one.
 - A flicker-free TUI menu for all of the above, with arrow key navigation and number/letter hotkeys.
 
 ## Support (or lack of it)
@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main/in
 
 The installer drops two things in `~/.local/bin`: `fastfetch-config` and a tiny `ff` wrapper. It writes a default config to `~/.config/fastfetch/config.jsonc`, puts some ASCII logos in `~/.config/fastfetch/logos`, and adds `~/.local/bin` to your PATH in your shell rc.
 
-One warning: if you already have a config, the installer overwrites it. To keep the one you have, pass `-nodelete`:
+One note: if you already have a config, the installer backs it up to `~/.config/fastfetch/backups/` before writing the default. To keep your current config untouched, pass `-nodelete`:
 ```
 curl -fsSL https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main/install-ff.sh | bash -s -- -nodelete
 ```
@@ -81,7 +81,9 @@ ff gallery               # browse built-in & custom logos (arrow keys + search)
 - `ff doctor [--fix]`: check for missing pieces or auto-repair config/dirs.
 - `ff diff [backup]`: see what changed since a backup.
 - `ff edit`: edit `config.jsonc` in `$EDITOR` with automatic JSON validation.
-- `ff completions <bash|zsh|fish>`: print shell completions.
+- `ff random`: roll a random built-in logo + color theme combo and preview it.
+- `ff bench [runs]`: measure how fast fastfetch runs with your current config.
+- `ff completions <bash|zsh|fish|install>`: print or auto-install shell completions.
 - `ff update`: get the latest stable. `ff update testing` switches to testing, and `ff update check` just looks without installing.
 
 ## Where things live
