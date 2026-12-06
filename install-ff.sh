@@ -847,9 +847,15 @@ _f_item() {
   [ "$is_danger" -eq 1 ] && kcol="$C_RED_B"
   [ "$is_danger" -eq 2 ] && kcol="$C_YELLOW_B"
   [ "$is_danger" -eq 3 ] && kcol="$C_CYAN_B"
+  local max_t=$(( TUI_W - 8 - ${#key_lbl} ))
+  [ "${#text}" -gt "$max_t" ] && text="${text:0:$((max_t - 3))}..."
+  local pad=$(( TUI_W - 6 - ${#key_lbl} - ${#text} ))
+  [ "$pad" -lt 0 ] && pad=0
+  local sp=""
+  printf -v sp '%*s' "$pad" ""
   _hit_add "$_FRAME_ROW" 1 "$TUI_W" "item:${idx}"
   if [ "$idx" -eq "$sel" ]; then
-    _FRAME+="${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${text}${C_RST}"$'\033[K\n'
+    _FRAME+="${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${text}${sp}${C_RST}"$'\033[K\n'
   else
     _FRAME+="   ${kcol}${key_lbl})${C_RST}  ${text}"$'\033[K\n'
   fi
@@ -1892,12 +1898,27 @@ auto_fit_and_run() {
       --fx=*|--effect=*) run_fx="${arg#*=}" ;;
       --3d|--spin) run_fx="3d" ;;
       --hand|--grab) run_fx="hand" ;;
+      --chomp|--pacman) run_fx="chomp" ;;
+      --laser|--beam) run_fx="laser" ;;
+      --gravity|--physics) run_fx="gravity" ;;
+      --vortex|--blackhole) run_fx="vortex" ;;
+      --fireworks) run_fx="fireworks" ;;
       --matrix) run_fx="matrix" ;;
       --rainbow) run_fx="rainbow" ;;
       --glitch) run_fx="glitch" ;;
-      --gravity|--physics) run_fx="gravity" ;;
+      --fire) run_fx="fire" ;;
+      --wave) run_fx="wave" ;;
       --game|--play) skip_next="game" ;;
       --game=*|--play=*) run_game="${arg#*=}" ;;
+      --doom|--raycaster) run_game="doom" ;;
+      --snake) run_game="snake" ;;
+      --breakout) run_game="breakout" ;;
+      --tetris) run_game="tetris" ;;
+      --invaders) run_game="invaders" ;;
+      --pong) run_game="pong" ;;
+      --2048) run_game="2048" ;;
+      --flappy) run_game="flappy" ;;
+      --life) run_game="life" ;;
       --interact|--sandbox|--live) run_interact=1 ;;
       --logo|--logo-type|--logo-type=*|--logo=*|-l)
         has_logo_override=1
@@ -10828,10 +10849,10 @@ _ff_complete() {
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
-    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list hand grab 3d spin chomp pacman laser gravity physics matrix glitch wave rainbow fire random set off" -- "$cur") ); return ;;
-    game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list snake breakout pong tetris doom raycaster flappy life random" -- "$cur") ); return ;;
+    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks matrix glitch wave rainbow fire random set off" -- "$cur") ); return ;;
+    game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --static --chafa --fps --fx --3d --hand --matrix --rainbow --glitch --gravity --game --interact logo logo-only player fx effect grab hand 3d chomp laser gravity matrix glitch wave rainbow fire game play arcade snake breakout tetris doom flappy interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --static --chafa --fps --fx --3d --hand --vortex --fireworks --matrix --rainbow --glitch --gravity --game --doom --snake --tetris --invaders --pong --2048 --interact logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -10846,7 +10867,7 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--audio --once --no-loop --volume --static --chafa --fps logo logo-only player os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(--audio --once --no-loop --volume --static --chafa --fps --fx --game --interact logo logo-only player fx grab 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -10865,6 +10886,8 @@ _ff() {
     module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
     preset)    _values 'preset' default minimal logo-only player pfetch neofetch hardware server full ;;
     profile)   _values 'profile' list save load delete ;;
+    fx|effect|effects) _values 'fx' tui list hand grab 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire random set off ;;
+    game|games|play|arcade) _values 'game' tui list doom snake breakout tetris invaders pong 2048 flappy life random ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
     update)    _values 'update' check testing --force ;;
     doctor|check) _values 'doctor' --fix ;;
@@ -11071,23 +11094,27 @@ Fetch (areofyl/fetch 3D) & Neofetch Config Support:
   neofetch import [f]   Import ~/.config/neofetch/config.conf into Fastfetch (ff)
 
 Interactive Logo FX, 3D Extrusion, Arcade Games & Live Sandbox:
-  fx|effect [tui|name]  Open Arcade & FX Studio TUI or run a 60fps interactive effect:
-                        hand (logo hand grabs/throws output lines!), 3d (interactive 3D extruded
-                        spinning logo with mouse drag & arrow keys), chomp (Pac-Man eats output),
-                        laser (logo fires plasma laser at specs), gravity (2D particle physics +
-                        shockwaves), matrix, glitch, wave, rainbow, fire, random
+  fx|effect [tui|name]  Open tabbed Arcade & FX Studio or run a 60fps interactive effect:
+                        hand (logo hand grabs/throws output lines), 3d (3D extruded spinning logo),
+                        gravity (2D sand/debris collision physics + stacking + [g] flip + [r] rewind),
+                        vortex (black hole gravitational lensing), laser (24-bit plasma laser),
+                        chomp (Pac-Man eats specs), fireworks (24-bit logo fireworks),
+                        matrix, rainbow, glitch, fire, wave (press [m] to cycle shaders), random
   fx set <name|off>     Set a persistent startup effect for 'ff' (or 'ff fx off' to reset)
-  grab|3d|chomp|laser|gravity|matrix|glitch|wave|rainbow|fire
-                        Direct shortcuts for any interactive logo effect
+  grab|3d|gravity|vortex|laser|chomp|fireworks|matrix|rainbow|glitch|fire|wave
+                        Direct terminal shortcuts for every interactive logo effect
   game|play|arcade [n]  Play a working 60fps game right inside your Fastfetch logo area:
-                        snake (press [u] to slither out of the logo and eat your system specs!),
-                        breakout (your logo IS the destructible brick level!),
-                        tetris (colored block Tetris in logo column),
-                        doom (3D first-person raycaster maze inside the logo!),
-                        flappy (Flappy Logo/Tux), life (Conway's Game of Life seeded by your output)
+                        doom (3D raycaster with textured walls, shotgun, demons & radar map),
+                        snake (24-bit arcade snake; [u] slithers out to eat your system specs!),
+                        breakout (logo brick-breaker with power-ups & particles),
+                        tetris (24-bit bevel blocks with Next, Hold [c] & Combo HUD),
+                        invaders (Space Invaders defending your specs), pong (Neon Arcade Pong),
+                        2048 (24-bit tile puzzle), flappy (Flappy Arcade), life (Conway's Life)
+  doom|snake|breakout|tetris|invaders|pong|2048|flappy|life
+                        Direct terminal shortcuts for every playable logo game
   interact|sandbox|live Open your Fastfetch output as an interactive mouse & keyboard canvas
                         (click/arrows to select lines, [Enter] in-place edit, [[/]] reorder,
-                        [g] summon Grabber Hand, [l] fire Laser, [3] 3D spin, [1-5] launch games)
+                        [g] HandGrab, [l] Laser, [3] 3D, [v] Vortex, [1-7] launch games)
 
 Modules & Profiles:
   module|variable|var   List all modules
@@ -11780,7 +11807,7 @@ tui_display() {
 
 # ── TUI Modules Menu ────────────────────────────────────────
 tui_modules() {
-  local sel=0 count=10 dirty=1 mods_line="" toast=""
+  local sel=0 count=8 dirty=1 mods_line="" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
@@ -11789,33 +11816,31 @@ tui_modules() {
       mods_line="${mods_line%"${mods_line##*[![:space:]]}"}"
       if [ -z "$mods_line" ]; then
         mods_line="(0 modules - Logo-Only / YouTube Player mode)"
-      elif [ "${#mods_line}" -gt 50 ]; then
-        mods_line="${mods_line:0:47}..."
+      elif [ "${#mods_line}" -gt 46 ]; then
+        mods_line="${mods_line:0:43}..."
       fi
       dirty=0
     fi
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Modules${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Modules & Layout${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add "  ${C_DIM}Active: ${mods_line}${C_RST}"
     _frame_add ""
     _f_item 0 "$sel" "1" "Visual Editor (reorder & remove active modules)" 3
-    _f_item 1 "$sel" "2" "Module Catalog Picker (browse & toggle 40+ modules)" 3
-    _f_item 2 "$sel" "3" "Add a module by name"
-    _f_item 3 "$sel" "4" "Remove a module by name (or 'all' for Logo-Only)"
-    _f_item 4 "$sel" "5" "Move a module by position"
-    _f_item 5 "$sel" "6" "Set module property"
-    _f_item 6 "$sel" "7" "Easy set (key + format)"
-    _f_item 7 "$sel" "8" "Display settings (separator, key color, compact, palette)" 3
-    _f_item 8 "$sel" "9" "Module presets & profiles (includes Logo-Only)"
-    _f_item 9 "$sel" "0" "Back" 1
+    _f_item 1 "$sel" "2" "Module Catalog Picker (browse 40+ modules)" 3
+    _f_item 2 "$sel" "3" "Quick-Edit Any Module Output (cpu, os, ram...)" 2
+    _f_item 3 "$sel" "4" "Display Settings (separator, color, compact)" 3
+    _f_item 4 "$sel" "5" "Presets & Profiles (minimal, logo-only, full)"
+    _f_item 5 "$sel" "6" "Clear All Modules (Logo-Only / Player mode)" 2
+    _f_item 6 "$sel" "7" "Manual Add / Remove / Set Property"
+    _f_item 7 "$sel" "0" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [s] Quick-Set/Toggle  [c] Clear All (Logo-Only)  [d] Defaults  [1-9/0/q]${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [d] Defaults  [z] Undo  [v] Preview  [0/q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -11833,19 +11858,19 @@ tui_modules() {
           case "$_HIT_MATCH" in
             item:*)
               sel="${_HIT_MATCH#item:}"
-              if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+              if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
           esac
         else
           continue
         fi ;;
       ENTER)
-        if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+        if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
       s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H'; continue ;;
       c|C) clear_all_modules >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active (0 modules)!"; dirty=1; continue ;;
       d|D) apply_preset default >/dev/null 2>&1 || true; toast="Restored default modules"; dirty=1; continue ;;
       z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
-      1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
+      1|2|3|4|5|6|7|0|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
@@ -11853,24 +11878,19 @@ tui_modules() {
     case "$act" in
       1) tui_modules_visual; dirty=1; printf '\033[2J\033[H' ;;
       2) tui_module_picker; dirty=1; printf '\033[2J\033[H' ;;
-      3) local name=""; read -r -p "Module name to add: " name </dev/tty; [ -n "$name" ] && { add_module "$name"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
-      4) local name=""; read -r -p "Module name to remove (or 'all' for Logo-Only): " name </dev/tty; [ -n "$name" ] && { remove_module "$name"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
-      5) local name="" pos=""; read -r -p "Module name: " name </dev/tty; read -r -p "New position (1-based): " pos </dev/tty; [ -n "$name" ] && { move_module "$name" "$pos"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
-      6) local name="" key="" val=""; read -r -p "Module name: " name </dev/tty; read -r -p "Property key: " key </dev/tty; read -r -p "Property value: " val </dev/tty; [ -n "$name" ] && { set_module "$name" "$key" "$val"; dirty=1; _tui_pause; }; printf '\033[2J\033[H' ;;
-      7) local name="" key="" fmt="" nlow=""
-         read -r -p "Module name: " name </dev/tty; read -r -p "Display label (key): " key </dev/tty; read -r -p "Display value (format): " fmt </dev/tty
-         nlow=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
-         if [ -z "$nlow" ] || [ "$(module_exists "$nlow")" -eq 0 ]; then
-           echo -e "${C_RED}Module '$name' not found${C_RST}"
-         else
-           set_module "$nlow" "key" "$key"
-           set_module "$nlow" "format" "$fmt"
-           echo -e "${C_GREEN}Easy-set complete: $name -> $fmt${C_RST}"
-           dirty=1
-         fi
-         _tui_pause; printf '\033[2J\033[H' ;;
-      8) tui_display; dirty=1; printf '\033[2J\033[H' ;;
-      9) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
+      3) tui_quick_module; dirty=1; printf '\033[2J\033[H' ;;
+      4) tui_display; dirty=1; printf '\033[2J\033[H' ;;
+      5) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
+      6) clear_all_modules >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active (0 modules)!"; dirty=1 ;;
+      7) local mode_m="" name="" key="" val=""
+         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Action (add / remove / move / set): ")" mode_m </dev/tty
+         case "$mode_m" in
+           add)    read -r -p "Module name: " name </dev/tty; [ -n "$name" ] && { add_module "$name"; dirty=1; _tui_pause; } ;;
+           remove|rm) read -r -p "Module name (or 'all'): " name </dev/tty; [ -n "$name" ] && { remove_module "$name"; dirty=1; _tui_pause; } ;;
+           move|mv) read -r -p "Module name: " name </dev/tty; read -r -p "Position (1-based): " val </dev/tty; [ -n "$name" ] && { move_module "$name" "$val"; dirty=1; _tui_pause; } ;;
+           set)    read -r -p "Module name: " name </dev/tty; read -r -p "Property key: " key </dev/tty; read -r -p "Value: " val </dev/tty; [ -n "$name" ] && { set_module "$name" "$key" "$val"; dirty=1; _tui_pause; } ;;
+         esac
+         printf '\033[2J\033[H' ;;
       0|q|Q) break ;;
     esac
   done
@@ -11878,7 +11898,7 @@ tui_modules() {
 
 # ── TUI Logo Menu ───────────────────────────────────────────
 tui_logo() {
-  local sel=0 count=10 dirty=1 ltype="auto" lsrc="auto" lpos="left" toast=""
+  local sel=0 count=8 dirty=1 ltype="auto" lsrc="auto" lpos="left" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
@@ -11887,29 +11907,27 @@ tui_logo() {
       dirty=0
     fi
     local ldisp="${lsrc##*/}"
-    [ "${#ldisp}" -gt 32 ] && ldisp="${ldisp:0:29}..."
+    [ "${#ldisp}" -gt 28 ] && ldisp="${ldisp:0:25}..."
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Logo${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Logo & Media${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add "  ${C_DIM}Current: ${C_WHITE}${ldisp}${C_RST}  ${C_DIM}(${ltype}, pos: ${lpos})${C_RST}"
     _frame_add ""
-    _f_item 0 "$sel" "1" "Enter logo name, image, GIF, or video"
-    _f_item 1 "$sel" "2" "Roll a random built-in logo"
-    _f_item 2 "$sel" "3" "Pick from logos folder (~/.config/fastfetch/logos)"
-    _f_item 3 "$sel" "4" "Set logo position (left / top / right)"
-    _f_item 4 "$sel" "5" "Set logo padding (right or top right left)"
-    _f_item 5 "$sel" "6" "Auto-detect OS logo"
-    _f_item 6 "$sel" "7" "Search & Browse YouTube Videos (interactive TUI)" 3
-    _f_item 7 "$sel" "8" "Load video & OS name from YouTube URL" 2
-    _f_item 8 "$sel" "9" "Open Logo Gallery (built-in + custom)" 3
-    _f_item 9 "$sel" "0" "Back" 1
+    _f_item 0 "$sel" "1" "Open Logo Gallery (built-in + custom logos)" 3
+    _f_item 1 "$sel" "2" "Set Logo by Name, File Path, GIF, or YouTube URL"
+    _f_item 2 "$sel" "3" "Search & Browse YouTube Videos (interactive)" 3
+    _f_item 3 "$sel" "4" "Roll a Random Built-in Logo"
+    _f_item 4 "$sel" "5" "Set Logo Position (left / top / right)"
+    _f_item 5 "$sel" "6" "Set Logo Padding (right or top right left)"
+    _f_item 6 "$sel" "7" "Auto-detect OS Logo (or type 'none' to hide)"
+    _f_item 7 "$sel" "0" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-9/0/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-7/0/q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -11927,69 +11945,54 @@ tui_logo() {
           case "$_HIT_MATCH" in
             item:*)
               sel="${_HIT_MATCH#item:}"
-              if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+              if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
           esac
         else
           continue
         fi ;;
       ENTER)
-        if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
-      1|2|3|4|5|6|7|8|9|0|v|V|q|Q) act="$_KEY" ;;
+        if [ "$sel" -eq 7 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      1|2|3|4|5|6|7|0|v|V|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
-      1)
+      1) gallery; dirty=1; printf '\033[2J\033[H' ;;
+      2)
         _cursor_show
         local name=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file in logos dir, YouTube URL, or path: ")" name </dev/tty
-        [ -n "$name" ] && { set_logo "$name"; dirty=1; _tui_pause; }
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file in logos dir, YouTube URL, or 'none': ")" name </dev/tty
+        if [ -n "$name" ]; then
+          if [[ "$name" =~ ^https?:// ]] && [[ "$name" == *"youtu"* ]]; then
+            set_youtube_logo "$name" || true
+          else
+            set_logo "$name"
+          fi
+          dirty=1; _tui_pause
+        fi
         printf '\033[2J\033[H' ;;
-      2)
+      3) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
+      4)
         local picked=""
         picked=$(set_random_logo 2>&1 | head -n 1 || true)
         toast="${picked:-Rolled random logo} (press [v] to preview)"
         dirty=1 ;;
-      3)
-        _cursor_show
-        install_custom_logos >/dev/null 2>&1 || true
-        echo "Files in $LOGOS_DIR:"
-        local cf=""
-        while IFS= read -r cf; do
-          [ -n "$cf" ] && printf '  [%s] %s\n' "$(_logo_kind_tag "$LOGOS_DIR/$cf")" "$cf"
-        done < <(list_custom_logos)
-        echo ""
-        local cname=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Pick any logo file (extension optional): ")" cname </dev/tty
-        [ -n "$cname" ] && { set_logo "$cname"; dirty=1; _tui_pause; }
-        printf '\033[2J\033[H' ;;
-      4)
+      5)
         _cursor_show
         local pos=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Position (left / top / right): ")" pos </dev/tty
         [ -n "$pos" ] && { set_logo_position "$pos" || true; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
-      5)
+      6)
         _cursor_show
         local p1="" p2="" p3=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Padding (e.g. '4' or '1 4 2' or 'reset'): ")" p1 p2 p3 </dev/tty
         [ -n "$p1" ] && { set_logo_padding "$p1" "$p2" "$p3" || true; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
-      6)
+      7)
         set_logo "auto" >/dev/null 2>&1 || true
         toast="Logo reset to auto-detect"
         dirty=1 ;;
-      7)
-        tui_youtube_search
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      8)
-        _cursor_show
-        local yturl=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} YouTube video URL: ")" yturl </dev/tty
-        [ -n "$yturl" ] && { set_youtube_logo "$yturl" || true; dirty=1; _tui_pause; }
-        printf '\033[2J\033[H' ;;
-      9) gallery; dirty=1; printf '\033[2J\033[H' ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
       0|q|Q) _cursor_show; break ;;
     esac
@@ -12927,103 +12930,217 @@ tui_other_fetchers() {
   done
 }
 
-# ── TUI Arcade, Interactive Logo FX & 3D Studio (`G` in main TUI) ─
+# ── TUI Tabbed Arcade, 3D & Interactive FX Studio (`G` in main TUI) ─
 tui_fx_studio() {
-  local sel=0 count=16 toast="" own_alt=0
+  local tab="${1:-1}" sel=0 toast="" own_alt=0
   if [ "$_ALT_ACTIVE" -eq 0 ]; then
     _alt_enter
     own_alt=1
   else
     printf '\033[2J\033[H'
   fi
-  local -a fx_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "c" "d" "e" "f" "0")
+  local -a fx_names=(hand 3d gravity vortex laser chomp fireworks matrix rainbow glitch fire wave)
+  local -a game_names=(doom snake breakout tetris invaders pong 2048 flappy life)
+
   while true; do
     _cursor_hide
-    local cur_fx="off (instant standard)"
-    if [ -s "$ACTIVE_FX_FILE" ]; then
-      cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
-    fi
+    local cur_fx="off"
+    [ -s "$ACTIVE_FX_FILE" ] && cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
+    [ "${#cur_fx}" -gt 16 ] && cur_fx="${cur_fx:0:13}..."
+
+    local t1="${C_DIM}  Interactive FX ${C_RST}"
+    local t2="${C_DIM}  Arcade Games   ${C_RST}"
+    local t3="${C_DIM}  Sandbox & Init ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Interactive FX ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ Arcade Games   ${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸ Sandbox & Init ${C_RST}"
+
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_MAGENTA_B}${C_BOLD}Fastfetch Arcade, 3D & Interactive FX Studio${C_RST}"
-    _f_center "${C_DIM}Startup FX: ${C_YELLOW_B}${cur_fx}${C_DIM}  ([s] set selected as startup, [x] clear)${C_RST}"
+    _f_center "${C_MAGENTA_B}${C_BOLD}Fastfetch Interactive FX & Arcade Studio${C_RST}"
+    _f_center "${C_DIM}Startup FX: ${C_YELLOW_B}${cur_fx}${C_DIM}  |  [Tab] Switch Tab${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_2col "$sel" 0 "1" "Hand Grabber FX"   8  "9" "Logo Snake Game"    "$C_YELLOW_B" "$C_CYAN_B"
-    _f_2col "$sel" 1 "2" "3D Extruded Spin"  9  "A" "Logo BrickBreaker"  "$C_YELLOW_B" "$C_CYAN_B"
-    _f_2col "$sel" 2 "3" "Pac-Man Chomper"   10 "B" "Logo Area Tetris"   "$C_YELLOW_B" "$C_CYAN_B"
-    _f_2col "$sel" 3 "4" "Logo Laser Beam"   11 "C" "3D DOOM Raycaster"  "$C_YELLOW_B" "$C_CYAN_B"
-    _f_2col "$sel" 4 "5" "Gravity Physics"   12 "D" "Flappy Logo Game"   "$C_YELLOW_B" "$C_CYAN_B"
-    _f_2col "$sel" 5 "6" "Matrix Rain"       13 "E" "Conway's Life"      "$C_YELLOW_B" "$C_CYAN_B"
-    _f_2col "$sel" 6 "7" "Cyber CRT Glitch"  14 "F" "Interactive Canvas" "$C_GREEN_B"  "$C_CYAN_B"
-    _f_2col "$sel" 7 "8" "Rainbow / Fire"    15 "0" "Back to Main Menu"  "$C_RED_B"    "$C_CYAN_B"
+    local tab_row="$_FRAME_ROW"
+    _hit_add "$tab_row" 2  19 "tab:1"
+    _hit_add "$tab_row" 20 37 "tab:2"
+    _hit_add "$tab_row" 38 57 "tab:3"
+    _f_row "  ${t1} ${t2} ${t3}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+
+    if [ "$tab" -eq 1 ]; then
+      [ "$sel" -ge 12 ] && sel=0
+      _f_2col_box "$sel" 0 "1" "Hand Grabber FX"   6  "7" "Logo Fireworks"    "$C_CYAN_B" "$C_CYAN_B"
+      _f_2col_box "$sel" 1 "2" "3D Extruded Spin"  7  "8" "Matrix Rain"       "$C_CYAN_B" "$C_CYAN_B"
+      _f_2col_box "$sel" 2 "3" "Gravity Physics"   8  "9" "Rainbow Prism"     "$C_CYAN_B" "$C_CYAN_B"
+      _f_2col_box "$sel" 3 "4" "Black Hole Vortex" 9  "A" "Cyber CRT Glitch"  "$C_CYAN_B" "$C_CYAN_B"
+      _f_2col_box "$sel" 4 "5" "Logo Laser Beam"   10 "B" "Plasma Fire"       "$C_CYAN_B" "$C_CYAN_B"
+      _f_2col_box "$sel" 5 "6" "Pac-Man Chomper"   11 "C" "Sine Wave Flag"    "$C_CYAN_B" "$C_CYAN_B"
+    elif [ "$tab" -eq 2 ]; then
+      [ "$sel" -ge 10 ] && sel=0
+      _f_2col_box "$sel" 0 "1" "DOOM 3D Engine"    5 "6" "Neon Arcade Pong"   "$C_YELLOW_B" "$C_YELLOW_B"
+      _f_2col_box "$sel" 1 "2" "Arcade Snake"      6 "7" "2048 Tile Puzzle"   "$C_YELLOW_B" "$C_YELLOW_B"
+      _f_2col_box "$sel" 2 "3" "Logo BrickBreaker" 7 "8" "Flappy Arcade"      "$C_YELLOW_B" "$C_YELLOW_B"
+      _f_2col_box "$sel" 3 "4" "Bevel Tetris"      8 "9" "Conway's Life"      "$C_YELLOW_B" "$C_YELLOW_B"
+      _f_2col_box "$sel" 4 "5" "Space Invaders"    9 "0" "Back to Main Menu"  "$C_RED_B"    "$C_YELLOW_B"
+    else
+      [ "$sel" -ge 6 ] && sel=0
+      local -a s_keys=("1" "2" "3" "4" "5" "0")
+      local -a s_lbls=(
+        "Launch Live Output Sandbox (ff interact)"
+        "Launch Random Interactive Effect"
+        "Launch Random Logo Arcade Game"
+        "Set Startup Effect (runs on 'ff')"
+        "Disable Startup Effect (instant 'ff')"
+        "Back to Main Menu"
+      )
+      local -a s_cols=("$C_CYAN_B" "$C_YELLOW_B" "$C_YELLOW_B" "$C_GREEN_B" "$C_GREEN_B" "$C_RED_B")
+      local si=0
+      for ((si=0; si<6; si++)); do
+        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "item:${si}"
+        if [ "$si" -eq "$sel" ]; then
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${s_cols[$si]}${s_keys[$si]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${s_lbls[$si]}${C_RST}"
+        else
+          _f_gpad "  ${s_cols[$si]}${s_keys[$si]})${C_RST}  ${s_lbls[$si]}"
+        fi
+      done
+    fi
+
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    elif [ "$tab" -eq 1 ]; then
+      _frame_add "  ${C_DIM}[Enter/Click] Launch  [Tab] Arcade  [s] Set Startup  [x] Clear  [q] Back${C_RST}"
+    elif [ "$tab" -eq 2 ]; then
+      _frame_add "  ${C_DIM}[Enter/Click] Play Game  [Tab] Sandbox  [r] Random Game  [q] Back${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Launch  [Arrows/Tab] Move  [s] Set Startup FX  [x] Disable Startup FX  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Enter/Click] Select  [Tab] Interactive FX  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
     local act=""
+    local max_c=12 col_h=6
+    [ "$tab" -eq 2 ] && { max_c=10; col_h=5; }
+    [ "$tab" -eq 3 ] && { max_c=6; col_h=6; }
+
     case "$_KEY" in
       RESIZE) continue ;;
+      TAB) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      SHIFT_TAB) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
       UP|k|K|WHEEL_UP)
-        if [ "$sel" -lt 8 ]; then sel=$(( (sel - 1 + 8) % 8 )); else sel=$(( 8 + (sel - 8 - 1 + 8) % 8 )); fi
+        if [ "$tab" -eq 3 ]; then
+          sel=$(( (sel - 1 + max_c) % max_c ))
+        elif [ "$sel" -lt "$col_h" ]; then
+          sel=$(( (sel - 1 + col_h) % col_h ))
+        else
+          sel=$(( col_h + (sel - col_h - 1 + col_h) % col_h ))
+        fi
         continue ;;
       DOWN|j|J|WHEEL_DOWN)
-        if [ "$sel" -lt 8 ]; then sel=$(( (sel + 1) % 8 )); else sel=$(( 8 + (sel - 8 + 1) % 8 )); fi
+        if [ "$tab" -eq 3 ]; then
+          sel=$(( (sel + 1) % max_c ))
+        elif [ "$sel" -lt "$col_h" ]; then
+          sel=$(( (sel + 1) % col_h ))
+        else
+          sel=$(( col_h + (sel - col_h + 1) % col_h ))
+        fi
         continue ;;
-      LEFT|h)  [ "$sel" -ge 8 ] && sel=$(( sel - 8 )); continue ;;
-      RIGHT|l) [ "$sel" -lt 8 ] && sel=$(( sel + 8 )); continue ;;
-      TAB|SHIFT_TAB)
-        if [ "$sel" -lt 8 ]; then sel=$(( sel + 8 )); else sel=$(( sel - 8 )); fi
+      LEFT|h)
+        if [ "$tab" -eq 3 ]; then
+          tab=2; sel=0
+        elif [ "$sel" -ge "$col_h" ]; then
+          sel=$(( sel - col_h ))
+        else
+          tab=$(( ((tab + 1) % 3) + 1 )); sel=0
+        fi
+        continue ;;
+      RIGHT|l)
+        if [ "$tab" -eq 3 ]; then
+          tab=1; sel=0
+        elif [ "$sel" -lt "$col_h" ]; then
+          sel=$(( sel + col_h ))
+        else
+          tab=$(( (tab % 3) + 1 )); sel=0
+        fi
         continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
-            item:*) sel="${_HIT_MATCH#item:}"; act="${fx_keys[$sel]}" ;;
+            tab:*) tab="${_HIT_MATCH#tab:}"; sel=0; continue ;;
+            item:*) sel="${_HIT_MATCH#item:}"; act="LAUNCH" ;;
           esac
         else
           continue
         fi ;;
       s|S)
-        local -a fx_map=(hand 3d chomp laser gravity matrix glitch rainbow)
-        if [ "$sel" -lt 8 ]; then
-          run_ff_fx set "${fx_map[$sel]}" >/dev/null 2>&1 || true
-          toast="Set '${fx_map[$sel]}' as default startup effect for 'ff'!"
+        if [ "$tab" -eq 1 ] && [ "$sel" -lt 12 ]; then
+          run_ff_fx set "${fx_names[$sel]}" >/dev/null 2>&1 || true
+          toast="Startup FX set to '${fx_names[$sel]}' (use [x] to clear)"
         else
-          toast="Select an effect in the left column (1-8) to set as startup effect"
+          toast="Switch to Interactive FX tab and highlight an effect, then press [s]"
         fi
         continue ;;
       x|X)
         run_ff_fx off >/dev/null 2>&1 || true
-        toast="Cleared startup effect (standard instant 'ff' restored)"
+        toast="Startup FX disabled (standard instant 'ff' restored)"
         continue ;;
-      ENTER) act="${fx_keys[$sel]}" ;;
+      r|R)
+        if [ "$tab" -eq 2 ]; then
+          run_ff_game random; _alt_enter
+        else
+          run_ff_fx random; _alt_enter
+        fi
+        continue ;;
+      ENTER) act="LAUNCH" ;;
       MOUSE_RIGHT|q|Q|ESC) break ;;
       *) act="$_KEY" ;;
     esac
 
-    case "$act" in
-      1) _ff_run_interactive_engine "fx" "hand"; _alt_enter ;;
-      2) _ff_run_interactive_engine "fx" "3d"; _alt_enter ;;
-      3) _ff_run_interactive_engine "fx" "chomp"; _alt_enter ;;
-      4) _ff_run_interactive_engine "fx" "laser"; _alt_enter ;;
-      5) _ff_run_interactive_engine "fx" "gravity"; _alt_enter ;;
-      6) _ff_run_interactive_engine "fx" "matrix"; _alt_enter ;;
-      7) _ff_run_interactive_engine "fx" "glitch"; _alt_enter ;;
-      8) _ff_run_interactive_engine "fx" "rainbow"; _alt_enter ;;
-      9) _ff_run_interactive_engine "game" "snake"; _alt_enter ;;
-      a|A) _ff_run_interactive_engine "game" "breakout"; _alt_enter ;;
-      b|B) _ff_run_interactive_engine "game" "tetris"; _alt_enter ;;
-      c|C) _ff_run_interactive_engine "game" "doom"; _alt_enter ;;
-      d|D) _ff_run_interactive_engine "game" "flappy"; _alt_enter ;;
-      e|E) _ff_run_interactive_engine "game" "life"; _alt_enter ;;
-      f|F) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter ;;
-      0|q|Q) break ;;
-    esac
+    if [ "$tab" -eq 1 ]; then
+      local idx=-1
+      case "$act" in
+        LAUNCH) idx="$sel" ;;
+        1) idx=0 ;; 2) idx=1 ;; 3) idx=2 ;; 4) idx=3 ;; 5) idx=4 ;; 6) idx=5 ;;
+        7) idx=6 ;; 8) idx=7 ;; 9) idx=8 ;; a|A) idx=9 ;; b|B) idx=10 ;; c|C) idx=11 ;;
+        0) break ;;
+      esac
+      if [ "$idx" -ge 0 ] && [ "$idx" -lt 12 ]; then
+        _ff_run_interactive_engine "fx" "${fx_names[$idx]}"
+        _alt_enter
+      fi
+    elif [ "$tab" -eq 2 ]; then
+      local idx=-1
+      case "$act" in
+        LAUNCH) idx="$sel" ;;
+        1) idx=0 ;; 2) idx=1 ;; 3) idx=2 ;; 4) idx=3 ;; 5) idx=4 ;;
+        6) idx=5 ;; 7) idx=6 ;; 8) idx=7 ;; 9) idx=8 ;; 0) break ;;
+      esac
+      [ "$idx" -eq 9 ] && break
+      if [ "$idx" -ge 0 ] && [ "$idx" -lt 9 ]; then
+        _ff_run_interactive_engine "game" "${game_names[$idx]}"
+        _alt_enter
+      fi
+    else
+      local idx=-1
+      case "$act" in
+        LAUNCH) idx="$sel" ;;
+        1) idx=0 ;; 2) idx=1 ;; 3) idx=2 ;; 4) idx=3 ;; 5) idx=4 ;; 0) break ;;
+      esac
+      case "$idx" in
+        0) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter ;;
+        1) run_ff_fx random; _alt_enter ;;
+        2) run_ff_game random; _alt_enter ;;
+        3)
+          _cursor_show
+          local chosen_fx=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Startup FX (hand/3d/gravity/vortex/laser/chomp/fireworks/matrix/rainbow/off): ")" chosen_fx </dev/tty
+          [ -n "$chosen_fx" ] && { run_ff_fx set "$chosen_fx" >/dev/null 2>&1 || true; toast="Startup FX updated to '$chosen_fx'"; }
+          printf '\033[2J\033[H' ;;
+        4) run_ff_fx off >/dev/null 2>&1 || true; toast="Startup FX disabled" ;;
+        5) break ;;
+      esac
+    fi
   done
   [ "$own_alt" -eq 1 ] && _alt_leave
   _cursor_show
@@ -13034,10 +13151,10 @@ tui_fx_studio() {
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
-  # 2 columns x 9 rows (0..8 left column, 9..17 right column)
+  # 2 columns x 8 rows (0..7 left column, 8..15 right column)
   local sel=0 dirty=1 toast=""
   local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto"
-  local actions=("1" "2" "3" "4" "5" "p" "y" "g" "0" "6" "7" "8" "9" "l" "n" "i" "a" "f")
+  local actions=("1" "2" "3" "4" "5" "p" "y" "0" "6" "7" "8" "9" "l" "g" "i" "a")
 
   _alt_enter
   while true; do
@@ -13057,16 +13174,13 @@ tui_menu() {
     _f_center "${C_DIM}logo: ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype})  |  mods: ${cur_mods}${C_RST}"
     _f_center "${C_DIM}os: ${cur_os}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _frame_add ""
-    _f_2col "$sel" 0 "1" "Modules"          9  "6" "Images & Video"   "$C_GREEN_B"
-    _f_2col "$sel" 1 "2" "Logo"             10 "7" "Reset / Undo"     "$C_GREEN_B"
-    _f_2col "$sel" 2 "3" "OS Name"          11 "8" "Update"           "$C_GREEN_B"
-    _f_2col "$sel" 3 "4" "Colors & Themes"  12 "9" "Backup / Restore" "$C_GREEN_B"
-    _f_2col "$sel" 4 "5" "Status & Doctor"  13 "L" "Logo Gallery"     "$C_CYAN_B"
-    _f_2col "$sel" 5 "P" "Presets"          14 "N" "Fetch / Neofetch" "$C_MAGENTA_B" "$C_CYAN_B"
-    _f_2col "$sel" 6 "Y" "YouTube Search"   15 "I" "Live Output Edit" "$C_YELLOW_B"  "$C_RED_B"
-    _f_2col "$sel" 7 "G" "Arcade & 3D FX"   16 "A" "Help"             "$C_CYAN_B"    "$C_MAGENTA_B"
-    _frame_add ""
+    _f_2col_box "$sel" 0 "1" "Modules & Layout"  8  "6" "Images & Video"   "$C_GREEN_B"
+    _f_2col_box "$sel" 1 "2" "Logo & Media"      9  "7" "Reset / Undo"     "$C_GREEN_B"
+    _f_2col_box "$sel" 2 "3" "OS Name"           10 "8" "Update"           "$C_GREEN_B"
+    _f_2col_box "$sel" 3 "4" "Colors & Themes"   11 "9" "Backup / Restore" "$C_GREEN_B"
+    _f_2col_box "$sel" 4 "5" "Status & Doctor"   12 "L" "Logo Gallery"     "$C_CYAN_B"
+    _f_2col_box "$sel" 5 "P" "Presets & Fetch"   13 "G" "Arcade & 3D FX"   "$C_MAGENTA_B" "$C_CYAN_B"
+    _f_2col_box "$sel" 6 "Y" "YouTube Search"    14 "I" "Live Sandbox"     "$C_YELLOW_B"  "$C_RED_B"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     local qb_row="$_FRAME_ROW"
     _hit_add "$qb_row" 2  13 "act:v"
@@ -13076,12 +13190,12 @@ tui_menu() {
     _hit_add "$qb_row" 50 59 "act:z"
     _f_row "  ${C_CYAN_B}[V]${C_RST}Preview  ${C_YELLOW_B}[S]${C_RST}QuickMod  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[E]${C_RST}Edit  ${C_GREEN_B}[Z]${C_RST}Undo"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _f_2col_box "$sel" 8 "0" "Exit" 17 "F" "Pay Respects" "$C_MAGENTA_B" "$C_RED_B"
+    _f_2col_box "$sel" 7 "0" "Exit" 15 "A" "Help & CLI Docs" "$C_CYAN_B" "$C_RED_B"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [G] Arcade & 3D FX  [I] Live Sandbox  [Y] YouTube  [0/q] Exit${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Open  [G] FX & Arcade  [I] Sandbox  [N] Fetch/Neo  [0/q] Exit${C_RST}"
     fi
     _frame_flush
 
@@ -13091,32 +13205,32 @@ tui_menu() {
     case "$_KEY" in
       RESIZE) continue ;;
       UP|k|K|WHEEL_UP)
-        if [ "$sel" -lt 9 ]; then
-          sel=$(( (sel - 1 + 9) % 9 ))
+        if [ "$sel" -lt 8 ]; then
+          sel=$(( (sel - 1 + 8) % 8 ))
         else
-          sel=$(( 9 + (sel - 9 - 1 + 9) % 9 ))
+          sel=$(( 8 + (sel - 8 - 1 + 8) % 8 ))
         fi
         continue ;;
       DOWN|j|J|WHEEL_DOWN)
-        if [ "$sel" -lt 9 ]; then
-          sel=$(( (sel + 1) % 9 ))
+        if [ "$sel" -lt 8 ]; then
+          sel=$(( (sel + 1) % 8 ))
         else
-          sel=$(( 9 + (sel - 9 + 1) % 9 ))
+          sel=$(( 8 + (sel - 8 + 1) % 8 ))
         fi
         continue ;;
       LEFT|h)
-        [ "$sel" -ge 9 ] && sel=$(( sel - 9 ))
+        [ "$sel" -ge 8 ] && sel=$(( sel - 8 ))
         continue ;;
       RIGHT)
-        [ "$sel" -lt 9 ] && sel=$(( sel + 9 ))
+        [ "$sel" -lt 8 ] && sel=$(( sel + 8 ))
         continue ;;
       TAB|SHIFT_TAB)
-        if [ "$sel" -lt 9 ]; then sel=$(( sel + 9 )); else sel=$(( sel - 9 )); fi
+        if [ "$sel" -lt 8 ]; then sel=$(( sel + 8 )); else sel=$(( sel - 8 )); fi
         continue ;;
       HOME)
         sel=0; continue ;;
       END)
-        sel=8; continue ;;
+        sel=7; continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
@@ -13145,7 +13259,7 @@ tui_menu() {
       p|P) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
       l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
       y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
-      g|G) tui_fx_studio; dirty=1; printf '\033[2J\033[H' ;;
+      g|G) tui_fx_studio 1; dirty=1; printf '\033[2J\033[H' ;;
       i|I) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
       n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
       s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H' ;;
@@ -13181,8 +13295,6 @@ tui_menu() {
           fi
         fi
         break ;;
-      f|F)
-        toast="F's in the chat." ;;
       *) ;;
     esac
   done
@@ -13873,7 +13985,8 @@ main() {
         *) echo "Unknown option: ${2:-}"; echo "Usage: ff update [check] [testing] [--force]" ;;
       esac ;;
     tui|interactive|menu) tui_menu ;;
-    studio|arcade) tui_fx_studio ;;
+    studio) tui_fx_studio 1 ;;
+    arcade) tui_fx_studio 2 ;;
     fx|effect|effects)
       shift; run_ff_fx "$@" ;;
     grab|hand|snatch)
@@ -13886,6 +13999,10 @@ main() {
       run_ff_fx laser ;;
     gravity|physics|shatter)
       run_ff_fx gravity ;;
+    vortex|blackhole|singularity)
+      run_ff_fx vortex ;;
+    fireworks|celebrate|sparks)
+      run_ff_fx fireworks ;;
     matrix)
       run_ff_fx matrix ;;
     glitch|cyberpunk)
@@ -13898,14 +14015,20 @@ main() {
       run_ff_fx fire ;;
     game|games|play)
       shift; run_ff_game "$@" ;;
-    snake)
-      run_ff_game snake ;;
-    breakout|brick|pong)
-      run_ff_game breakout ;;
-    tetris)
-      run_ff_game tetris ;;
     doom|raycaster|3dmaze)
       run_ff_game doom ;;
+    snake)
+      run_ff_game snake ;;
+    breakout|brick|bricks)
+      run_ff_game breakout ;;
+    pong|pingpong)
+      run_ff_game pong ;;
+    tetris)
+      run_ff_game tetris ;;
+    invaders|spaceinvaders)
+      run_ff_game invaders ;;
+    2048|tiles)
+      run_ff_game 2048 ;;
     flappy)
       run_ff_game flappy ;;
     life|conway)
