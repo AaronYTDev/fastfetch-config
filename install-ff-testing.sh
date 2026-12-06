@@ -542,8 +542,13 @@ need_jq() {
 # Expand ~/ and strip surrounding quotes (for drag-and-drop paths)
 _expand_path() {
   local p="${1:-}"
+  p="${p#"${p%%[![:space:]]*}"}"
+  p="${p%"${p##*[![:space:]]}"}"
   p="${p#\"}" ; p="${p%\"}"
   p="${p#\'}" ; p="${p%\'}"
+  case "$p" in
+    file://*) p="${p#file://}"; p="${p//%20/ }" ;;
+  esac
   case "$p" in
     "~")   p="$HOME" ;;
     "~/"*) p="$HOME/${p#\~/}" ;;
@@ -1073,9 +1078,7 @@ set_logo_type_by_ext() {
     jq_apply --arg s "$path" --arg t "$preferred" '.logo.type = $t | .logo.source = $s | del(.logo.preserveAspectRatio)'
     if is_gif_ext "$path"; then
       echo "Animated GIF logo set ($preferred): $label"
-      if ! in_kitty_native || ! has_kitten; then
-        info "Tip: run 'ff gif play' anytime to play the GIF animated in this terminal"
-      fi
+      info "Run 'ff' to display the animated GIF in the logo area (or 'ff --static' for a single frame)."
     else
       echo "Logo set to image ($preferred): $label"
     fi
@@ -1189,6 +1192,39 @@ _image_pixel_dims() {
   return 1
 }
 
+# Compute proportional cell box "W H" fitting inside (max_w, max_h) while keeping exact aspect ratio.
+# Terminal cells are roughly 1:2 (width:height).
+_calc_image_box() {
+  local src="${1:-}" max_w="${2:-36}" max_h="${3:-18}" px="" pw="" ph="" w="" h=""
+  [ "$max_w" -lt 8 ] && max_w=8
+  [ "$max_h" -lt 4 ] && max_h=4
+  if [ -n "$src" ] && [ -f "$src" ]; then
+    px=$(_image_pixel_dims "$src" 2>/dev/null || true)
+  fi
+  if [ -n "$px" ]; then
+    read -r pw ph <<< "$px"
+    if [ "${pw:-0}" -gt 0 ] && [ "${ph:-0}" -gt 0 ]; then
+      if [ $(( max_w * ph )) -le $(( max_h * pw * 2 )) ]; then
+        w="$max_w"
+        h=$(( (max_w * ph + pw) / (pw * 2) ))
+      else
+        h="$max_h"
+        w=$(( (max_h * pw * 2 + ph / 2) / ph ))
+      fi
+      [ "$w" -lt 4 ] && w=4; [ "$w" -gt "$max_w" ] && w="$max_w"
+      [ "$h" -lt 2 ] && h=2; [ "$h" -gt "$max_h" ] && h="$max_h"
+      echo "$w $h"
+      return 0
+    fi
+  fi
+  w=$(( max_h * 2 ))
+  [ "$max_w" -lt "$w" ] && w="$max_w"
+  h=$(( w / 2 ))
+  [ "$w" -lt 4 ] && w=4
+  [ "$h" -lt 2 ] && h=2
+  echo "$w $h"
+}
+
 logo_fit_dims() {
   local lines="" cols="" t="${1:-}" src="${2:-}" info_width="" cw="" ch=""
   lines=$(tput lines 2>/dev/null) || return 1
@@ -1213,14 +1249,23 @@ logo_fit_dims() {
   ch=$(( lines - 5 ))
   [ "$ch" -lt 8 ] && ch=8; [ "$ch" -gt 36 ] && ch=36
 
-  # Pick ONE constraining axis (width OR height) so Kitty & Chafa preserve native aspect ratio
+  # Fastfetch's kitty-icat passes --place WxH@XxY to kitten icat and requires BOTH
+  # width and height. Compute an exact aspect-matched box so it never stretches or hangs.
+  if [ "$t" = "kitty-icat" ]; then
+    local bw="" bh=""
+    read -r bw bh < <(_calc_image_box "$src" "$cw" "$ch")
+    echo "both $bw $bh"
+    return 0
+  fi
+
+  # For kitty, kitty-direct, chafa, etc. pick ONE constraining axis (width OR height)
+  # so Fastfetch computes the other dimension natively with exact pixel aspect ratio.
   local px="" pw="" ph=""
   if [ -n "$src" ] && [ -f "$src" ]; then
     px=$(_image_pixel_dims "$src" 2>/dev/null || true)
   fi
   if [ -n "$px" ]; then
     read -r pw ph <<< "$px"
-    # Terminal cells are roughly 1:2 (width:height).
     if [ $(( cw * ph )) -le $(( ch * pw * 2 )) ]; then
       echo "width $cw"
     else
@@ -1234,8 +1279,14 @@ logo_fit_dims() {
 }
 
 apply_fit_dims() {
-  local axis="$1" val="$2" cur_dims=""
-  if [ "$axis" = "height" ]; then
+  local axis="$1" val="$2" val2="${3:-}" cur_dims=""
+  if [ "$axis" = "both" ] && [ -n "$val2" ]; then
+    cur_dims=$(jq_read -r '"\(.logo.width // "")|\(.logo.height // "")|\(.logo.preserveAspectRatio // "")"' "$CONFIG_FILE")
+    [ "$cur_dims" = "${val}|${val2}|" ] && return 0
+    _SKIP_UNDO=1
+    jq_apply --argjson w "$val" --argjson h "$val2" '.logo.width = $w | .logo.height = $h | del(.logo.preserveAspectRatio)'
+    _SKIP_UNDO=0
+  elif [ "$axis" = "height" ]; then
     cur_dims=$(jq_read -r '"\(.logo.width // "")|\(.logo.height // "")|\(.logo.preserveAspectRatio // "")"' "$CONFIG_FILE")
     [ "$cur_dims" = "|${val}|" ] && return 0
     _SKIP_UNDO=1
@@ -1357,14 +1408,18 @@ scaled_logo_for_terminal() {
 }
 
 set_logo_fit() {
-  local t="" src="" dims="" axis="" val=""
+  local t="" src="" dims="" axis="" val="" val2=""
   IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
   if is_image_type "$t"; then
     dims=$(logo_fit_dims "$t" "$src" 2>/dev/null || true)
     [ -z "$dims" ] && return 0
-    read -r axis val <<< "$dims"
-    apply_fit_dims "$axis" "$val"
-    echo "  Fit: ${t} ${axis}=${val} (aspect ratio kept) @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
+    read -r axis val val2 <<< "$dims"
+    apply_fit_dims "$axis" "$val" "$val2"
+    if [ "$axis" = "both" ]; then
+      echo "  Fit: ${t} ${val}x${val2} (aspect ratio kept) @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
+    else
+      echo "  Fit: ${t} ${axis}=${val} (aspect ratio kept) @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
+    fi
   else
     echo "  Text logos auto-resize (keeping aspect ratio) only if the terminal is too small."
   fi
@@ -1372,7 +1427,20 @@ set_logo_fit() {
 
 # Fast single-jq hot-path launcher for `ff`
 auto_fit_and_run() {
-  local t="" src="" pos="" eff_t="" dims="" axis="" val="" scaled=""
+  local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled=""
+  local force_static=0 has_logo_override=0
+  local -a pass_args=()
+  local arg=""
+  for arg in "$@"; do
+    case "$arg" in
+      --static) force_static=1 ;;
+      --logo|--logo-type|--logo-type=*|--logo=*|-l)
+        has_logo_override=1
+        pass_args+=("$arg") ;;
+      *) pass_args+=("$arg") ;;
+    esac
+  done
+
   IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
   eff_t="${FF_RUNTIME_LOGO_TYPE:-$t}"
   if [ -n "$src" ] && [ ! -f "$src" ] && [ -f "$LOGOS_DIR/$(basename "$src")" ]; then
@@ -1380,15 +1448,25 @@ auto_fit_and_run() {
   fi
 
   local -a extra=()
-  if [ -t 1 ]; then
+  if [ -t 1 ] && [ "$has_logo_override" -eq 0 ]; then
     if is_image_type "$eff_t" && [ -n "$src" ] && [ -f "$src" ]; then
+      # If the logo is an animated GIF in a non-Kitty terminal, render it animated
+      # right inside Fastfetch's logo area next to your system info!
+      if is_gif_ext "$src" && [ "$eff_t" != "kitty-icat" ] && [ "$force_static" -eq 0 ] && [ -t 0 ]; then
+        if _render_gif_in_logo_area "$src" "${pass_args[@]}"; then
+          return 0
+        fi
+      fi
       dims=$(logo_fit_dims "$eff_t" "$src" 2>/dev/null || true)
       if [ -n "$dims" ]; then
-        read -r axis val <<< "$dims"
-        apply_fit_dims "$axis" "$val"
+        read -r axis val val2 <<< "$dims"
+        apply_fit_dims "$axis" "$val" "$val2"
       fi
       if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
         extra+=(--logo-type "$eff_t" --logo "$src")
+        if [ "$axis" = "both" ] && [ -n "$val" ] && [ -n "$val2" ]; then
+          extra+=(--logo-width "$val" --logo-height "$val2")
+        fi
       fi
     elif [ "$eff_t" = "auto" ] && [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
       extra+=(--logo-type auto)
@@ -1398,12 +1476,12 @@ auto_fit_and_run() {
   fi
 
   if [ -n "$scaled" ] && [ -f "$scaled" ]; then
-    exec fastfetch --logo-type file --logo "$scaled" "$@"
+    exec fastfetch --logo-type file --logo "$scaled" "${pass_args[@]}"
   fi
   if [ "${#extra[@]}" -gt 0 ]; then
-    exec fastfetch "${extra[@]}" "$@"
+    exec fastfetch "${extra[@]}" "${pass_args[@]}"
   fi
-  exec fastfetch "$@"
+  exec fastfetch "${pass_args[@]}"
 }
 
 is_current_image_type() {
@@ -1421,12 +1499,20 @@ logo_width() {
       echo "Logo width set to auto" ;;
     *)
       is_numeric "$1" || { echo "Error: width must be a positive integer or 'auto'"; return 1; }
-      if is_current_image_type; then
+      local ct="" cs=""
+      IFS=$'\t' read -r ct cs < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
+      if [ "$ct" = "kitty-icat" ]; then
+        local bw="" bh=""
+        read -r bw bh < <(_calc_image_box "$cs" "$1" 60)
+        jq_apply --argjson w "$1" --argjson h "$bh" '.logo.width = $w | .logo.height = $h | del(.logo.preserveAspectRatio)'
+        echo "Logo size set to ${1}x${bh} (aspect ratio kept for kitty-icat)"
+      elif is_image_type "$ct"; then
         jq_apply --argjson w "$1" '.logo.width = $w | del(.logo.height, .logo.preserveAspectRatio)'
+        echo "Logo width set to ${1}"
       else
         jq_apply --argjson w "$1" '.logo.width = $w'
-      fi
-      echo "Logo width set to ${1}" ;;
+        echo "Logo width set to ${1}"
+      fi ;;
   esac
 }
 
@@ -1440,12 +1526,20 @@ logo_height() {
       echo "Logo height set to auto" ;;
     *)
       is_numeric "$1" || { echo "Error: height must be a positive integer or 'auto'"; return 1; }
-      if is_current_image_type; then
+      local ct="" cs=""
+      IFS=$'\t' read -r ct cs < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
+      if [ "$ct" = "kitty-icat" ]; then
+        local bw="" bh=""
+        read -r bw bh < <(_calc_image_box "$cs" 120 "$1")
+        jq_apply --argjson w "$bw" --argjson h "$1" '.logo.width = $w | .logo.height = $h | del(.logo.preserveAspectRatio)'
+        echo "Logo size set to ${bw}x${1} (aspect ratio kept for kitty-icat)"
+      elif is_image_type "$ct"; then
         jq_apply --argjson h "$1" '.logo.height = $h | del(.logo.width, .logo.preserveAspectRatio)'
+        echo "Logo height set to ${1}"
       else
         jq_apply --argjson h "$1" '.logo.height = $h'
-      fi
-      echo "Logo height set to ${1}" ;;
+        echo "Logo height set to ${1}"
+      fi ;;
   esac
 }
 
@@ -1583,6 +1677,221 @@ set_gif() {
   set_logo "$path" "$preferred"
 }
 
+# Render an animated GIF right inside Fastfetch's logo area (side-by-side with system info)
+# for non-Kitty terminals using cached chafa frames + DEC synchronized output.
+# Returns 0 if rendered animated, or 1 to let caller fall back to static fastfetch.
+_render_gif_in_logo_area() {
+  local src="$1"
+  shift
+  command -v chafa &>/dev/null || return 1
+  local im_cmd="" id_cmd=""
+  if command -v magick &>/dev/null; then
+    im_cmd="magick"
+  elif command -v convert &>/dev/null; then
+    im_cmd="convert"
+  else
+    return 1
+  fi
+  if command -v magick &>/dev/null; then
+    id_cmd="magick identify"
+  elif command -v identify &>/dev/null; then
+    id_cmd="identify"
+  fi
+
+  local cols="" lines="" info_w="" cw="" ch="" bw="" bh=""
+  cols=$(tput cols 2>/dev/null || echo 100)
+  lines=$(tput lines 2>/dev/null || echo 30)
+
+  # Capture colored Fastfetch system info lines (without logo)
+  local -a info_lines=()
+  local line=""
+  while IFS= read -r line; do
+    info_lines+=("$line")
+  done < <(fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false "$@" 2>/dev/null)
+  local n_info=${#info_lines[@]}
+
+  # Measure actual visible width of info lines
+  info_w=$(printf '%s\n' "${info_lines[@]}" \
+    | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); if (length($0) > m) m = length($0) } END { print m+0 }')
+  [ "${info_w:-0}" -lt 20 ] && info_w=40
+
+  local pos="" pad_top="0" pad_left="0" pad_right="4" cfg_w="" cfg_h=""
+  IFS=$'\t' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
+    jq_read -r '[.logo.position // "left", (.logo.padding.top // 0 | tostring), (.logo.padding.left // 0 | tostring), (.logo.padding.right // 4 | tostring), (.logo.width // "" | tostring), (.logo.height // "" | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'left\t0\t0\t4\t\t'
+  )
+  [ -z "$pos" ] && pos="left"
+  is_numeric "$pad_top" || pad_top=0
+  is_numeric "$pad_left" || pad_left=0
+  is_numeric "$pad_right" || pad_right=4
+
+  if [ "$pos" = "top" ]; then
+    cw=$(( cols - pad_left - 2 ))
+    [ "$cw" -gt 64 ] && cw=64
+    ch=$(( lines - n_info - 5 ))
+    [ "$ch" -lt 6 ] && ch=6
+    [ "$ch" -gt 24 ] && ch=24
+  else
+    cw=$(( cols - info_w - pad_left - pad_right - 2 ))
+    [ "$cw" -lt 16 ] && cw=16
+    [ "$cw" -gt 56 ] && cw=56
+    ch=$(( lines - pad_top - 4 ))
+    [ "$ch" -lt 8 ] && ch=8
+    [ "$ch" -gt 32 ] && ch=32
+  fi
+  if is_numeric "$cfg_w" && [ "$cfg_w" -lt "$cw" ]; then cw="$cfg_w"; fi
+  if is_numeric "$cfg_h" && [ "$cfg_h" -lt "$ch" ]; then ch="$cfg_h"; fi
+  read -r bw bh < <(_calc_image_box "$src" "$cw" "$ch")
+
+  # Cache coalesced chafa frames on disk so repeat `ff` runs start instantaneously
+  local gif_cache_root="$CONFIG_DIR/.gif_cache"
+  local mtime="" fsize="" safe_base="" cache_dir=""
+  mtime=$(stat_mtime "$src")
+  fsize=$(wc -c < "$src" 2>/dev/null | tr -d '[:space:]' || echo 0)
+  safe_base=$(basename "$src" | tr -cd 'a-zA-Z0-9._-')
+  cache_dir="$gif_cache_root/${safe_base}_${mtime}_${fsize}_${bw}x${bh}"
+
+  if [ ! -f "$cache_dir/.ready" ]; then
+    mkdir -p "$gif_cache_root"
+    # Prune oldest cache entries if more than 6 exist
+    local old_dirs=""
+    old_dirs=$(ls -1dt "$gif_cache_root"/*/ 2>/dev/null | tail -n +7 || true)
+    if [ -n "$old_dirs" ]; then
+      while IFS= read -r od; do [ -n "$od" ] && rm -rf "$od" 2>/dev/null || true; done <<< "$old_dirs"
+    fi
+    rm -rf "$cache_dir"
+    mkdir -p "$cache_dir"
+
+    # Extract coalesced frames (capped at 60 frames to keep startup fast)
+    if ! "$im_cmd" "${src}[0-59]" -coalesce "$cache_dir/raw_%04d.png" 2>/dev/null; then
+      rm -rf "$cache_dir"
+      return 1
+    fi
+    local -a raw_frames=()
+    local rf=""
+    for rf in "$cache_dir"/raw_*.png; do
+      [ -f "$rf" ] && raw_frames+=("$rf")
+    done
+    # Single-frame GIF: no animation needed, fall back to normal fastfetch
+    if [ "${#raw_frames[@]}" -le 1 ]; then
+      rm -rf "$cache_dir"
+      return 1
+    fi
+
+    # Read per-frame delays (in centiseconds, e.g. 10 = 0.10s)
+    if [ -n "$id_cmd" ]; then
+      $id_cmd -format '%T\n' "${src}[0-59]" 2>/dev/null > "$cache_dir/delays.txt" || true
+    fi
+
+    local idx=0 fnum=""
+    for rf in "${raw_frames[@]}"; do
+      printf -v fnum '%04d' "$idx"
+      chafa --animate=off -f symbols --size="${bw}x${bh}" "$rf" 2>/dev/null \
+        | sed $'s/\033\\[K//g; s/\r//g' > "$cache_dir/frame_${fnum}.txt" || true
+      rm -f "$rf"
+      idx=$((idx + 1))
+    done
+    : > "$cache_dir/.ready"
+  fi
+
+  local -a frame_files=() frame_delays=()
+  local ff_f=""
+  for ff_f in "$cache_dir"/frame_*.txt; do
+    [ -f "$ff_f" ] && frame_files+=("$ff_f")
+  done
+  local n_frames=${#frame_files[@]}
+  [ "$n_frames" -le 1 ] && return 1
+
+  if [ -f "$cache_dir/delays.txt" ]; then
+    local dl=""
+    while IFS= read -r dl; do
+      dl="${dl//[^0-9]/}"
+      [ -z "$dl" ] || [ "$dl" -lt 3 ] && dl=8
+      frame_delays+=("$dl")
+    done < "$cache_dir/delays.txt"
+  fi
+
+  # Measure actual rendered frame height
+  local actual_h=""
+  actual_h=$(wc -l < "${frame_files[0]}" 2>/dev/null | tr -d '[:space:]' || echo "$bh")
+  [ "${actual_h:-0}" -lt 1 ] && actual_h="$bh"
+
+  local total_h=0 info_col=$(( pad_left + bw + pad_right + 1 ))
+  local left_pad_str=""
+  [ "$pad_left" -gt 0 ] && printf -v left_pad_str '%*s' "$pad_left" ""
+
+  if [ "$pos" = "top" ]; then
+    total_h=$(( pad_top + actual_h + 1 + n_info ))
+  else
+    local logo_h=$(( pad_top + actual_h ))
+    total_h=$(( logo_h > n_info ? logo_h : n_info ))
+  fi
+
+  # Pre-allocate lines so terminal scrolls smoothly once before animation starts
+  local i=0
+  for ((i = 0; i <= total_h; i++)); do printf '\n'; done
+  printf '\033[%dA\r' $(( total_h + 1 ))
+
+  local gif_stop=0
+  trap 'gif_stop=1' INT TERM
+  printf '\033[?25l'
+
+  local fidx=0 r=0 fline="" delay_cs=8 delay_sec="0.08" buf=""
+  local -a flines=()
+  while [ "$gif_stop" -eq 0 ]; do
+    flines=()
+    while IFS= read -r fline; do
+      flines+=("$fline")
+    done < "${frame_files[$fidx]}"
+
+    buf=$'\033[?2026h'
+    if [ "$pos" = "top" ]; then
+      for ((r = 0; r < pad_top; r++)); do buf+=$'\033[K\n'; done
+      for ((r = 0; r < actual_h; r++)); do
+        buf+="${left_pad_str}${flines[$r]:-}"$'\033[0m\033[K\n'
+      done
+      buf+=$'\033[K\n'
+      for ((r = 0; r < n_info; r++)); do
+        buf+="${info_lines[$r]:-}"$'\033[0m\033[K\n'
+      done
+    else
+      for ((r = 0; r < total_h; r++)); do
+        local gr=$(( r - pad_top ))
+        if [ "$gr" -ge 0 ] && [ "$gr" -lt "${#flines[@]}" ]; then
+          buf+="${left_pad_str}${flines[$gr]}"$'\033[0m'
+        fi
+        if [ "$r" -lt "$n_info" ]; then
+          buf+=$'\033['"${info_col}G${info_lines[$r]}"$'\033[0m'
+        fi
+        buf+=$'\033[K\n'
+      done
+    fi
+    buf+=$'\033[2m  (playing GIF in logo area - press any key to stop)\033[0m\033[K'
+    buf+=$'\033[?2026l'
+    printf '%s' "$buf"
+
+    delay_cs="${frame_delays[$fidx]:-8}"
+    delay_sec=$(awk -v cs="$delay_cs" 'BEGIN { d = cs / 100.0; if (d < 0.03) d = 0.08; printf "%.2f", d }')
+
+    local rrc=0
+    read -rsn1 -t "$delay_sec" _ </dev/tty 2>/dev/null || rrc=$?
+    if [ "$rrc" -eq 0 ]; then
+      break
+    elif [ "$rrc" -eq 2 ]; then
+      # Older bash without fractional read timeout
+      sleep "$delay_sec" 2>/dev/null || sleep 1
+    fi
+
+    [ "$gif_stop" -ne 0 ] && break
+    printf '\033[%dA\r' "$total_h"
+    fidx=$(( (fidx + 1) % n_frames ))
+  done
+
+  # Clear only the footer hint line and leave final frame + Fastfetch info on screen
+  printf '\r\033[K\033[?25h'
+  trap - INT TERM
+  return 0
+}
+
 play_gif_fetch() {
   local src; src=$(_expand_path "${1:-}")
   if [ -z "$src" ]; then
@@ -1592,30 +1901,33 @@ play_gif_fetch() {
     src="$LOGOS_DIR/$(basename "$src")"
   fi
   if [ -z "$src" ] || [ ! -f "$src" ]; then
-    echo "No GIF logo set yet. Set one first with: ff gif /path/to/anim.gif"
+    echo "No GIF logo set yet. Set one first with: ff logo /path/to/anim.gif (or ff gif /path/to/anim.gif)"
     return 1
   fi
   if in_kitty_native && has_kitten; then
-    local w="" cols="" info_w=""
-    cols=$(tput cols 2>/dev/null || echo 100)
-    info_w=$(_measure_info_width "$cols" 2>/dev/null || echo 45)
-    w=$(( cols - info_w - 6 ))
-    [ "$w" -lt 18 ] && w=18
-    [ "$w" -gt 48 ] && w=48
-    fastfetch --config "$CONFIG_FILE" --logo-type kitty-icat --logo "$src" --logo-width "$w" --pipe false 2>&1 || true
+    local dims="" axis="" bw="" bh=""
+    dims=$(logo_fit_dims kitty-icat "$src" 2>/dev/null || true)
+    if [ -n "$dims" ]; then
+      read -r axis bw bh <<< "$dims"
+    fi
+    [ -z "$bw" ] && bw=36
+    [ -z "$bh" ] && bh=18
+    fastfetch --config "$CONFIG_FILE" --logo-type kitty-icat --logo "$src" --logo-width "$bw" --logo-height "$bh" --pipe false 2>&1 || true
+    return 0
+  fi
+  if _render_gif_in_logo_area "$src"; then
     return 0
   fi
   if command -v chafa &>/dev/null; then
-    local cols="" lines="" w="" h=""
+    local cols="" lines="" bw="" bh=""
     cols=$(tput cols 2>/dev/null || echo 80)
     lines=$(tput lines 2>/dev/null || echo 24)
-    w=$(( cols / 2 )); [ "$w" -lt 20 ] && w=20; [ "$w" -gt 52 ] && w=52
-    h=$(( lines - 6 )); [ "$h" -lt 10 ] && h=10; [ "$h" -gt 28 ] && h=28
+    read -r bw bh < <(_calc_image_box "$src" $(( cols / 2 )) $(( lines - 6 )))
     echo -e "${C_DIM}Playing animated GIF via chafa (press Ctrl+C to stop)...${C_RST}"
-    chafa --animate=on --size="${w}x${h}" "$src" || true
+    chafa --animate=on --size="${bw}x${bh}" "$src" || true
     return 0
   fi
-  warn "Animated GIF playback requires Kitty (kitten icat) or chafa."
+  warn "Animated GIF playback requires Kitty (kitten icat) or chafa + imagemagick."
   return 1
 }
 
@@ -3401,7 +3713,7 @@ tui_logo() {
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     _frame_add "  ${C_DIM}Current: ${lsrc}  (${ltype}, pos: ${lpos})${C_RST}"
     _frame_add ""
-    _f_item 0 "$sel" "1" "Enter logo name or file path"
+    _f_item 0 "$sel" "1" "Enter logo name, image, or GIF path"
     _f_item 1 "$sel" "2" "Roll a random built-in logo"
     _f_item 2 "$sel" "3" "Pick from bundled custom ASCII logos"
     _f_item 3 "$sel" "4" "Set logo position (left / top / right)"
@@ -3436,7 +3748,7 @@ tui_logo() {
       1)
         _cursor_show
         local name=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name or path (or 'auto'/'none'): ")" name </dev/tty
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, image, or GIF path (drag & drop works, or 'auto'/'none'): ")" name </dev/tty
         [ -n "$name" ] && { set_logo "$name"; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
       2)
@@ -3503,7 +3815,7 @@ tui_chafa() {
     _f_item 0 "$sel" "1" "Set image or GIF logo (auto-picks best renderer)" 3
     _f_item 1 "$sel" "2" "Use Kitty native graphics (high-res & animated GIFs)"
     _f_item 2 "$sel" "3" "Use Chafa (works in any terminal)"
-    _f_item 3 "$sel" "4" "Play animated GIF preview" 3
+    _f_item 3 "$sel" "4" "Preview animated GIF in logo area" 3
     _f_item 4 "$sel" "5" "Resize / auto-fit image (keeps aspect ratio)"
     _f_item 5 "$sel" "6" "Disable image rendering (back to ASCII)" 2
     _f_item 6 "$sel" "7" "Back" 1
@@ -3926,11 +4238,24 @@ tui_live_preview() {
     echo ""
     if command -v fastfetch &>/dev/null; then
       auto_logo_mode
-      if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
-        fastfetch --config "$CONFIG_FILE" --logo-type "$FF_RUNTIME_LOGO_TYPE" --pipe false 2>&1 || true
-      else
-        fastfetch --config "$CONFIG_FILE" --pipe false 2>&1 || true
+      local pv_t="" pv_src="" pv_eff="" pv_dims="" pv_ax="" pv_v1="" pv_v2=""
+      IFS=$'\t' read -r pv_t pv_src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t')
+      pv_eff="${FF_RUNTIME_LOGO_TYPE:-$pv_t}"
+      local -a pv_extra=()
+      if is_image_type "$pv_eff" && [ -n "$pv_src" ] && [ -f "$pv_src" ]; then
+        pv_dims=$(logo_fit_dims "$pv_eff" "$pv_src" 2>/dev/null || true)
+        if [ -n "$pv_dims" ]; then
+          read -r pv_ax pv_v1 pv_v2 <<< "$pv_dims"
+          apply_fit_dims "$pv_ax" "$pv_v1" "$pv_v2"
+        fi
+        if [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
+          pv_extra+=(--logo-type "$pv_eff" --logo "$pv_src")
+          [ "$pv_ax" = "both" ] && [ -n "$pv_v1" ] && [ -n "$pv_v2" ] && pv_extra+=(--logo-width "$pv_v1" --logo-height "$pv_v2")
+        fi
+      elif [ -n "${FF_RUNTIME_LOGO_TYPE:-}" ]; then
+        pv_extra+=(--logo-type "$FF_RUNTIME_LOGO_TYPE")
       fi
+      fastfetch --config "$CONFIG_FILE" "${pv_extra[@]}" --pipe false 2>&1 || true
     else
       warn "fastfetch is not installed"
     fi
@@ -4446,9 +4771,28 @@ gallery() {
             _gpad "${C_BOLD}Preview ($((idx + 1))/${total}): ${C_CYAN_B}${logos[$idx]}${C_RST}"
             _tui_sep "═"
             if [ "$mode" = "custom" ]; then
-              fastfetch --config "$CONFIG_FILE" --logo "$LOGOS_DIR/${logos[$idx]}" --pipe false 2>&1 || true
+              local gp_file="$LOGOS_DIR/${logos[$idx]}"
+              if is_image_ext "$gp_file"; then
+                local gp_type="chafa" gp_dims="" gp_ax="" gp_v1="" gp_v2=""
+                in_kitty && gp_type=$(_best_kitty_type "$gp_file")
+                gp_dims=$(logo_fit_dims "$gp_type" "$gp_file" 2>/dev/null || true)
+                local -a gp_args=(--logo-type "$gp_type" --logo "$gp_file")
+                if [ -n "$gp_dims" ]; then
+                  read -r gp_ax gp_v1 gp_v2 <<< "$gp_dims"
+                  if [ "$gp_ax" = "both" ] && [ -n "$gp_v1" ] && [ -n "$gp_v2" ]; then
+                    gp_args+=(--logo-width "$gp_v1" --logo-height "$gp_v2")
+                  elif [ "$gp_ax" = "height" ] && [ -n "$gp_v1" ]; then
+                    gp_args+=(--logo-height "$gp_v1")
+                  elif [ -n "$gp_v1" ]; then
+                    gp_args+=(--logo-width "$gp_v1")
+                  fi
+                fi
+                fastfetch --config "$CONFIG_FILE" "${gp_args[@]}" --pipe false 2>&1 || true
+              else
+                fastfetch --config "$CONFIG_FILE" --logo-type file --logo "$gp_file" --pipe false 2>&1 || true
+              fi
             else
-              fastfetch --config "$CONFIG_FILE" --logo "${logos[$idx]}" --pipe false 2>&1 || true
+              fastfetch --config "$CONFIG_FILE" --logo-type builtin --logo "${logos[$idx]}" --pipe false 2>&1 || true
             fi
             _tui_bot
             echo -e "  ${C_DIM}[y/Enter] Apply  [←/→] Prev/Next  [x] Random  [c] Cycle Theme  [q/Esc] Back${C_RST}"

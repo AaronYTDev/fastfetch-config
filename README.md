@@ -7,7 +7,7 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 ## What it can do
 
 - Set the logo to a built-in ASCII art, a custom text file, a static image, or an animated GIF (or roll a random one, adjust padding/position).
-- Render images with chafa, or native Kitty graphics (`kitty-icat`, `kitty-direct`, `kitty`) in Kitty, Ghostty, WezTerm, Konsole, and Warp. Animated GIFs play natively inside Kitty via `kitty-icat` or in other terminals via `chafa --animate=on`.
+- Render images with chafa, or native Kitty graphics (`kitty-icat`, `kitty-direct`, `kitty`) in Kitty, Ghostty, WezTerm, Konsole, and Warp. Animated GIFs play right inside the Fastfetch logo area (natively in Kitty via `kitty-icat`, or side-by-side in other terminals using cached `chafa` frames).
 - Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
 - Rename the OS field to whatever you want ("Windows 95", "TempleOS", your own name, or random).
 - Add, remove, toggle from a 40+ module catalog picker, visually reorder, and tweak modules, or swap in a preset (`default`, `minimal`, `neofetch`, `hardware`, `server`, `full`).
@@ -65,8 +65,8 @@ ff tui                   # open the menu (arrow keys or number/letter keys)
 ff logo arch             # use a built-in logo
 ff logo random           # roll a random built-in logo
 ff logo ~/pic.png        # use your own image
-ff gif ~/anim.gif        # set an animated GIF logo (loops in Kitty)
-ff gif play              # play your GIF logo (Kitty or chafa --animate)
+ff logo ~/anim.gif       # put an animated GIF in the logo area (or: ff gif ~/anim.gif)
+ff --static              # render a GIF logo as a single static frame
 ff kitty on              # enable native Kitty image rendering
 ff logo fit              # re-fit the logo to this terminal
 ff logo position top     # move logo to left, top, or right
