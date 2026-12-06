@@ -8,7 +8,7 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 
 - Set the logo to a built-in ASCII art, a custom text file, an image (PNG, JPG, WebP, AVIF, HEIC, JXL, SVG, BMP, TIFF, ICO, etc.), an animated GIF/WebP/APNG, or a video of any length (MP4, WebM, MKV, MOV, AVI, etc.). Drop any of them straight into `~/.config/fastfetch/logos/` and pick them by name (extension optional), just like an ordinary `.txt` or `.png`.
 - Render media with native Kitty graphics automatically whenever you run `ff` in Kitty, Ghostty, WezTerm, Konsole, or Warp, or with `chafa` in any other terminal. Videos play right inside the Fastfetch logo area at up to 60fps in Kitty-compatible terminals (use `ff --fps <N>` to pick a target FPS), and `ff --audio` plays the video's audio in sync.
-- Grab any YouTube video with `ff youtube <url>`: downloads the video into `~/.config/fastfetch/logos/`, sets your OS name to the video's title, and sets your logo to the video.
+- Search and browse YouTube videos interactively with `ff youtube search [query]` (or grab a URL directly with `ff youtube <url>` / `ff logo <url>`): click a video in the TUI, choose whether you want audio or not, and it downloads the video into `~/.config/fastfetch/logos/` named cleanly after the YouTube video's title, sets your OS name to the title, and sets your logo to the video.
 - Quick-edit any module with a single command: `ff cpu "butt"`, `ff gpu "RTX 9090"`, `ff ram "64TB"`, `ff host "toaster"`, plus `auto`, `off`, and `on` (e.g. `ff cpu auto` restores real detection).
 - Built-in `fetch` (`areofyl/fetch` 3D spinning logos) and `neofetch` config support: run `fetch tui` or `fetch gallery` to preview logos spinning live in 3D and edit `~/.config/fetch/config` & `~/.config/fetch/logo.txt`, and run `neofetch tui` or `neofetch gallery` (or `neofetch cpu "butt"`) to edit `~/.config/neofetch/config.conf` directly (plain `fetch` and `neofetch` still run your real installed binaries transparently).
 - Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
@@ -17,8 +17,8 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 - Recolor the logo by slot, with 175+ named colors (plus hex, ANSI codes, 24-bit swatches, and 12 themes like `nord`, `catppuccin`, `dracula`, `gruvbox`, `tokyonight`, `everforest`, `kanagawa`).
 - Tweak display separators, key colors, compact mode, and save/load full named config profiles.
 - Back up, diff, undo, edit, export, import, benchmark (`ff bench`), auto-repair (`ff doctor --fix`), and reset the config (even with JSONC comments).
-- Browse fastfetch's built-in and custom logos in a cached gallery, flip through full-color previews with arrow keys, test themes live, and apply one.
-- A fast, flicker-free alternate-screen TUI menu with arrow key navigation, live preview sandbox, interactive status hub, and number/letter hotkeys.
+- Browse fastfetch's built-in and custom logos in a cached gallery, flip through full-color previews with mouse clicks, scroll wheel, or arrow keys, test themes live, and apply one.
+- A fast, flicker-free alternate-screen TUI with full mouse click & scroll wheel support, arrow key navigation, Quick Module Editor, YouTube Search, Fetch/Neofetch hub, live preview sandbox (with live video/audio playback), interactive status hub, and number/letter hotkeys.
 
 ## Support (or lack of it)
 
@@ -65,13 +65,14 @@ Open a new shell (or `source ~/.bashrc`) and you're good.
 Run `ff` on its own and you just get fastfetch. Any arguments you hand it go straight to fastfetch, so `ff --logo none` does what you'd expect.
 
 ```
-ff tui                   # open the menu (arrow keys or number/letter keys)
+ff tui                   # open the menu (mouse click/scroll, arrow keys, or hotkeys)
 ff logo arch             # use a built-in logo
 ff logo random           # roll a random built-in logo
 ff logo ~/pic.webp       # use any image (png/jpg/webp/avif/heic/svg/...)
 ff logo ~/anim.gif       # put an animated GIF in the logo area (just run `ff`)
 ff video ~/clip.mp4      # put a video of any length in the logo area (up to 60fps in Kitty)
-ff youtube <url>         # download a YouTube video as your logo & set OS name to its title
+ff youtube search [q]    # interactive YouTube Search TUI (click a video & pick audio/muted)
+ff youtube <url>         # download a YouTube video (saved by title) & set OS name to its title
 ff --audio               # run fastfetch and play audio along with your video logo
 ff --fps 60              # pick a target video FPS (up to 60 in Kitty)
 ff --static              # render a GIF/video logo as a single static frame
@@ -110,7 +111,7 @@ ff gallery               # browse built-in & custom logos (arrow keys + search)
 - `ff random`: roll a random built-in logo + color theme combo and preview it.
 - `ff bench [runs]`: measure how fast fastfetch runs with your current config.
 - `ff completions <bash|zsh|fish|install>`: print or auto-install shell completions.
-- `ff update`: get the latest stable. `ff update testing` switches to testing, and `ff update check` just looks without installing.
+- `ff update`: get the latest stable. `ff update --force` reinstalls the current version, `ff update testing` switches to testing, and `ff update check` just looks without installing.
 
 ## Where things live
 

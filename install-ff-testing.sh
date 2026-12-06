@@ -490,19 +490,42 @@ _hex_swatch() {
 CLEANUP_FILES=()
 _CURSOR_HIDDEN=0
 _ALT_ACTIVE=0
+_MOUSE_ON=0
+_TUI_MOUSE_WANT=0
+_mouse_on() {
+  if [ -t 1 ] && [ "$_MOUSE_ON" -eq 0 ]; then
+    printf '\033[?1000h\033[?1006h'
+    _MOUSE_ON=1
+  fi
+}
+_mouse_off() {
+  if [ "$_MOUSE_ON" -eq 1 ]; then
+    printf '\033[?1000l\033[?1006l' >/dev/tty 2>/dev/null || printf '\033[?1000l\033[?1006l'
+    _MOUSE_ON=0
+  fi
+}
 _alt_enter() {
   if [ -t 1 ] && [ "$_ALT_ACTIVE" -eq 0 ]; then
     printf '\033[?1049h\033[2J\033[H'
     _ALT_ACTIVE=1
   fi
+  _TUI_MOUSE_WANT=1
+  _mouse_on
 }
 _alt_leave() {
+  _TUI_MOUSE_WANT=0
+  _mouse_off
   if [ "$_ALT_ACTIVE" -eq 1 ]; then
     printf '\033[?1049l' >/dev/tty 2>/dev/null || printf '\033[?1049l'
     _ALT_ACTIVE=0
   fi
 }
 _cleanup() {
+  _TUI_MOUSE_WANT=0
+  if [ "$_MOUSE_ON" -eq 1 ]; then
+    printf '\033[?1000l\033[?1006l' >/dev/tty 2>/dev/null || true
+    _MOUSE_ON=0
+  fi
   if [ "$_ALT_ACTIVE" -eq 1 ]; then
     printf '\033[?1049l' >/dev/tty 2>/dev/null || true
     _ALT_ACTIVE=0
@@ -525,8 +548,10 @@ _cursor_hide() {
     printf '\033[?25l'
     _CURSOR_HIDDEN=1
   fi
+  [ "$_TUI_MOUSE_WANT" -eq 1 ] && _mouse_on
 }
 _cursor_show() {
+  _mouse_off
   if [ "$_CURSOR_HIDDEN" -eq 1 ]; then
     printf '\033[?25h'
     _CURSOR_HIDDEN=0
@@ -649,16 +674,27 @@ C_CYAN_B='\033[1;36m'; C_GREEN_B='\033[1;32m'; C_MAGENTA='\033[0;35m'
 C_MAGENTA_B='\033[1;35m'; C_BLUE='\033[0;34m'; C_WHITE='\033[1;37m'
 C_BG_BLUE='\033[44m'; C_BG_CYAN='\033[46m'
 C_RED_B='\033[1;31m'; C_YELLOW_B='\033[1;33m'
+C_SEL_BG=""
+case "${TERM:-}:${COLORTERM:-}" in
+  *256color*|*kitty*|*ghostty*|*wezterm*|*alacritty*|*foot*|*tmux*|*truecolor*|*24bit*)
+    C_SEL_BG='\033[48;5;236m' ;;
+esac
 info()  { echo -e "${C_CYAN}::${C_RST} $1"; }
 warn()  { echo -e "${C_YELLOW}::${C_RST} $1"; }
 ok()    { echo -e "${C_GREEN}::${C_RST} $1"; }
 
-# ── Fast Pure-Bash Zero-Fork TUI Helpers (Flicker-Free) ─────
+# ── Fast Pure-Bash Zero-Fork TUI Helpers (Flicker-Free + Mouse) ─
 TUI_W=59
 _TUI_BAR_D="═════════════════════════════════════════════════════════"
 _TUI_BAR_S="─────────────────────────────────────────────────────────"
 _VLEN=0
 _FRAME=""
+_FRAME_ROW=1
+_HIT_R=()
+_HIT_X1=()
+_HIT_X2=()
+_HIT_VAL=()
+_HIT_MATCH=""
 
 _vis_len() {
   local str=""
@@ -670,9 +706,64 @@ _vis_len() {
   _VLEN=${#str}
 }
 
-_frame_begin() { _FRAME=$'\033[H'; }
-_frame_add()   { _FRAME+="$1"$'\033[K\n'; }
+_hit_add() {
+  _HIT_R+=("$1")
+  _HIT_X1+=("$2")
+  _HIT_X2+=("$3")
+  _HIT_VAL+=("$4")
+}
+
+_hit_test() {
+  local col="${1:-0}" row="${2:-0}" i=0 n=${#_HIT_R[@]}
+  _HIT_MATCH=""
+  for ((i=0; i<n; i++)); do
+    if [ "${_HIT_R[$i]}" -eq "$row" ] && [ "$col" -ge "${_HIT_X1[$i]}" ] && [ "$col" -le "${_HIT_X2[$i]}" ]; then
+      _HIT_MATCH="${_HIT_VAL[$i]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+_frame_begin() {
+  _FRAME=$'\033[H'
+  _FRAME_ROW=1
+  _HIT_R=()
+  _HIT_X1=()
+  _HIT_X2=()
+  _HIT_VAL=()
+}
+_frame_add()   { _FRAME+="$1"$'\033[K\n'; _FRAME_ROW=$((_FRAME_ROW + 1)); }
 _frame_flush() { printf '\033[?2026h%b\033[J\033[?2026l' "$_FRAME"; _FRAME=""; }
+
+# Dynamic-width box helpers (used by YouTube Search & wide TUI views)
+_dyn_bar() {
+  local ch="$1" n="$2" out=""
+  [ "$n" -lt 1 ] && n=1
+  printf -v out '%*s' "$n" ""
+  printf '%s' "${out// /$ch}"
+}
+_f_dyn_row() {
+  local w="$1" text="$2" line=""
+  _vis_len "$text"
+  local pad=$(( w - 2 - _VLEN ))
+  [ "$pad" -lt 0 ] && pad=0
+  printf -v line "${C_CYAN_B}║${C_RST}%b%*s${C_CYAN_B}║${C_RST}" "$text" "$pad" ""
+  _FRAME+="${line}"$'\033[K\n'
+  _FRAME_ROW=$((_FRAME_ROW + 1))
+}
+_f_dyn_center() {
+  local w="$1" text="$2" line=""
+  _vis_len "$text"
+  local inner=$(( w - 2 ))
+  local lp=$(( (inner - _VLEN) / 2 ))
+  [ "$lp" -lt 0 ] && lp=0
+  local rp=$(( inner - _VLEN - lp ))
+  [ "$rp" -lt 0 ] && rp=0
+  printf -v line "${C_CYAN_B}║${C_RST}%*s%b%*s${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" ""
+  _FRAME+="${line}"$'\033[K\n'
+  _FRAME_ROW=$((_FRAME_ROW + 1))
+}
 
 _tui_line() {
   if [ "${1:-═}" = "─" ]; then
@@ -725,7 +816,7 @@ _gpad_str() {
 }
 _gpad() { _gpad_str "$1"; printf '\n'; }
 
-# True zero-fork direct-append helpers (no $(...) subshells during TUI/gallery redraws)
+# True zero-fork direct-append helpers (auto-track _FRAME_ROW & click hitboxes)
 _f_row() {
   local text="$1" line=""
   _vis_len "$text"
@@ -733,6 +824,7 @@ _f_row() {
   [ "$pad" -lt 0 ] && pad=0
   printf -v line "${C_CYAN_B}║${C_RST}%b%*s${C_CYAN_B}║${C_RST}" "$text" "$pad" ""
   _FRAME+="${line}"$'\033[K\n'
+  _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_center() {
   local text="$1" line=""
@@ -744,6 +836,7 @@ _f_center() {
   [ "$rp" -lt 0 ] && rp=0
   printf -v line "${C_CYAN_B}║${C_RST}%*s%b%*s${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" ""
   _FRAME+="${line}"$'\033[K\n'
+  _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_gpad() {
   local vis="$1" line=""
@@ -752,6 +845,7 @@ _f_gpad() {
   [ "$pad" -lt 0 ] && pad=0
   printf -v line "${C_CYAN_B}║${C_RST} %b%*s${C_CYAN_B}║${C_RST}" "$vis" "$pad" ""
   _FRAME+="${line}"$'\033[K\n'
+  _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_item() {
   local idx="$1" sel="$2" key_lbl="$3" text="$4" is_danger="${5:-0}"
@@ -759,49 +853,60 @@ _f_item() {
   [ "$is_danger" -eq 1 ] && kcol="$C_RED_B"
   [ "$is_danger" -eq 2 ] && kcol="$C_YELLOW_B"
   [ "$is_danger" -eq 3 ] && kcol="$C_CYAN_B"
+  _hit_add "$_FRAME_ROW" 1 "$TUI_W" "item:${idx}"
   if [ "$idx" -eq "$sel" ]; then
-    _FRAME+=" ${C_CYAN_B}▸${C_RST} ${kcol}${key_lbl})${C_RST}  ${C_WHITE}${C_UNDER}${text}${C_RST}"$'\033[K\n'
+    _FRAME+="${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${text}${C_RST}"$'\033[K\n'
   else
     _FRAME+="   ${kcol}${key_lbl})${C_RST}  ${text}"$'\033[K\n'
   fi
+  _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_2col() {
   local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
   local l_ptr=" " r_ptr=" " l_fmt="$l_txt" r_fmt="$r_txt"
+  _hit_add "$_FRAME_ROW" 1 28 "item:${l_idx}"
+  _hit_add "$_FRAME_ROW" 29 64 "item:${r_idx}"
   if [ "$sel" -eq "$l_idx" ]; then
     l_ptr="${C_CYAN_B}▸${C_RST}"
-    l_fmt="${C_WHITE}${C_UNDER}${l_txt}${C_RST}"
+    l_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${l_txt} ${C_RST}"
   fi
   if [ "$sel" -eq "$r_idx" ]; then
     r_ptr="${C_CYAN_B}▸${C_RST}"
-    r_fmt="${C_WHITE}${C_UNDER}${r_txt}${C_RST}"
+    r_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${r_txt} ${C_RST}"
   fi
   local pad_len=$(( 20 - ${#l_txt} ))
+  [ "$sel" -eq "$l_idx" ] && pad_len=$(( pad_len - 2 ))
   [ "$pad_len" -lt 1 ] && pad_len=1
   local spaces=""
   printf -v spaces '%*s' "$pad_len" ""
   _FRAME+=" ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"$'\033[K\n'
+  _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_2col_box() {
   local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
   local l_ptr=" " r_ptr=" " l_fmt="$l_txt" r_fmt="$r_txt"
+  _hit_add "$_FRAME_ROW" 1 28 "item:${l_idx}"
+  _hit_add "$_FRAME_ROW" 29 64 "item:${r_idx}"
   if [ "$sel" -eq "$l_idx" ]; then
     l_ptr="${C_CYAN_B}▸${C_RST}"
-    l_fmt="${C_WHITE}${C_UNDER}${l_txt}${C_RST}"
+    l_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${l_txt} ${C_RST}"
   fi
   if [ "$sel" -eq "$r_idx" ]; then
     r_ptr="${C_CYAN_B}▸${C_RST}"
-    r_fmt="${C_WHITE}${C_UNDER}${r_txt}${C_RST}"
+    r_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${r_txt} ${C_RST}"
   fi
   local pad_len=$(( 20 - ${#l_txt} ))
+  [ "$sel" -eq "$l_idx" ] && pad_len=$(( pad_len - 2 ))
   [ "$pad_len" -lt 1 ] && pad_len=1
   local spaces=""
   printf -v spaces '%*s' "$pad_len" ""
   _f_row " ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"
 }
 
-# ── Keyboard / Arrow-Key Input Helper ────────────────────────
+# ── Keyboard + SGR Mouse Input Helper ────────────────────────
 _KEY=""
+_MOUSE_COL=0
+_MOUSE_ROW=0
 if [ "${BASH_VERSINFO[0]:-3}" -ge 4 ]; then
   _ESC_TIMEOUT="0.03"
 else
@@ -810,67 +915,100 @@ fi
 
 _read_key() {
   local k1="" k2="" k3="" k4=""
-  if [ "$_WINCH" -eq 1 ]; then
-    _WINCH=0
-    printf '\033[2J\033[H'
-    _KEY="RESIZE"
-    return 0
-  fi
-  if ! IFS= read -rsn1 k1 </dev/tty 2>/dev/null; then
+  while true; do
+    k1="" k2="" k3="" k4=""
     if [ "$_WINCH" -eq 1 ]; then
       _WINCH=0
       printf '\033[2J\033[H'
       _KEY="RESIZE"
       return 0
     fi
-    _KEY="q"
-    return 0
-  fi
-  if [ "$k1" = $'\x1b' ]; then
-    IFS= read -rsn1 -t "$_ESC_TIMEOUT" k2 </dev/tty 2>/dev/null || { _KEY="ESC"; return 0; }
-    if [ "$k2" = "[" ] || [ "$k2" = "O" ]; then
-      IFS= read -rsn1 -t "$_ESC_TIMEOUT" k3 </dev/tty 2>/dev/null || true
-      case "$k3" in
-        A) _KEY="UP"; return 0 ;;
-        B) _KEY="DOWN"; return 0 ;;
-        C) _KEY="RIGHT"; return 0 ;;
-        D) _KEY="LEFT"; return 0 ;;
-        H) _KEY="HOME"; return 0 ;;
-        F) _KEY="END"; return 0 ;;
-        Z) _KEY="SHIFT_TAB"; return 0 ;;
-        3)
-          IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
-          _KEY="DELETE"; return 0 ;;
-        5|6)
-          IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
-          [ "$k3" = "5" ] && _KEY="PGUP" || _KEY="PGDN"
-          return 0 ;;
-        1)
-          # Handle Shift+Arrow (\033[1;2A / \033[1;2B)
-          IFS= read -rsn3 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
-          case "$k4" in
-            ";2A") _KEY="SHIFT_UP"; return 0 ;;
-            ";2B") _KEY="SHIFT_DOWN"; return 0 ;;
-            "~")   _KEY="HOME"; return 0 ;;
-          esac ;;
-        4|8)
-          IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
-          _KEY="END"; return 0 ;;
-        7)
-          IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
-          _KEY="HOME"; return 0 ;;
-      esac
+    if ! IFS= read -rsn1 k1 </dev/tty 2>/dev/null; then
+      if [ "$_WINCH" -eq 1 ]; then
+        _WINCH=0
+        printf '\033[2J\033[H'
+        _KEY="RESIZE"
+        return 0
+      fi
+      _KEY="q"
+      return 0
     fi
-    _KEY="ESC"
+    if [ "$k1" = $'\x1b' ]; then
+      IFS= read -rsn1 -t "$_ESC_TIMEOUT" k2 </dev/tty 2>/dev/null || { _KEY="ESC"; return 0; }
+      if [ "$k2" = "[" ] || [ "$k2" = "O" ]; then
+        IFS= read -rsn1 -t "$_ESC_TIMEOUT" k3 </dev/tty 2>/dev/null || true
+        case "$k3" in
+          "<")
+            # SGR 1006 mouse sequence: \033[<Pb;Px;PyM (press) or ...m (release)
+            local mseq="" mc="" mterm="" mcnt=0
+            while [ "$mcnt" -lt 24 ]; do
+              IFS= read -rsn1 -t "$_ESC_TIMEOUT" mc </dev/tty 2>/dev/null || break
+              mcnt=$((mcnt + 1))
+              if [ "$mc" = "M" ] || [ "$mc" = "m" ]; then
+                mterm="$mc"
+                break
+              fi
+              mseq+="$mc"
+            done
+            # Ignore mouse releases cleanly (loop to wait for real input)
+            [ "$mterm" != "M" ] && continue
+            local mb="" mx="" my=""
+            IFS=';' read -r mb mx my <<< "$mseq"
+            is_numeric "${mb:-}" && is_numeric "${mx:-}" && is_numeric "${my:-}" || continue
+            _MOUSE_COL="$mx"
+            _MOUSE_ROW="$my"
+            if [ "$mb" -eq 64 ] || [ "$mb" -eq 68 ] || [ "$mb" -eq 72 ] || [ "$mb" -eq 80 ]; then
+              _KEY="WHEEL_UP"; return 0
+            elif [ "$mb" -eq 65 ] || [ "$mb" -eq 69 ] || [ "$mb" -eq 73 ] || [ "$mb" -eq 81 ]; then
+              _KEY="WHEEL_DOWN"; return 0
+            elif [ "$mb" -lt 64 ] && [ $((mb & 3)) -eq 0 ]; then
+              _KEY="MOUSE_CLICK"; return 0
+            elif [ "$mb" -lt 64 ] && [ $((mb & 3)) -eq 2 ]; then
+              _KEY="MOUSE_RIGHT"; return 0
+            fi
+            continue ;;
+          A) _KEY="UP"; return 0 ;;
+          B) _KEY="DOWN"; return 0 ;;
+          C) _KEY="RIGHT"; return 0 ;;
+          D) _KEY="LEFT"; return 0 ;;
+          H) _KEY="HOME"; return 0 ;;
+          F) _KEY="END"; return 0 ;;
+          Z) _KEY="SHIFT_TAB"; return 0 ;;
+          3)
+            IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
+            _KEY="DELETE"; return 0 ;;
+          5|6)
+            IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
+            [ "$k3" = "5" ] && _KEY="PGUP" || _KEY="PGDN"
+            return 0 ;;
+          1)
+            # Handle Shift+Arrow (\033[1;2A / \033[1;2B)
+            IFS= read -rsn3 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
+            case "$k4" in
+              ";2A") _KEY="SHIFT_UP"; return 0 ;;
+              ";2B") _KEY="SHIFT_DOWN"; return 0 ;;
+              "~")   _KEY="HOME"; return 0 ;;
+            esac ;;
+          4|8)
+            IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
+            _KEY="END"; return 0 ;;
+          7)
+            IFS= read -rsn1 -t "$_ESC_TIMEOUT" k4 </dev/tty 2>/dev/null || true
+            _KEY="HOME"; return 0 ;;
+        esac
+      fi
+      _KEY="ESC"
+      return 0
+    fi
+    case "$k1" in
+      ""|$'\n'|$'\r') _KEY="ENTER" ;;
+      $'\t')          _KEY="TAB" ;;
+      " ")            _KEY="SPACE" ;;
+      $'\x7f'|$'\x08') _KEY="BACKSPACE" ;;
+      *) _KEY="$k1" ;;
+    esac
     return 0
-  fi
-  case "$k1" in
-    ""|$'\n'|$'\r') _KEY="ENTER" ;;
-    $'\t')          _KEY="TAB" ;;
-    " ")            _KEY="SPACE" ;;
-    $'\x7f'|$'\x08') _KEY="BACKSPACE" ;;
-    *) _KEY="$k1" ;;
-  esac
+  done
 }
 
 is_numeric() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
@@ -1314,6 +1452,9 @@ set_logo() {
   elif [ "$name" = "none" ]; then
     jq_apply '.logo.type = "none" | .logo.source = ""'
     echo "Logo hidden (type: none)"
+  elif [[ "$name" =~ ^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/ ]] || [[ "$name" =~ ^(www\.|m\.)?(youtube\.com|youtu\.be)/ ]]; then
+    set_youtube_logo "$name"
+    return $?
   elif resolved=$(_resolve_logo_file "$name" 1); then
     local logo_path=""
     logo_path=$(copy_logo_into_dir "$resolved") || return 1
@@ -3314,9 +3455,747 @@ quick_module_cmd() {
   set_module_text "$mod" "$*"
 }
 
-# ── YouTube Video Logo + OS Title (`ff youtube <url>`) ───────
+# ── YouTube Video Logo + OS Title + Interactive Search TUI ──
+YT_INDEX_FILE="$CONFIG_DIR/.yt_index"
+YT_HIST_FILE="$CONFIG_DIR/.yt_history"
+
+_yt_find_bin() {
+  if command -v yt-dlp &>/dev/null; then
+    echo "yt-dlp"
+    return 0
+  elif command -v youtube-dl &>/dev/null; then
+    echo "youtube-dl"
+    return 0
+  fi
+  return 1
+}
+
+_yt_print_missing() {
+  echo "Error: yt-dlp is required for 'ff youtube'."
+  echo "Install it with one of:"
+  echo "  Arch:   sudo pacman -S yt-dlp"
+  echo "  Debian: sudo apt install yt-dlp"
+  echo "  Fedora: sudo dnf install yt-dlp"
+  echo "  macOS:  brew install yt-dlp"
+  echo "  NixOS:  nix profile install nixpkgs#yt-dlp"
+  echo "  pipx:   pipx install yt-dlp"
+}
+
+# Produce a clean, human-readable filename from a YouTube video title
+_yt_safe_filename() {
+  local raw="${1:-}" out=""
+  out=$(printf '%s' "$raw" \
+    | tr '\t\r\n' '   ' \
+    | sed -e 's/[?*<>"]//g' \
+          -e 's/[\/\\:|]/-/g' \
+          -e 's/[[:cntrl:]]//g' \
+          -e 's/  */ /g' \
+          -e 's/^[. -]*//' \
+          -e 's/[. -]*$//' \
+    | cut -c1-72 \
+    | sed -e 's/[. -]*$//')
+  [ -z "$out" ] && out="YouTube Video"
+  printf '%s' "$out"
+}
+
+_yt_index_lookup() {
+  local want_id="${1:-}" iid="" ifile="" ititle="" ichan="" idur=""
+  [ -n "$want_id" ] && [ -f "$YT_INDEX_FILE" ] || return 1
+  while IFS=$'\t' read -r iid ifile ititle ichan idur; do
+    if [ "$iid" = "$want_id" ] && [ -n "$ifile" ] && [ -s "$LOGOS_DIR/$ifile" ]; then
+      printf '%s' "$LOGOS_DIR/$ifile"
+      return 0
+    fi
+  done < "$YT_INDEX_FILE"
+  return 1
+}
+
+_yt_index_save() {
+  local vid_id="$1" fname="$2" title="$3" chan="${4:-}" dur="${5:-}"
+  mkdir -p "$CONFIG_DIR"
+  local clean_t="" clean_c="" clean_d=""
+  clean_t=$(printf '%s' "$title" | tr '\t\r\n' '   ')
+  clean_c=$(printf '%s' "$chan"  | tr '\t\r\n' '   ')
+  clean_d=$(printf '%s' "$dur"   | tr '\t\r\n' '   ')
+  local tmp="$CONFIG_DIR/.yt_index.tmp.$$"
+  {
+    printf '%s\t%s\t%s\t%s\t%s\n' "$vid_id" "$fname" "$clean_t" "$clean_c" "$clean_d"
+    if [ -f "$YT_INDEX_FILE" ]; then
+      local iid="" rest=""
+      while IFS=$'\t' read -r iid rest; do
+        [ -n "$iid" ] && [ "$iid" != "$vid_id" ] && printf '%s\t%s\n' "$iid" "$rest"
+      done < "$YT_INDEX_FILE"
+    fi
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$YT_INDEX_FILE" || rm -f "$tmp"
+}
+
+_yt_hist_save() {
+  local q="${1:-}"
+  [ -z "$q" ] && return 0
+  mkdir -p "$CONFIG_DIR"
+  local tmp="$CONFIG_DIR/.yt_hist.tmp.$$"
+  {
+    printf '%s\n' "$q"
+    if [ -f "$YT_HIST_FILE" ]; then
+      grep -Fvx "$q" "$YT_HIST_FILE" 2>/dev/null | head -n 9 || true
+    fi
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$YT_HIST_FILE" || rm -f "$tmp"
+}
+
+_yt_fmt_views() {
+  local v="${1:-}"
+  if ! is_numeric "$v"; then
+    echo ""; return 0
+  fi
+  if [ "$v" -ge 1000000000 ]; then
+    awk -v n="$v" 'BEGIN { printf "%.1fB", n/1000000000 }'
+  elif [ "$v" -ge 1000000 ]; then
+    awk -v n="$v" 'BEGIN { printf "%.1fM", n/1000000 }'
+  elif [ "$v" -ge 1000 ]; then
+    awk -v n="$v" 'BEGIN { printf "%.1fK", n/1000 }'
+  else
+    printf '%s' "$v"
+  fi
+}
+
+_yt_fmt_dur() {
+  local ds="${1:-}" sec="${2:-}"
+  if [ -n "$ds" ] && [ "$ds" != "NA" ] && [ "$ds" != "None" ] && [ "$ds" != "null" ]; then
+    printf '%s' "$ds"
+    return 0
+  fi
+  sec="${sec%%.*}"
+  if is_numeric "${sec:-}" && [ "$sec" -gt 0 ]; then
+    local h=$(( sec / 3600 )) m=$(( (sec % 3600) / 60 )) s=$(( sec % 60 ))
+    if [ "$h" -gt 0 ]; then
+      printf '%d:%02d:%02d' "$h" "$m" "$s"
+    else
+      printf '%d:%02d' "$m" "$s"
+    fi
+    return 0
+  fi
+  echo "live"
+}
+
+_yt_preview_thumbnail() {
+  local vid_id="$1" vid_title="$2"
+  local tmp_jpg=""
+  tmp_jpg=$(mktemp "${TMPDIR:-/tmp}/ff-yt-thumb.XXXXXX.jpg" 2>/dev/null || echo "${TMPDIR:-/tmp}/ff-yt-thumb-$$.jpg")
+  CLEANUP_FILES+=("$tmp_jpg")
+  _cursor_show
+  printf '\033[2J\033[H'
+  echo -e "${C_CYAN_B}${C_BOLD}Thumbnail Preview:${C_RST} ${C_WHITE}${vid_title}${C_RST}"
+  echo -e "${C_DIM}Fetching thumbnail...${C_RST}"
+  if curl -fsSL --connect-timeout 6 --max-time 12 "https://i.ytimg.com/vi/${vid_id}/hqdefault.jpg" -o "$tmp_jpg" 2>/dev/null && [ -s "$tmp_jpg" ]; then
+    printf '\033[2J\033[H'
+    echo -e "${C_CYAN_B}${C_BOLD}${vid_title}${C_RST}"
+    echo ""
+    if in_kitty && has_kitten; then
+      kitten icat --align left --place "48x18@2x3" "$tmp_jpg" 2>/dev/null || true
+      printf '\033[22;1H'
+    elif command -v chafa &>/dev/null; then
+      chafa --size=56x20 "$tmp_jpg" 2>/dev/null || true
+      echo ""
+    else
+      echo -e "${C_YELLOW}Install chafa or use Kitty/Ghostty to preview thumbnails.${C_RST}"
+    fi
+  else
+    echo -e "${C_RED}Could not download thumbnail.${C_RST}"
+  fi
+  rm -f "$tmp_jpg" 2>/dev/null || true
+  echo -e "  ${C_DIM}Press any key to return...${C_RST}"
+  _read_key
+}
+
+# Interactive Audio Choice Modal when a user clicks or selects a YouTube video
+# Sets _YT_MODAL_CHOICE to: "audio" | "muted" | "apply" | "cancel"
+_YT_MODAL_CHOICE="cancel"
+_tui_yt_audio_modal() {
+  local vid_id="$1" vid_title="$2" vid_chan="$3" vid_dur="$4" vid_views="$5" is_cached="$6"
+  local sel=0 count=5
+  _YT_MODAL_CHOICE="cancel"
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    local cols=70
+    cols=$(tput cols 2>/dev/null || echo 80)
+    local mw=$(( cols - 4 ))
+    [ "$mw" -gt 66 ] && mw=66
+    [ "$mw" -lt 52 ] && mw=52
+    local inner=$(( mw - 2 ))
+    local bar_d="" bar_s=""
+    bar_d=$(_dyn_bar "═" "$inner")
+    bar_s=$(_dyn_bar "─" "$inner")
+
+    local t1="$vid_title" t2=""
+    local max_t=$(( inner - 4 ))
+    if [ "${#t1}" -gt "$max_t" ]; then
+      t2="${t1:$max_t:$max_t}"
+      t1="${t1:0:$max_t}"
+      [ "${#vid_title}" -gt $((max_t * 2)) ] && t2="${t2:0:$((max_t - 3))}..."
+    fi
+    local meta_str="${vid_chan:-YouTube}"
+    [ -n "$vid_dur" ] && meta_str+="  |  ${vid_dur}"
+    [ -n "$vid_views" ] && meta_str+="  |  ${vid_views} views"
+    [ "${#meta_str}" -gt "$max_t" ] && meta_str="${meta_str:0:$((max_t - 3))}..."
+    local cache_lbl="${C_YELLOW_B}Download <=480p MP4${C_RST}"
+    [ "$is_cached" = "1" ] && cache_lbl="${C_GREEN_B}Already cached in logos folder (instant)${C_RST}"
+
+    _frame_begin
+    _frame_add ""
+    _frame_add "${C_CYAN_B}╔${bar_d}╗${C_RST}"
+    _f_dyn_center "$mw" "${C_CYAN_B}${C_BOLD}Play YouTube Video as Fastfetch Logo?${C_RST}"
+    _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+    _f_dyn_row "$mw" "  ${C_WHITE}${C_BOLD}${t1}${C_RST}"
+    [ -n "$t2" ] && _f_dyn_row "$mw" "  ${C_WHITE}${C_BOLD}${t2}${C_RST}"
+    _f_dyn_row "$mw" "  ${C_DIM}${meta_str}${C_RST}"
+    _f_dyn_row "$mw" "  ${C_DIM}Status:${C_RST} ${cache_lbl}"
+    _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+    _f_dyn_row "$mw" "  ${C_YELLOW_B}${C_BOLD}Do you want audio with this video?${C_RST}"
+    _f_dyn_row "$mw" ""
+
+    local -a opts=(
+      "Y|Yes - Play with Audio (logo + OS title + sound)|$C_GREEN_B"
+      "N|No  - Video Only / Muted (logo + OS title)|$C_CYAN_B"
+      "S|Apply Only (set logo & OS title, run 'ff' later)|$C_YELLOW_B"
+      "T|Preview Video Thumbnail|$C_MAGENTA_B"
+      "0|Cancel (back to YouTube results)|$C_RED_B"
+    )
+    local oi=0 okey="" olbl="" ocol=""
+    for ((oi=0; oi<count; oi++)); do
+      IFS='|' read -r okey olbl ocol <<< "${opts[$oi]}"
+      [ "${#olbl}" -gt $((inner - 9)) ] && olbl="${olbl:0:$((inner - 12))}..."
+      _hit_add "$_FRAME_ROW" 1 "$mw" "opt:${oi}"
+      if [ "$oi" -eq "$sel" ]; then
+        _f_dyn_row "$mw" "${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${ocol}${okey})${C_RST}${C_SEL_BG} ${C_WHITE}${C_BOLD}${olbl}${C_RST}"
+      else
+        _f_dyn_row "$mw" "   ${ocol}${okey})${C_RST} ${olbl}"
+      fi
+    done
+    _f_dyn_row "$mw" ""
+    _frame_add "${C_CYAN_B}╚${bar_d}╝${C_RST}"
+    _frame_add "  ${C_DIM}[Click / ↑↓ / Enter] Choose   [Y] Audio   [N] Muted   [S] Apply   [T] Thumb   [Esc] Back${C_RST}"
+    _frame_flush
+
+    _read_key
+    local pick=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g) sel=0; continue ;;
+      END|G)  sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            opt:*) sel="${_HIT_MATCH#opt:}"; pick="$sel" ;;
+          esac
+        fi ;;
+      MOUSE_RIGHT|ESC|q|Q|0) _YT_MODAL_CHOICE="cancel"; return 0 ;;
+      ENTER|SPACE) pick="$sel" ;;
+      y|Y|1) pick="0" ;;
+      n|N|2) pick="1" ;;
+      s|S|3) pick="2" ;;
+      t|T|4) pick="3" ;;
+      *) continue ;;
+    esac
+
+    case "$pick" in
+      0) _YT_MODAL_CHOICE="audio";  return 0 ;;
+      1) _YT_MODAL_CHOICE="muted";  return 0 ;;
+      2) _YT_MODAL_CHOICE="apply";  return 0 ;;
+      3) _yt_preview_thumbnail "$vid_id" "$vid_title"; printf '\033[2J\033[H' ;;
+      4) _YT_MODAL_CHOICE="cancel"; return 0 ;;
+    esac
+  done
+}
+
+# Interactive YouTube Search & Browse TUI (`ff youtube search [query]`)
+tui_youtube_search() {
+  local yt_bin=""
+  if ! yt_bin=$(_yt_find_bin); then
+    _yt_print_missing
+    return 1
+  fi
+
+  local query="$*"
+  local mode="search" limit=15 own_alt=0 sel=0 scroll=0 toast=""
+  local -a yt_ids=() yt_titles=() yt_chans=() yt_durs=() yt_views=() yt_cached=()
+  local -a hist_list=()
+
+  _yt_load_cached_list() {
+    yt_ids=(); yt_titles=(); yt_chans=(); yt_durs=(); yt_views=(); yt_cached=()
+    local iid="" ifile="" ititle="" ichan="" idur=""
+    if [ -f "$YT_INDEX_FILE" ]; then
+      while IFS=$'\t' read -r iid ifile ititle ichan idur; do
+        if [ -n "$ifile" ] && [ -s "$LOGOS_DIR/$ifile" ]; then
+          yt_ids+=("${iid:-local}")
+          yt_titles+=("${ititle:-${ifile%.*}}")
+          yt_chans+=("${ichan:-Downloaded}")
+          yt_durs+=("${idur:-}")
+          yt_views+=("")
+          yt_cached+=("1")
+        fi
+      done < "$YT_INDEX_FILE"
+    fi
+    # Also detect any video in $LOGOS_DIR not yet indexed
+    shopt -s nullglob
+    local vf="" vb="" found=0 idx_f=""
+    for vf in "$LOGOS_DIR"/*; do
+      [ -f "$vf" ] && is_video_ext "$vf" || continue
+      vb=$(basename "$vf")
+      found=0
+      if [ -f "$YT_INDEX_FILE" ] && grep -Fq $'\t'"$vb"$'\t' "$YT_INDEX_FILE" 2>/dev/null; then
+        found=1
+      fi
+      if [ "$found" -eq 0 ]; then
+        yt_ids+=("file:$vb")
+        yt_titles+=("${vb%.*}")
+        yt_chans+=("Local video")
+        yt_durs+=("")
+        yt_views+=("")
+        yt_cached+=("1")
+      fi
+    done
+    shopt -u nullglob
+    sel=0; scroll=0
+  }
+
+  _yt_do_search() {
+    local q="$1" lim="${2:-15}"
+    [ -z "$q" ] && return 1
+    _yt_hist_save "$q"
+    _cursor_hide
+    _frame_begin
+    _frame_add ""
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}YouTube Search${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_center "${C_YELLOW_B}Searching YouTube for:${C_RST}"
+    local qdisp="$q"
+    [ "${#qdisp}" -gt 48 ] && qdisp="${qdisp:0:45}..."
+    _f_center "${C_WHITE}${C_BOLD}${qdisp}${C_RST}"
+    _f_center "${C_DIM}(fetching top ${lim} videos via ${yt_bin}...)${C_RST}"
+    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _frame_flush
+
+    yt_ids=(); yt_titles=(); yt_chans=(); yt_durs=(); yt_views=(); yt_cached=()
+    local search_target="ytsearch${lim}:${q}"
+    if [[ "$q" =~ ^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/ ]] || [[ "$q" =~ ^(www\.|m\.)?(youtube\.com|youtu\.be)/ ]]; then
+      search_target="$q"
+    fi
+    local raw=""
+    if [ "$yt_bin" = "yt-dlp" ]; then
+      raw=$("$yt_bin" --flat-playlist --no-warnings --skip-download \
+        --print $'%(id)s\t%(title)s\t%(channel)s\t%(uploader)s\t%(duration_string)s\t%(duration)s\t%(view_count)s' \
+        "$search_target" 2>/dev/null || true)
+    else
+      raw=$("$yt_bin" --flat-playlist --no-warnings --dump-json "$search_target" 2>/dev/null \
+        | jq -r '[.id // "", .title // "", .channel // "", .uploader // "", .duration_string // "", (.duration // "" | tostring), (.view_count // "" | tostring)] | @tsv' 2>/dev/null || true)
+    fi
+
+    local rid="" rtitle="" rchan="" rupl="" rds="" rsec="" rvc="" ch="" dur="" vw="" cflag="" safe_n=""
+    while IFS=$'\t' read -r rid rtitle rchan rupl rds rsec rvc; do
+      [ -n "$rid" ] && [ -n "$rtitle" ] || continue
+      ch="$rchan"
+      { [ -z "$ch" ] || [ "$ch" = "NA" ] || [ "$ch" = "None" ]; } && ch="$rupl"
+      { [ -z "$ch" ] || [ "$ch" = "NA" ] || [ "$ch" = "None" ]; } && ch="YouTube"
+      dur=$(_yt_fmt_dur "$rds" "$rsec")
+      vw=$(_yt_fmt_views "$rvc")
+      cflag="0"
+      if _yt_index_lookup "$rid" >/dev/null 2>&1; then
+        cflag="1"
+      else
+        safe_n=$(_yt_safe_filename "$rtitle")
+        [ -s "$LOGOS_DIR/${safe_n}.mp4" ] && cflag="1"
+      fi
+      yt_ids+=("$rid")
+      yt_titles+=("$rtitle")
+      yt_chans+=("$ch")
+      yt_durs+=("$dur")
+      yt_views+=("$vw")
+      yt_cached+=("$cflag")
+    done <<< "$raw"
+
+    sel=0; scroll=0
+    if [ "${#yt_ids[@]}" -eq 0 ]; then
+      toast="No results found for '${q}' (check internet or yt-dlp)"
+      return 1
+    fi
+    return 0
+  }
+
+  _yt_prompt_query() {
+    _cursor_show
+    printf '\033[2J\033[H'
+    _tui_line
+    _tui_center "${C_CYAN_B}${C_BOLD}YouTube Video Search${C_RST}"
+    _tui_sep "─"
+    if [ -f "$YT_HIST_FILE" ] && [ -s "$YT_HIST_FILE" ]; then
+      echo -e "  ${C_DIM}Recent searches:${C_RST}"
+      local hidx=1 hline=""
+      while IFS= read -r hline; do
+        [ -n "$hline" ] || continue
+        echo -e "    ${C_GREEN_B}${hidx})${C_RST} ${hline}"
+        hidx=$((hidx + 1))
+        [ "$hidx" -gt 6 ] && break
+      done < "$YT_HIST_FILE"
+      echo ""
+    fi
+    echo -e "  ${C_DIM}Type a search query, a recent # (1-6), a YouTube URL, or Enter for cached videos:${C_RST}"
+    _tui_bot
+    local inp=""
+    read -r -p "$(echo -e " ${C_CYAN_B}▸ Search YouTube:${C_RST} ")" inp </dev/tty 2>/dev/null || inp=""
+    inp="${inp#"${inp%%[![:space:]]*}"}"
+    inp="${inp%"${inp##*[![:space:]]}"}"
+    if is_numeric "$inp" && [ "$inp" -ge 1 ] && [ "$inp" -le 6 ] && [ -f "$YT_HIST_FILE" ]; then
+      local hpick=""
+      hpick=$(sed -n "${inp}p" "$YT_HIST_FILE" 2>/dev/null || true)
+      [ -n "$hpick" ] && inp="$hpick"
+    fi
+    if [ -n "$inp" ]; then
+      query="$inp"
+      mode="search"
+      limit=15
+      # Direct YouTube URL pasted into search box
+      if [[ "$query" =~ ^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/ ]] || [[ "$query" =~ ^(www\.|m\.)?(youtube\.com|youtu\.be)/ ]]; then
+        _yt_do_search "$query" 1 || true
+      else
+        _yt_do_search "$query" "$limit" || true
+      fi
+    elif [ "${#yt_ids[@]}" -eq 0 ]; then
+      mode="cached"
+      _yt_load_cached_list
+    fi
+    printf '\033[2J\033[H'
+  }
+
+  if [ "$_ALT_ACTIVE" -eq 0 ]; then
+    _alt_enter
+    own_alt=1
+  else
+    printf '\033[2J\033[H'
+  fi
+
+  if [ -n "$query" ]; then
+    _yt_do_search "$query" "$limit" || true
+  else
+    _yt_prompt_query
+  fi
+
+  while true; do
+    _cursor_hide
+    local cols=80 rows=24
+    cols=$(tput cols 2>/dev/null || echo 80)
+    rows=$(tput lines 2>/dev/null || echo 24)
+    local bw=$(( cols - 2 ))
+    [ "$bw" -gt 96 ] && bw=96
+    [ "$bw" -lt 58 ] && bw=58
+    local inner=$(( bw - 2 ))
+    local bar_d="" bar_s=""
+    bar_d=$(_dyn_bar "═" "$inner")
+    bar_s=$(_dyn_bar "─" "$inner")
+
+    local total=${#yt_ids[@]}
+    local win=$(( rows - 12 ))
+    [ "$win" -lt 6 ] && win=6
+    [ "$win" -gt 16 ] && win=16
+    [ "$total" -gt 0 ] && [ "$sel" -ge "$total" ] && sel=$((total - 1))
+    [ "$sel" -lt 0 ] && sel=0
+    if [ "$sel" -lt "$scroll" ]; then
+      scroll="$sel"
+    elif [ "$sel" -ge $((scroll + win)) ]; then
+      scroll=$((sel - win + 1))
+    fi
+    [ "$scroll" -lt 0 ] && scroll=0
+
+    local hdr_sub=""
+    if [ "$mode" = "cached" ]; then
+      hdr_sub="Downloaded & Local Videos (${total})"
+    else
+      local qshow="$query"
+      [ "${#qshow}" -gt $((inner - 30)) ] && qshow="${qshow:0:$((inner - 33))}..."
+      hdr_sub="Search: \"${qshow}\" (${total} results)"
+    fi
+
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${bar_d}╗${C_RST}"
+    _f_dyn_center "$bw" "${C_RED_B}${C_BOLD}▶${C_RST} ${C_CYAN_B}${C_BOLD}YouTube Video Browser${C_RST}  ${C_DIM}${hdr_sub}${C_RST}"
+    _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+
+    # Clickable toolbar row
+    local tb_row="$_FRAME_ROW"
+    _hit_add "$tb_row" 2 14  "act:search"
+    _hit_add "$tb_row" 15 28 "act:more"
+    _hit_add "$tb_row" 29 41 "act:cached"
+    _hit_add "$tb_row" 42 54 "act:thumb"
+    _hit_add "$tb_row" 55 "$bw" "act:quit"
+    _f_dyn_row "$bw" "  ${C_GREEN_B}[S]${C_RST} Search   ${C_CYAN_B}[M]${C_RST} Load More   ${C_YELLOW_B}[C]${C_RST} Cached   ${C_MAGENTA_B}[T]${C_RST} Thumb   ${C_RED_B}[Q]${C_RST} Back"
+    _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+
+    if [ "$total" -eq 0 ]; then
+      _f_dyn_row "$bw" "  ${C_DIM}No videos listed yet. Press [S] or click Search to find YouTube videos!${C_RST}"
+      local j=0
+      for ((j=1; j<win; j++)); do
+        _f_dyn_row "$bw" ""
+      done
+    else
+      local end=$(( scroll + win - 1 ))
+      [ "$end" -ge "$total" ] && end=$((total - 1))
+      local i=0
+      for ((i=scroll; i<=end; i++)); do
+        local num=""
+        printf -v num "%2d" $((i + 1))
+        local dur_s="${yt_durs[$i]}"
+        local vw_s="${yt_views[$i]}"
+        local ctag=""
+        [ "${yt_cached[$i]}" = "1" ] && ctag=" *"
+        local right_meta=""
+        [ -n "$dur_s" ] && right_meta="[${dur_s}]"
+        [ -n "$vw_s" ] && right_meta="${right_meta:+$right_meta }${vw_s}"
+        local rm_len=$(( ${#right_meta} + ${#ctag} ))
+        local title_max=$(( inner - 10 - rm_len ))
+        [ "$title_max" -lt 16 ] && title_max=16
+        local tdisp="${yt_titles[$i]}"
+        [ "${#tdisp}" -gt "$title_max" ] && tdisp="${tdisp:0:$((title_max - 3))}..."
+        local tpad=$(( title_max - ${#tdisp} ))
+        [ "$tpad" -lt 0 ] && tpad=0
+        local sp=""
+        printf -v sp '%*s' "$tpad" ""
+
+        local ctag_col=""
+        [ -n "$ctag" ] && ctag_col="${C_GREEN_B}★${C_RST}"
+
+        _hit_add "$_FRAME_ROW" 1 "$bw" "vid:${i}"
+        if [ "$i" -eq "$sel" ]; then
+          _f_dyn_row "$bw" "${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG}${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${C_WHITE}${C_BOLD}${tdisp}${C_RST}${C_SEL_BG}${sp} ${C_YELLOW_B}${right_meta}${C_RST}${C_SEL_BG}${ctag_col}${C_RST}"
+        else
+          _f_dyn_row "$bw" "  ${C_GREEN_B}${num}${C_RST}) ${tdisp}${sp} ${C_DIM}${right_meta}${C_RST}${ctag_col}"
+        fi
+      done
+      local shown=$(( end - scroll + 1 ))
+      local j=0
+      for ((j=shown; j<win; j++)); do
+        _f_dyn_row "$bw" ""
+      done
+    fi
+
+    _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+    if [ "$total" -gt 0 ]; then
+      local ft="${yt_titles[$sel]}"
+      [ "${#ft}" -gt $((inner - 4)) ] && ft="${ft:0:$((inner - 7))}..."
+      local fm="${yt_chans[$sel]}"
+      [ -n "${yt_durs[$sel]}" ] && fm+="  |  ${yt_durs[$sel]}"
+      [ -n "${yt_views[$sel]}" ] && fm+="  |  ${yt_views[$sel]} views"
+      [ "${yt_cached[$sel]}" = "1" ] && fm+="  |  cached"
+      [ "${#fm}" -gt $((inner - 4)) ] && fm="${fm:0:$((inner - 7))}..."
+      _f_dyn_row "$bw" "  ${C_WHITE}${C_BOLD}${ft}${C_RST}"
+      _f_dyn_row "$bw" "  ${C_DIM}${fm}${C_RST}"
+    else
+      _f_dyn_row "$bw" "  ${C_DIM}Tip: click any video or press Enter to choose audio and apply it as your logo.${C_RST}"
+      _f_dyn_row "$bw" ""
+    fi
+    _frame_add "${C_CYAN_B}╚${bar_d}╝${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[Click/Enter] Pick Video  [Wheel/↑↓] Scroll  [/ or s] Search  [m] More  [c] Cached  [t] Thumb  [q] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    local pick_idx=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)
+        [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total ))
+        continue ;;
+      DOWN|j|J|WHEEL_DOWN)
+        [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total ))
+        continue ;;
+      PGUP)
+        [ "$total" -gt 0 ] && { sel=$((sel - win)); [ "$sel" -lt 0 ] && sel=0; }
+        continue ;;
+      PGDN)
+        [ "$total" -gt 0 ] && { sel=$((sel + win)); [ "$sel" -ge "$total" ] && sel=$((total - 1)); }
+        continue ;;
+      HOME|g) sel=0; continue ;;
+      END|G)  [ "$total" -gt 0 ] && sel=$((total - 1)); continue ;;
+      "/"|s|S)
+        _yt_prompt_query
+        continue ;;
+      m|M)
+        if [ "$mode" = "search" ] && [ -n "$query" ]; then
+          limit=$((limit + 15))
+          [ "$limit" -gt 60 ] && limit=60
+          _yt_do_search "$query" "$limit" || true
+          printf '\033[2J\033[H'
+        else
+          toast="Search for something first with [S]"
+        fi
+        continue ;;
+      c|C|TAB)
+        if [ "$mode" = "cached" ] && [ -n "$query" ]; then
+          mode="search"
+          _yt_do_search "$query" "$limit" || true
+        else
+          mode="cached"
+          _yt_load_cached_list
+          [ "${#yt_ids[@]}" -eq 0 ] && toast="No downloaded videos yet - press [S] to search!"
+        fi
+        printf '\033[2J\033[H'
+        continue ;;
+      t|T)
+        if [ "$total" -gt 0 ] && [[ "${yt_ids[$sel]}" != file:* ]]; then
+          _yt_preview_thumbnail "${yt_ids[$sel]}" "${yt_titles[$sel]}"
+          printf '\033[2J\033[H'
+        else
+          toast="No thumbnail available for this item"
+        fi
+        continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            vid:*)
+              sel="${_HIT_MATCH#vid:}"
+              pick_idx="$sel" ;;
+            act:search) _yt_prompt_query; continue ;;
+            act:more)
+              if [ "$mode" = "search" ] && [ -n "$query" ]; then
+                limit=$((limit + 15)); [ "$limit" -gt 60 ] && limit=60
+                _yt_do_search "$query" "$limit" || true
+                printf '\033[2J\033[H'
+              fi
+              continue ;;
+            act:cached)
+              mode="cached"; _yt_load_cached_list; printf '\033[2J\033[H'; continue ;;
+            act:thumb)
+              if [ "$total" -gt 0 ] && [[ "${yt_ids[$sel]}" != file:* ]]; then
+                _yt_preview_thumbnail "${yt_ids[$sel]}" "${yt_titles[$sel]}"
+                printf '\033[2J\033[H'
+              fi
+              continue ;;
+            act:quit) break ;;
+          esac
+        fi ;;
+      MOUSE_RIGHT|q|Q|ESC) break ;;
+      ENTER|SPACE)
+        [ "$total" -gt 0 ] && pick_idx="$sel" ;;
+      *) continue ;;
+    esac
+
+    if [ -n "$pick_idx" ] && [ "$pick_idx" -ge 0 ] && [ "$pick_idx" -lt "$total" ]; then
+      local pid="${yt_ids[$pick_idx]}"
+      local ptitle="${yt_titles[$pick_idx]}"
+      local pchan="${yt_chans[$pick_idx]}"
+      local pdur="${yt_durs[$pick_idx]}"
+      local pviews="${yt_views[$pick_idx]}"
+      local pcached="${yt_cached[$pick_idx]}"
+
+      _tui_yt_audio_modal "$pid" "$ptitle" "$pchan" "$pdur" "$pviews" "$pcached"
+      if [ "$_YT_MODAL_CHOICE" = "cancel" ]; then
+        printf '\033[2J\033[H'
+        continue
+      fi
+
+      local -a yt_args=()
+      if [[ "$pid" == file:* ]]; then
+        local local_f="$LOGOS_DIR/${pid#file:}"
+        if [ "$_YT_MODAL_CHOICE" = "apply" ]; then
+          set_osname "$ptitle" >/dev/null 2>&1 || true
+          set_logo "$local_f" >/dev/null 2>&1 || true
+          toast="Applied '${ptitle}'! Run 'ff' or 'ff --audio' anytime."
+          printf '\033[2J\033[H'
+          continue
+        fi
+        _alt_leave; _cursor_show
+        set_osname "$ptitle"
+        set_logo "$local_f"
+        auto_logo_mode
+        local prev_int=""
+        prev_int=$(trap -p INT 2>/dev/null || true)
+        trap ':' INT
+        if [ "$_YT_MODAL_CHOICE" = "audio" ]; then
+          auto_fit_and_run --audio || true
+        else
+          auto_fit_and_run || true
+        fi
+        if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+        if [ "$own_alt" -eq 1 ]; then
+          return 0
+        else
+          echo ""; _tui_pause; _alt_enter; printf '\033[2J\033[H'
+        fi
+        continue
+      fi
+
+      yt_args=("https://www.youtube.com/watch?v=${pid}" "--id" "$pid" "--title" "$ptitle" "--channel" "$pchan" "--duration" "$pdur")
+      if [ "$_YT_MODAL_CHOICE" = "audio" ]; then
+        yt_args+=(--audio)
+      elif [ "$_YT_MODAL_CHOICE" = "muted" ]; then
+        yt_args+=(--play)
+      fi
+
+      if [ "$_YT_MODAL_CHOICE" = "apply" ]; then
+        _cursor_show
+        printf '\033[2J\033[H'
+        if set_youtube_logo "${yt_args[@]}"; then
+          yt_cached[$pick_idx]="1"
+          toast="Applied '${ptitle}'! Run 'ff' or 'ff --audio' to play."
+        else
+          toast="Failed to download video"
+          _tui_pause
+        fi
+        printf '\033[2J\033[H'
+      else
+        _alt_leave; _cursor_show
+        local prev_int=""
+        prev_int=$(trap -p INT 2>/dev/null || true)
+        trap ':' INT
+        set_youtube_logo "${yt_args[@]}" || true
+        if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+        if [ "$own_alt" -eq 1 ]; then
+          return 0
+        else
+          yt_cached[$pick_idx]="1"
+          echo ""; _tui_pause; _alt_enter; printf '\033[2J\033[H'
+        fi
+      fi
+    fi
+  done
+
+  _cursor_show
+  [ "$own_alt" -eq 1 ] && _alt_leave
+  [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+}
+
 set_youtube_logo() {
+  case "${1:-}" in
+    search|s|browse|tui|find)
+      shift
+      tui_youtube_search "$@"
+      return $? ;;
+    -h|--help|help)
+      echo "Usage: ff youtube <url> [--audio] [--play] [--fps N] [-f]"
+      echo "       ff youtube search [query]   Open interactive YouTube Search TUI"
+      echo "  Downloads the YouTube video (<=480p mp4) into ~/.config/fastfetch/logos/"
+      echo "  named after the video title, sets your OS name to the title, and sets your logo."
+      return 0 ;;
+  esac
+
+  if [ $# -eq 0 ]; then
+    if [ -t 0 ] && [ -t 1 ]; then
+      tui_youtube_search
+      return $?
+    fi
+    echo "Usage: ff youtube <url> [--audio] [--play] [--fps N] [-f]"
+    echo "       ff youtube search [query]"
+    return 1
+  fi
+
   local url="" play_audio=0 auto_play=0 force_dl=0 req_fps=""
+  local pre_id="" pre_title="" pre_chan="" pre_dur=""
   local arg=""
   while [ $# -gt 0 ]; do
     arg="$1"; shift
@@ -3324,10 +4203,12 @@ set_youtube_logo() {
       --audio) play_audio=1; auto_play=1 ;;
       --play)  auto_play=1 ;;
       -f|--force) force_dl=1 ;;
-      --fps)
-        [ $# -gt 0 ] && { req_fps="$1"; shift; } ;;
-      --fps=*)
-        req_fps="${arg#--fps=}" ;;
+      --fps)      [ $# -gt 0 ] && { req_fps="$1"; shift; } ;;
+      --fps=*)    req_fps="${arg#--fps=}" ;;
+      --id)       [ $# -gt 0 ] && { pre_id="$1"; shift; } ;;
+      --title)    [ $# -gt 0 ] && { pre_title="$1"; shift; } ;;
+      --channel)  [ $# -gt 0 ] && { pre_chan="$1"; shift; } ;;
+      --duration) [ $# -gt 0 ] && { pre_dur="$1"; shift; } ;;
       -*) ;;
       *) [ -z "$url" ] && url="$arg" ;;
     esac
@@ -3335,25 +4216,13 @@ set_youtube_logo() {
 
   if [ -z "$url" ]; then
     echo "Usage: ff youtube <url> [--audio] [--play] [--fps N] [-f]"
-    echo "  Downloads the YouTube video (<=480p mp4) into ~/.config/fastfetch/logos/,"
-    echo "  sets your OS name to the video's title, and sets your logo to the video."
+    echo "       ff youtube search [query]"
     return 1
   fi
 
   local yt_bin=""
-  if command -v yt-dlp &>/dev/null; then
-    yt_bin="yt-dlp"
-  elif command -v youtube-dl &>/dev/null; then
-    yt_bin="youtube-dl"
-  else
-    echo "Error: yt-dlp is required for 'ff youtube'."
-    echo "Install it with one of:"
-    echo "  Arch:   sudo pacman -S yt-dlp"
-    echo "  Debian: sudo apt install yt-dlp"
-    echo "  Fedora: sudo dnf install yt-dlp"
-    echo "  macOS:  brew install yt-dlp"
-    echo "  NixOS:  nix profile install nixpkgs#yt-dlp"
-    echo "  pipx:   pipx install yt-dlp"
+  if ! yt_bin=$(_yt_find_bin); then
+    _yt_print_missing
     return 1
   fi
 
@@ -3367,15 +4236,26 @@ set_youtube_logo() {
       fi ;;
   esac
 
-  echo "Fetching YouTube video info..."
-  local meta="" vid_id="" vid_title=""
-  if [ "$yt_bin" = "yt-dlp" ]; then
-    meta=$("$yt_bin" --no-playlist --no-warnings --print $'%(id)s\t%(title)s' "$url" 2>/dev/null | head -n 1 || true)
-    IFS=$'\t' read -r vid_id vid_title <<< "$meta"
-  fi
-  if [ -z "$vid_title" ]; then
-    vid_id=$("$yt_bin" --no-playlist --get-id "$url" 2>/dev/null | head -n 1 || true)
-    vid_title=$("$yt_bin" --no-playlist --get-title "$url" 2>/dev/null | head -n 1 || true)
+  local vid_id="$pre_id" vid_title="$pre_title" vid_chan="$pre_chan" vid_dur="$pre_dur"
+  if [ -z "$vid_title" ] || [ -z "$vid_id" ]; then
+    echo "Fetching YouTube video info..."
+    if [ "$yt_bin" = "yt-dlp" ]; then
+      local -a mlines=()
+      local ml=""
+      while IFS= read -r ml; do
+        mlines+=("$ml")
+      done < <("$yt_bin" --no-playlist --no-warnings --print id --print title --print channel --print duration_string "$url" 2>/dev/null | head -n 4 || true)
+      [ -z "$vid_id" ]    && vid_id="${mlines[0]:-}"
+      [ -z "$vid_title" ] && vid_title="${mlines[1]:-}"
+      [ -z "$vid_chan" ]  && vid_chan="${mlines[2]:-}"
+      [ -z "$vid_dur" ]   && vid_dur="${mlines[3]:-}"
+      [ "$vid_chan" = "NA" ] && vid_chan=""
+      [ "$vid_dur" = "NA" ]  && vid_dur=""
+    fi
+    if [ -z "$vid_title" ]; then
+      [ -z "$vid_id" ] && vid_id=$("$yt_bin" --no-playlist --get-id "$url" 2>/dev/null | head -n 1 || true)
+      vid_title=$("$yt_bin" --no-playlist --get-title "$url" 2>/dev/null | head -n 1 || true)
+    fi
   fi
   if [ -z "$vid_title" ]; then
     echo "Error: could not read video info from '$url'. Check the URL or update yt-dlp."
@@ -3383,11 +4263,28 @@ set_youtube_logo() {
   fi
 
   vid_id=$(printf '%s' "${vid_id:-yt}" | tr -cd 'a-zA-Z0-9_-')
-  local slug=""
-  slug=$(printf '%s' "$vid_title" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\+/_/g; s/^_//; s/_$//' | cut -c1-44)
-  [ -z "$slug" ] && slug="video"
+  local clean_name=""
+  clean_name=$(_yt_safe_filename "$vid_title")
   mkdir -p "$LOGOS_DIR"
-  local dest="$LOGOS_DIR/yt_${vid_id}_${slug}.mp4"
+  local dest="$LOGOS_DIR/${clean_name}.mp4"
+
+  # Reuse previously cached file by ID (and migrate legacy yt_<id>_* filenames to clean video titles)
+  local cached_path=""
+  if [ "$force_dl" -eq 0 ]; then
+    if cached_path=$(_yt_index_lookup "$vid_id"); then
+      dest="$cached_path"
+    elif [ ! -s "$dest" ] && [ -n "$vid_id" ] && [ "$vid_id" != "yt" ]; then
+      shopt -s nullglob
+      local legacy=""
+      for legacy in "$LOGOS_DIR"/yt_"${vid_id}"_*.mp4; do
+        if [ -s "$legacy" ]; then
+          mv -f "$legacy" "$dest" 2>/dev/null || dest="$legacy"
+          break
+        fi
+      done
+      shopt -u nullglob
+    fi
+  fi
 
   if [ -s "$dest" ] && [ "$force_dl" -eq 0 ]; then
     echo "Using cached YouTube video: $(basename "$dest")"
@@ -3419,12 +4316,13 @@ set_youtube_logo() {
     fi
   fi
 
+  _yt_index_save "$vid_id" "$(basename "$dest")" "$vid_title" "$vid_chan" "$vid_dur"
   set_osname "$vid_title"
   set_logo "$dest"
   echo ""
   echo "YouTube logo & OS name applied!"
   echo "  OS name: $vid_title"
-  echo "  Logo:    $dest"
+  echo "  Logo:    $(basename "$dest")"
   echo "Run 'ff' to play (or 'ff --audio' for sound)."
 
   if [ "$auto_play" -eq 1 ]; then
@@ -3899,8 +4797,9 @@ fetch_gallery() {
     for ((i=start; i<=end; i++)); do
       local mark=" "
       [ "${logos[$i]}" = "$cur_active" ] && mark="${C_GREEN_B}*${C_RST}"
+      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${row}"
       if [ "$row" -eq "$cursor" ]; then
-        _f_gpad "${C_CYAN_B}▸${C_RST}${mark}${C_WHITE}${C_UNDER}${logos[$i]}${C_RST}"
+        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG}${mark}${C_WHITE}${C_BOLD}${logos[$i]}${C_RST}"
       else
         _f_gpad " ${mark}${logos[$i]}"
       fi
@@ -3914,17 +4813,38 @@ fetch_gallery() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Spin 3D  [a] Apply  [Tab] Built-in/Custom  [/] Search  [x] Rand  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Spin 3D  [Wheel/↑↓] Move  [a] Apply  [Tab] Custom  [/] Search  [x] Rand  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
     choice=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          row:*) cursor="${_HIT_MATCH#row:}"; _KEY="ENTER" ;;
+        esac
+      else
+        continue
+      fi
+    fi
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   cursor=$(( (cursor - 1 + page_len) % page_len )); continue ;;
-      DOWN|j|J) cursor=$(( (cursor + 1) % page_len )); continue ;;
+      UP|k|K|WHEEL_UP)
+        if [ "$cursor" -gt 0 ]; then
+          cursor=$((cursor - 1))
+        elif [ "$page" -gt 1 ]; then
+          page=$((page - 1)); cursor=$((per_page - 1))
+        fi
+        continue ;;
+      DOWN|j|J|WHEEL_DOWN)
+        if [ "$cursor" -lt $((page_len - 1)) ]; then
+          cursor=$((cursor + 1))
+        elif [ "$page" -lt "$total_pages" ]; then
+          page=$((page + 1)); cursor=0
+        fi
+        continue ;;
       RIGHT|n|N|PGDN)
         [ "$page" -lt "$total_pages" ] && { page=$((page + 1)); cursor=0; }
         continue ;;
@@ -3933,6 +4853,7 @@ fetch_gallery() {
         continue ;;
       HOME|g)   page=1; cursor=0; continue ;;
       END|G)    page="$total_pages"; cursor=0; continue ;;
+      MOUSE_RIGHT) break ;;
       TAB)
         if [ "$mode" = "builtin" ]; then
           if [ ${#custom_orig[@]} -gt 0 ]; then
@@ -4024,7 +4945,7 @@ fetch_gallery() {
   done
 
   _cursor_show
-  [ "$own_alt" -eq 1 ] && _alt_exit
+  [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
@@ -4139,7 +5060,7 @@ tui_fetch() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-9/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [1-9/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -4148,13 +5069,21 @@ tui_fetch() {
     local act=""
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K) sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g) sel=0; continue ;;
       END|G) sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
+      MOUSE_RIGHT|ESC) break ;;
       ENTER) act=$((sel + 1)) ;;
       1|2|3|4|5|6|7|8|9|q|Q) act="$_KEY" ;;
-      ESC) break ;;
       *) continue ;;
     esac
 
@@ -4280,7 +5209,7 @@ tui_fetch() {
   done
 
   _cursor_show
-  [ "$own_alt" -eq 1 ] && _alt_exit
+  [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
@@ -4800,8 +5729,9 @@ nf_gallery() {
     for ((i=start; i<=end; i++)); do
       local mark=" "
       [ "${logos[$i]}" = "$cur_active" ] && mark="${C_GREEN_B}*${C_RST}"
+      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${row}"
       if [ "$row" -eq "$cursor" ]; then
-        _f_gpad "${C_CYAN_B}▸${C_RST}${mark}${C_WHITE}${C_UNDER}${logos[$i]}${C_RST}"
+        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG}${mark}${C_WHITE}${C_BOLD}${logos[$i]}${C_RST}"
       else
         _f_gpad " ${mark}${logos[$i]}"
       fi
@@ -4815,18 +5745,40 @@ nf_gallery() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Preview  [a] Apply  [Tab] Built-in/Custom  [/] Search  [x] Rand  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Preview  [Wheel/↑↓] Move  [a] Apply  [Tab] Custom  [/] Search  [x] Rand  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          row:*) cursor="${_HIT_MATCH#row:}"; _KEY="ENTER" ;;
+        esac
+      else
+        continue
+      fi
+    fi
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K) cursor=$(( (cursor - 1 + page_len) % page_len )); continue ;;
-      DOWN|j|J) cursor=$(( (cursor + 1) % page_len )); continue ;;
+      UP|k|K|WHEEL_UP)
+        if [ "$cursor" -gt 0 ]; then
+          cursor=$((cursor - 1))
+        elif [ "$page" -gt 1 ]; then
+          page=$((page - 1)); cursor=$((per_page - 1))
+        fi
+        continue ;;
+      DOWN|j|J|WHEEL_DOWN)
+        if [ "$cursor" -lt $((page_len - 1)) ]; then
+          cursor=$((cursor + 1))
+        elif [ "$page" -lt "$total_pages" ]; then
+          page=$((page + 1)); cursor=0
+        fi
+        continue ;;
       RIGHT|n|N|PGDN) [ "$page" -lt "$total_pages" ] && { page=$((page + 1)); cursor=0; }; continue ;;
       LEFT|p|P|PGUP) [ "$page" -gt 1 ] && { page=$((page - 1)); cursor=0; }; continue ;;
+      MOUSE_RIGHT) break ;;
       TAB)
         if [ "$mode" = "builtin" ]; then
           [ ${#custom_orig[@]} -gt 0 ] && { mode="custom"; orig=("${custom_orig[@]}"); } || toast="No custom files in $LOGOS_DIR"
@@ -4920,7 +5872,7 @@ nf_gallery() {
   done
 
   _cursor_show
-  [ "$own_alt" -eq 1 ] && _alt_exit
+  [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
@@ -4973,7 +5925,7 @@ tui_neofetch() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-9/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [1-9/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -4982,13 +5934,21 @@ tui_neofetch() {
     local act=""
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K) sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g) sel=0; continue ;;
       END|G) sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
+      MOUSE_RIGHT|ESC) break ;;
       ENTER) act=$((sel + 1)) ;;
       1|2|3|4|5|6|7|8|9|q|Q) act="$_KEY" ;;
-      ESC) break ;;
       *) continue ;;
     esac
 
@@ -5075,7 +6035,7 @@ tui_neofetch() {
   done
 
   _cursor_show
-  [ "$own_alt" -eq 1 ] && _alt_exit
+  [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
@@ -5630,6 +6590,12 @@ self_update() {
     exit $?
   fi
 
+  if [ "$mode" = "force" ] || [ "$mode" = "--force" ] || [ "$mode" = "-f" ] || [ "$target" = "force" ] || [ "$target" = "--force" ] || [ "$target" = "-f" ]; then
+    echo "Force-reinstalling the latest stable build..."
+    do_install "$STABLE_SCRIPT"
+    exit $?
+  fi
+
   if [ "$VERSION" = "git-testing" ]; then
     if [ "$mode" = "check" ]; then
       echo "You're on the testing build, which is always the newest."
@@ -6062,7 +7028,7 @@ _ff_complete() {
       local _lfiles=""
       [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
       COMPREPLY=( $(compgen -W "play --audio --fps ${_lfiles}" -- "$cur") ); return ;;
-    youtube|yt) COMPREPLY=( $(compgen -W "--audio --play --fps -f" -- "$cur") ); return ;;
+    youtube|yt) COMPREPLY=( $(compgen -W "search --audio --play --fps -f" -- "$cur") ); return ;;
     fetch)     COMPREPLY=( $(compgen -W "tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style help" -- "$cur") ); return ;;
     neofetch)  COMPREPLY=( $(compgen -W "tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell" -- "$cur") ); return ;;
     image)     COMPREPLY=( $(compgen -W "on raw off" -- "$cur") ); return ;;
@@ -6070,7 +7036,7 @@ _ff_complete() {
     preset)    COMPREPLY=( $(compgen -W "default minimal pfetch neofetch hardware server full" -- "$cur") ); return ;;
     profile)   COMPREPLY=( $(compgen -W "list save load delete" -- "$cur") ); return ;;
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
-    update)    COMPREPLY=( $(compgen -W "check testing" -- "$cur") ); return ;;
+    update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
   esac
   COMPREPLY=( $(compgen -W "--audio --static --chafa --fps logo os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
@@ -6100,7 +7066,7 @@ _ff() {
     chafa)     _values 'chafa' on off raw fit size ;;
     kitty)     _values 'kitty' on icat direct protocol off size ;;
     gif|video) _values 'gif' play --audio --fps ;;
-    youtube|yt) _values 'youtube' --audio --play --fps -f ;;
+    youtube|yt) _values 'youtube' search --audio --play --fps -f ;;
     fetch)     _values 'fetch' tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style ;;
     neofetch)  _values 'neofetch' tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell ;;
     image)     _values 'image' on raw off ;;
@@ -6108,7 +7074,7 @@ _ff() {
     preset)    _values 'preset' default minimal pfetch neofetch hardware server full ;;
     profile)   _values 'profile' list save load delete ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
-    update)    _values 'update' check testing ;;
+    update)    _values 'update' check testing --force ;;
     doctor|check) _values 'doctor' --fix ;;
   esac
 }
@@ -6181,7 +7147,7 @@ complete -c ff -n '__fish_seen_subcommand_from display' -a 'show separator color
 complete -c ff -n '__fish_seen_subcommand_from chafa' -a 'on off raw fit size'
 complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on icat direct protocol off size'
 complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio --fps'
-complete -c ff -n '__fish_seen_subcommand_from youtube yt' -a '--audio --play --fps -f'
+complete -c ff -n '__fish_seen_subcommand_from youtube yt' -a 'search --audio --play --fps -f'
 complete -c ff -n '__fish_seen_subcommand_from fetch' -a 'tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style'
 complete -c ff -n '__fish_seen_subcommand_from neofetch' -a 'tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell'
 complete -c ff -n '__fish_seen_subcommand_from image' -a 'on raw off'
@@ -6189,7 +7155,7 @@ complete -c ff -n '__fish_seen_subcommand_from module' -a 'list add remove move 
 complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal pfetch neofetch hardware server full'
 complete -c ff -n '__fish_seen_subcommand_from profile' -a 'list save load delete'
 complete -c ff -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish install'
-complete -c ff -n '__fish_seen_subcommand_from update' -a 'check testing'
+complete -c ff -n '__fish_seen_subcommand_from update' -a 'check testing --force'
 complete -c ff -n '__fish_seen_subcommand_from doctor' -a '--fix'
 complete -c fetch -w ff
 complete -c neofetch -w ff
@@ -6269,7 +7235,8 @@ Logo:
   bench [runs]          Benchmark fastfetch startup time (default: 5 runs)
   list-logos            List available built-in and custom logos
   gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty!)
-  youtube|yt <url>      Download YouTube video as logo & set OS name to video title
+  youtube|yt search [q] Interactive YouTube Search TUI (click video -> audio prompt!)
+  youtube|yt <url>      Download YouTube video as logo (named after title) & set OS name
   ff --audio            Run fastfetch and play audio along with your video logo
   ff --fps <N>          Set target video FPS (1-60; default auto up to 60 in Kitty)
   ff --static           Render an animated/video logo as a single static frame
@@ -6317,10 +7284,10 @@ Other:
   clean [days]          Remove backups older than N days (default: 30)
   restore <name>        Restore a backup
   doctor [--fix]        Check setup (pass --fix to auto-repair)
-  update [check] [testing]  Check for / install stable or testing updates
+  update [check|testing|--force]  Check for / install stable or testing updates
   version               Show version
-  gallery|browse        Browse built-in & custom logos (arrow keys + instant cache)
-  tui|interactive|menu  Open interactive TUI menu (arrow keys + hotkeys)
+  gallery|browse        Browse built-in & custom logos (mouse click + arrow keys + cache)
+  tui|interactive|menu  Open interactive TUI menu (mouse click + scroll + arrow keys + hotkeys)
   completions <shell|install>  Print or install bash, zsh, or fish completions
   help                  Show this help
 EOF
@@ -6410,8 +7377,9 @@ tui_module_picker() {
       [ "$pad_n" -lt 1 ] && pad_n=1
       local sp=""
       printf -v sp '%*s' "$pad_n" ""
+      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
       if [ "$i" -eq "$sel" ]; then
-        _f_gpad "${C_CYAN_B}▸${C_RST} ${mark} ${C_WHITE}${C_UNDER}${nm}${C_RST}${sp}${C_DIM}${desc}${C_RST}"
+        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${mark}${C_SEL_BG} ${C_WHITE}${C_BOLD}${nm}${C_RST}${C_SEL_BG}${sp}${C_DIM}${desc}${C_RST}"
       else
         _f_gpad "  ${mark} ${nm}${sp}${C_DIM}${desc}${C_RST}"
       fi
@@ -6420,16 +7388,25 @@ tui_module_picker() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓/PgUp/PgDn] Move  [Space/Enter] Toggle  [v] Preview  [z] Undo  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Space/Enter] Toggle  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          row:*) sel="${_HIT_MATCH#row:}"; _KEY="SPACE" ;;
+        esac
+      else
+        continue
+      fi
+    fi
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J) sel=$(( (sel + 1) % total )) ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + total) % total )) ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % total )) ;;
       PGUP)     sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
       PGDN)     sel=$(( sel + win )); [ "$sel" -ge "$total" ] && sel=$((total - 1)) ;;
       HOME|g)   sel=0 ;;
@@ -6452,7 +7429,7 @@ tui_module_picker() {
         tui_live_preview
         dirty=1
         printf '\033[2J\033[H' ;;
-      q|Q|ESC)
+      MOUSE_RIGHT|q|Q|ESC)
         _cursor_show; break ;;
     esac
   done
@@ -6461,17 +7438,17 @@ tui_module_picker() {
 # ── TUI Interactive Visual Module Editor (Catalog, [/] reorder) ─
 tui_modules_visual() {
   local sel=0 dirty=1 toast=""
-  local -a mods=()
+  local -a mods=() mod_fmts=()
   local total=0
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
-      mods=()
-      local m=""
-      while IFS= read -r m; do
-        [ -n "$m" ] && mods+=("$m")
-      done < <(list_modules)
+      mods=(); mod_fmts=()
+      local m="" mf=""
+      while IFS=$'\t' read -r m mf; do
+        [ -n "$m" ] && { mods+=("$m"); mod_fmts+=("$mf"); }
+      done < <(jq_read -r '.modules[]? | if type == "string" then [., ""] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
       total=${#mods[@]}
       dirty=0
     fi
@@ -6481,7 +7458,6 @@ tui_modules_visual() {
     [ "$sel" -ge "$total" ] && sel=$((total - 1))
     [ "$sel" -lt 0 ] && sel=0
 
-    # Scroll window of 14 rows for long module lists
     local win=14 start=0
     if [ "$total" -gt "$win" ]; then
       start=$(( sel - win / 2 ))
@@ -6496,12 +7472,18 @@ tui_modules_visual() {
     _f_center "${C_CYAN_B}${C_BOLD}Visual Module Editor  ${C_DIM}(${total} active)${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     for ((i=start; i<=end; i++)); do
-      local num=""
+      local num="" fdisp="" mtxt="${mods[$i]}"
       printf -v num "%2d" $((i + 1))
+      if [ -n "${mod_fmts[$i]}" ]; then
+        fdisp="${mod_fmts[$i]}"
+        [ "${#fdisp}" -gt 24 ] && fdisp="${fdisp:0:21}..."
+        fdisp="  ${C_YELLOW_B}-> \"${fdisp}\"${C_RST}"
+      fi
+      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
       if [ "$i" -eq "$sel" ]; then
-        _f_gpad "${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}. ${C_WHITE}${C_UNDER}${mods[$i]}${C_RST}"
+        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}. ${C_WHITE}${C_BOLD}${mtxt}${C_RST}${C_SEL_BG}${fdisp}${C_RST}"
       else
-        _f_gpad " ${C_DIM}${num}.${C_RST} ${mods[$i]}"
+        _f_gpad " ${C_DIM}${num}.${C_RST} ${mtxt}${fdisp}"
       fi
     done
     local pad_rows=$(( win - (end - start + 1) ))
@@ -6512,16 +7494,31 @@ tui_modules_visual() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] sel  [[/]/u/d] move  [e] text  [r] auto  [p]ick  [a]dd  [x] rm  [v]iew  [q] back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter/e] text  [Wheel/↑↓] sel  [[/]/u/d] move  [r] auto  [p]ick  [a]dd  [x] rm  [v]iew  [q] back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          row:*)
+            local crow="${_HIT_MATCH#row:}"
+            if [ "$crow" -eq "$sel" ]; then
+              _KEY="e"
+            else
+              sel="$crow"; continue
+            fi ;;
+        esac
+      else
+        continue
+      fi
+    fi
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J) sel=$(( (sel + 1) % total )) ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + total) % total )) ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % total )) ;;
       HOME|g)   sel=0 ;;
       END|G)    sel=$((total - 1)) ;;
       PGUP)     sel=$(( sel - win )); [ "$sel" -lt 0 ] && sel=0 ;;
@@ -6538,7 +7535,7 @@ tui_modules_visual() {
           sel=$((sel + 1))
           dirty=1
         fi ;;
-      e|E)
+      e|E|ENTER)
         _cursor_show
         local emod="${mods[$sel]}" etxt=""
         read -r -p "Custom text for '${emod}' (or 'auto' to reset): " etxt </dev/tty
@@ -6580,7 +7577,7 @@ tui_modules_visual() {
         undo_last >/dev/null 2>&1 || true
         toast="Undid last change"
         dirty=1 ;;
-      q|Q|ESC)
+      MOUSE_RIGHT|q|Q|ESC)
         _cursor_show; break ;;
     esac
   done
@@ -6624,29 +7621,48 @@ tui_backup() {
         [ "${#bn}" -gt 46 ] && bn="${bn:0:43}..."
         local num=""
         printf -v num "%2d" $((i + 1))
+        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
         if [ "$i" -eq "$sel" ]; then
-          _f_gpad "${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}) ${C_WHITE}${C_UNDER}${bn}${C_RST}"
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${C_WHITE}${C_BOLD}${bn}${C_RST}"
         else
           _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${bn}"
         fi
       done
     fi
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    local act_r="$_FRAME_ROW"
+    _hit_add "$act_r" 2 12  "act:c"
+    _hit_add "$act_r" 13 28 "act:r"
+    _hit_add "$act_r" 29 38 "act:d"
+    _hit_add "$act_r" 39 49 "act:x"
+    _hit_add "$act_r" 50 59 "act:l"
     _f_gpad "${C_GREEN_B}c${C_RST}) Create   ${C_GREEN_B}r/Enter${C_RST}) Restore   ${C_CYAN_B}d${C_RST}) Diff   ${C_RED_B}x${C_RST}) Remove   ${C_YELLOW_B}l${C_RST}) Clean"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Select backup  [c] Create  [Enter/r] Restore  [d] Diff  [x/Del] Delete  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/↑↓] Select  [c] Create  [Enter/r] Restore  [d] Diff  [x/Del] Delete  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          row:*)
+            local crow="${_HIT_MATCH#row:}"
+            if [ "$crow" -eq "$sel" ]; then _KEY="r"; else sel="$crow"; continue; fi ;;
+          act:*) _KEY="${_HIT_MATCH#act:}" ;;
+        esac
+      else
+        continue
+      fi
+    fi
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K)   [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )) ;;
-      DOWN|j|J) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )) ;;
+      UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )) ;;
+      DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )) ;;
       HOME|g)   sel=0 ;;
       END|G)    [ "$total" -gt 0 ] && sel=$((total - 1)) ;;
       c|C|1)
@@ -6693,7 +7709,7 @@ tui_backup() {
         _tui_pause
         dirty=1
         printf '\033[2J\033[H' ;;
-      q|Q|5|ESC)
+      MOUSE_RIGHT|q|Q|5|ESC)
         _cursor_show; break ;;
     esac
   done
@@ -6727,7 +7743,7 @@ tui_presets() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Apply  [v] Preview  [z] Undo  [1-8/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Apply  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [1-8/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -6736,13 +7752,21 @@ tui_presets() {
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
       ENTER)    act=$((sel + 1)) ;;
       1|2|3|4|5|6|7|8|v|V|z|Z|q|Q) act="$_KEY" ;;
-      ESC)      _cursor_show; break ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
@@ -6801,21 +7825,32 @@ tui_modules() {
     _f_item 9 "$sel" "0" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-9/0/q] Shortcut${C_RST}"
+    _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [s] Quick-Set Text  [1-9/0/q] Shortcut${C_RST}"
     _frame_flush
 
     _read_key
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*)
+              sel="${_HIT_MATCH#item:}"
+              if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+          esac
+        else
+          continue
+        fi ;;
       ENTER)
         if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H'; continue ;;
       1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
-      ESC)      _cursor_show; break ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     _cursor_show
@@ -6858,7 +7893,7 @@ tui_modules() {
 
 # ── TUI Logo Menu ───────────────────────────────────────────
 tui_logo() {
-  local sel=0 count=9 dirty=1 ltype="auto" lsrc="auto" lpos="left" toast=""
+  local sel=0 count=10 dirty=1 ltype="auto" lsrc="auto" lpos="left" toast=""
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
@@ -6866,11 +7901,13 @@ tui_logo() {
       IFS=$'\t' read -r ltype lsrc lpos < <(jq_read -r '[.logo.type // "auto", (if (.logo.source // "") == "" then "auto" else .logo.source end), .logo.position // "left"] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tauto\tleft')
       dirty=0
     fi
+    local ldisp="${lsrc##*/}"
+    [ "${#ldisp}" -gt 32 ] && ldisp="${ldisp:0:29}..."
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_center "${C_CYAN_B}${C_BOLD}Logo${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _frame_add "  ${C_DIM}Current: ${lsrc}  (${ltype}, pos: ${lpos})${C_RST}"
+    _frame_add "  ${C_DIM}Current: ${C_WHITE}${ldisp}${C_RST}  ${C_DIM}(${ltype}, pos: ${lpos})${C_RST}"
     _frame_add ""
     _f_item 0 "$sel" "1" "Enter logo name, image, GIF, or video"
     _f_item 1 "$sel" "2" "Roll a random built-in logo"
@@ -6878,15 +7915,16 @@ tui_logo() {
     _f_item 3 "$sel" "4" "Set logo position (left / top / right)"
     _f_item 4 "$sel" "5" "Set logo padding (right or top right left)"
     _f_item 5 "$sel" "6" "Auto-detect OS logo"
-    _f_item 6 "$sel" "7" "Load video & OS name from YouTube URL" 2
-    _f_item 7 "$sel" "8" "Open Logo Gallery (built-in + custom)" 3
-    _f_item 8 "$sel" "9" "Back" 1
+    _f_item 6 "$sel" "7" "Search & Browse YouTube Videos (interactive TUI)" 3
+    _f_item 7 "$sel" "8" "Load video & OS name from YouTube URL" 2
+    _f_item 8 "$sel" "9" "Open Logo Gallery (built-in + custom)" 3
+    _f_item 9 "$sel" "0" "Back" 1
     _frame_add ""
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-9/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-9/0/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -6895,20 +7933,31 @@ tui_logo() {
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
-      ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|8|9|v|V|q|Q) act="$_KEY" ;;
-      ESC)      _cursor_show; break ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*)
+              sel="${_HIT_MATCH#item:}"
+              if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+          esac
+        else
+          continue
+        fi ;;
+      ENTER)
+        if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      1|2|3|4|5|6|7|8|9|0|v|V|q|Q) act="$_KEY" ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
       1)
         _cursor_show
         local name=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file in logos dir, or path (txt/png/webp/gif/mp4, or 'auto'/'none'): ")" name </dev/tty
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file in logos dir, YouTube URL, or path: ")" name </dev/tty
         [ -n "$name" ] && { set_logo "$name"; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
       2)
@@ -6946,14 +7995,18 @@ tui_logo() {
         toast="Logo reset to auto-detect"
         dirty=1 ;;
       7)
+        tui_youtube_search
+        dirty=1
+        printf '\033[2J\033[H' ;;
+      8)
         _cursor_show
         local yturl=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} YouTube video URL: ")" yturl </dev/tty
         [ -n "$yturl" ] && { set_youtube_logo "$yturl" || true; dirty=1; _tui_pause; }
         printf '\033[2J\033[H' ;;
-      8) gallery; dirty=1; printf '\033[2J\033[H' ;;
+      9) gallery; dirty=1; printf '\033[2J\033[H' ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      9|q|Q) _cursor_show; break ;;
+      0|q|Q) _cursor_show; break ;;
     esac
   done
 }
@@ -6995,7 +8048,7 @@ tui_chafa() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-7/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-7/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -7004,13 +8057,21 @@ tui_chafa() {
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
       ENTER)    act=$((sel + 1)) ;;
       1|2|3|4|5|6|7|v|V|q|Q|b|B) act="$_KEY" ;;
-      ESC)      _cursor_show; break ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
@@ -7124,7 +8185,7 @@ tui_osname() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-4/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-4/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -7133,13 +8194,21 @@ tui_osname() {
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
       ENTER)    act=$((sel + 1)) ;;
       1|2|3|4|v|V|q|Q) act="$_KEY" ;;
-      ESC)      _cursor_show; break ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
@@ -7203,8 +8272,9 @@ tui_color_themes() {
     _f_center "${C_CYAN_B}${C_BOLD}Color Themes  ${C_DIM}(${count} palettes)${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
     for ((i=0; i<count; i++)); do
+      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
       if [ "$i" -eq "$sel" ]; then
-        _frame_add " ${C_CYAN_B}▸${C_RST} ${C_WHITE}${C_UNDER}${themes[$i]}${C_RST}${pre_pad[$i]} ${pre_sw[$i]}"
+        _frame_add "${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${C_WHITE}${C_BOLD}${themes[$i]}${C_RST}${C_SEL_BG}${pre_pad[$i]} ${pre_sw[$i]}${C_RST}"
       else
         _frame_add "   ${themes[$i]}${pre_pad[$i]} ${pre_sw[$i]}"
       fi
@@ -7213,16 +8283,25 @@ tui_color_themes() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Apply  [v] Apply & Preview  [r] Rand  [0] Reset  [z] Undo  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Apply  [Wheel/↑↓] Move  [v] Preview  [r] Rand  [0] Reset  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          row:*) sel="${_HIT_MATCH#row:}"; _KEY="ENTER" ;;
+        esac
+      else
+        continue
+      fi
+    fi
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )) ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )) ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )) ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )) ;;
       HOME|g)   sel=0 ;;
       END|G)    sel=$((count - 1)) ;;
       ENTER)
@@ -7242,7 +8321,7 @@ tui_color_themes() {
       z|Z)
         undo_last >/dev/null 2>&1 || true
         toast="Undid last change" ;;
-      q|Q|ESC)
+      MOUSE_RIGHT|q|Q|ESC)
         _cursor_show; break ;;
     esac
   done
@@ -7291,7 +8370,7 @@ tui_colors() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [v] Preview  [1-6/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [1-6/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -7300,13 +8379,21 @@ tui_colors() {
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
       ENTER)    act=$((sel + 1)) ;;
       1|2|3|4|5|6|v|V|q|Q) act="$_KEY" ;;
-      ESC)      _cursor_show; break ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
@@ -7389,7 +8476,7 @@ tui_status() {
         bench_fastfetch 5 || true; echo ""; _tui_pause ;;
       v|V)
         tui_live_preview ;;
-      q|Q|ESC|ENTER)
+      MOUSE_RIGHT|q|Q|ESC|ENTER)
         _cursor_show; break ;;
     esac
   done
@@ -7410,6 +8497,7 @@ tui_live_preview() {
     fi
     _tui_bot
     echo ""
+    local pv_is_anim=0
     if command -v fastfetch &>/dev/null; then
       auto_logo_mode
       local pv_t="" pv_src="" pv_rsrc="" pv_eff="" pv_play="" pv_mode="auto" pv_dims="" pv_ax="" pv_v1="" pv_v2=""
@@ -7419,6 +8507,9 @@ tui_live_preview() {
       pv_eff="${FF_RUNTIME_LOGO_TYPE:-$pv_t}"
       local -a pv_extra=()
       if is_image_type "$pv_eff" && [ -n "$pv_src" ] && [ -f "$pv_src" ]; then
+        if is_video_ext "$pv_src" || _is_animated_media "$pv_src"; then
+          pv_is_anim=1
+        fi
         if is_video_ext "$pv_src" && [ "$(_video_duration_sec "$pv_src")" -gt 12 ]; then
           pv_mode="static"
         fi
@@ -7440,12 +8531,34 @@ tui_live_preview() {
       warn "fastfetch is not installed"
     fi
     echo ""
-    echo -e "  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Cycle Theme  [z] Undo  [b] Bench  [q/Enter/Esc] Back${C_RST}"
+    if [ "$pv_is_anim" -eq 1 ]; then
+      echo -e "  ${C_GREEN_B}[a] Play w/ Audio  [p] Play Animated${C_RST}  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Theme  [z] Undo  [b] Bench  [q/Esc] Back${C_RST}"
+    else
+      echo -e "  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Cycle Theme  [z] Undo  [b] Bench  [q/Enter/Esc] Back${C_RST}"
+    fi
 
     _read_key
     status_msg=""
     case "$_KEY" in
       RESIZE|r|R) continue ;;
+      a|A)
+        _cursor_show; printf '\033[2J\033[H'
+        local prev_int=""
+        prev_int=$(trap -p INT 2>/dev/null || true)
+        trap ':' INT
+        auto_logo_mode
+        auto_fit_and_run --audio || true
+        if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+        echo ""; _tui_pause ;;
+      p|P)
+        _cursor_show; printf '\033[2J\033[H'
+        local prev_int=""
+        prev_int=$(trap -p INT 2>/dev/null || true)
+        trap ':' INT
+        auto_logo_mode
+        auto_fit_and_run || true
+        if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+        echo ""; _tui_pause ;;
       x|X)
         shuffle_setup >/dev/null 2>&1 || true
         status_msg="(shuffled!)" ;;
@@ -7464,7 +8577,7 @@ tui_live_preview() {
       b|B)
         _cursor_show; printf '\033[2J\033[H'
         bench_fastfetch 5 || true; echo ""; _tui_pause ;;
-      q|Q|ESC|ENTER)
+      MOUSE_RIGHT|q|Q|ESC|ENTER)
         _cursor_show; break ;;
     esac
   done
@@ -7491,7 +8604,7 @@ tui_reset() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] Move  [Enter] Select  [1-5/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [1-5/q] Shortcut${C_RST}"
     fi
     _frame_flush
 
@@ -7500,13 +8613,21 @@ tui_reset() {
     local act=""
     case "$_KEY" in
       RESIZE)   continue ;;
-      UP|k|K)   sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J) sel=$(( (sel + 1) % count )); continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       HOME|g)   sel=0; continue ;;
       END|G)    sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
       ENTER)    act=$((sel + 1)) ;;
       1|2|3|4|5|q|Q) act="$_KEY" ;;
-      ESC)      _cursor_show; break ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *)        continue ;;
     esac
     case "$act" in
@@ -7531,7 +8652,197 @@ tui_reset() {
   done
 }
 
-# ── Main 2-Column TUI Menu (Zero-Fork, Cached, Alt-Screen) ──
+# ── TUI Quick Module Text Editor (`S` in main TUI) ──────────
+tui_quick_module() {
+  local -a qmods=(os cpu gpu memory host kernel uptime shell packages de wm terminal display disk battery localip wifi weather media sound)
+  local total=${#qmods[@]} sel=0 dirty=1 toast="" win=14
+  local -a qstate=() qval=()
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      qstate=(); qval=()
+      local raw_map=""
+      raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] else [(.type // ""), (.format // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
+      local qm="" found=0 val="" line="" mt="" mf=""
+      for qm in "${qmods[@]}"; do
+        found=0; val=""
+        while IFS=$'\t' read -r mt mf; do
+          if [ "$mt" = "$qm" ]; then
+            found=1; val="$mf"; break
+          fi
+        done <<< "$raw_map"
+        qstate+=("$found")
+        qval+=("$val")
+      done
+      dirty=0
+    fi
+
+    local start=0
+    if [ "$total" -gt "$win" ]; then
+      start=$(( sel - win / 2 ))
+      [ "$start" -lt 0 ] && start=0
+      [ $((start + win)) -gt "$total" ] && start=$((total - win))
+    fi
+    local end=$(( start + win - 1 ))
+    [ "$end" -ge "$total" ] && end=$((total - 1))
+
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Quick Module Text Editor${C_RST}  ${C_DIM}(like ff cpu \"text\")${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    local i=0
+    for ((i=start; i<=end; i++)); do
+      local nm="${qmods[$i]}"
+      local st="${qstate[$i]}"
+      local vl="${qval[$i]}"
+      local mark="${C_DIM}[ ]${C_RST}"
+      [ "$st" -eq 1 ] && mark="${C_GREEN_B}[✓]${C_RST}"
+      local pad_n=$(( 11 - ${#nm} ))
+      [ "$pad_n" -lt 1 ] && pad_n=1
+      local sp=""
+      printf -v sp '%*s' "$pad_n" ""
+      local vdisp="${C_DIM}(auto-detect)${C_RST}"
+      if [ "$st" -eq 0 ]; then
+        vdisp="${C_DIM}(hidden)${C_RST}"
+      elif [ -n "$vl" ]; then
+        local vcut="$vl"
+        [ "${#vcut}" -gt 28 ] && vcut="${vcut:0:25}..."
+        vdisp="${C_YELLOW_B}\"${vcut}\"${C_RST}"
+      fi
+      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+      if [ "$i" -eq "$sel" ]; then
+        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${mark}${C_SEL_BG} ${C_WHITE}${C_BOLD}${nm}${C_RST}${C_SEL_BG}${sp}${vdisp}${C_RST}"
+      else
+        _f_gpad "  ${mark} ${nm}${sp}${vdisp}"
+      fi
+    done
+    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[Click/Enter] Set Text  [r] Auto  [t/Space] Toggle  [v] Preview  [z] Undo  [q] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          row:*) sel="${_HIT_MATCH#row:}"; _KEY="ENTER" ;;
+        esac
+      else
+        continue
+      fi
+    fi
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + total) % total )) ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % total )) ;;
+      HOME|g) sel=0 ;;
+      END|G)  sel=$((total - 1)) ;;
+      ENTER|e|E)
+        _cursor_show
+        local em="${qmods[$sel]}" et=""
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom text for '${em}' (or 'auto' / 'off'): ")" et </dev/tty
+        if [ -n "$et" ]; then
+          quick_module_cmd "$em" "$et" >/dev/null 2>&1 || true
+          toast="Set ${em} -> ${et}"
+          dirty=1
+        fi
+        printf '\033[2J\033[H' ;;
+      r|R)
+        local rm="${qmods[$sel]}"
+        quick_module_cmd "$rm" auto >/dev/null 2>&1 || true
+        toast="Reset ${rm} to auto-detect"
+        dirty=1 ;;
+      t|T|SPACE)
+        local tm="${qmods[$sel]}"
+        if [ "${qstate[$sel]}" -eq 1 ]; then
+          quick_module_cmd "$tm" off >/dev/null 2>&1 || true
+          toast="Hidden module: ${tm}"
+        else
+          quick_module_cmd "$tm" on >/dev/null 2>&1 || true
+          toast="Enabled module: ${tm}"
+        fi
+        dirty=1 ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
+      MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
+    esac
+  done
+}
+
+# ── TUI Fetch (3D Spinning) & Neofetch Hub (`N` in main TUI) ─
+tui_other_fetchers() {
+  local sel=0 count=6 toast=""
+  local has_fetch="" has_nf=""
+  has_fetch=$(_find_real_bin fetch 2>/dev/null || true)
+  has_nf=$(_find_real_bin neofetch 2>/dev/null || true)
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    local f_st="${C_YELLOW_B}not installed${C_RST}"
+    [ -n "$has_fetch" ] && f_st="${C_GREEN_B}installed${C_RST}"
+    local n_st="${C_YELLOW_B}fallback mode${C_RST}"
+    [ -n "$has_nf" ] && n_st="${C_GREEN_B}installed${C_RST}"
+
+    _frame_begin
+    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Fetch (3D) & Neofetch Managers${C_RST}"
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _frame_add "  ${C_DIM}fetch (areofyl): ${f_st}   ${C_DIM}|   neofetch: ${n_st}"
+    _frame_add ""
+    _f_item 0 "$sel" "1" "Fetch 3D Spinning Logo Gallery (live 3D spin!)" 3
+    _f_item 1 "$sel" "2" "Fetch 3D Config Manager (~/.config/fetch/config)" 3
+    _f_item 2 "$sel" "3" "Neofetch Logo Gallery (~/.config/neofetch)" 2
+    _f_item 3 "$sel" "4" "Neofetch Config Manager (~/.config/neofetch/config.conf)" 2
+    _f_item 4 "$sel" "5" "Import Neofetch config.conf into Fastfetch (ff)"
+    _f_item 5 "$sel" "6" "Back" 1
+    _frame_add ""
+    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [1-6/q] Shortcut${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    local act=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g) sel=0; continue ;;
+      END|G)  sel=$((count - 1)); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
+      ENTER) act=$((sel + 1)) ;;
+      1|2|3|4|5|6|q|Q) act="$_KEY" ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
+      *) continue ;;
+    esac
+    case "$act" in
+      1) fetch_gallery; printf '\033[2J\033[H' ;;
+      2) tui_fetch; printf '\033[2J\033[H' ;;
+      3) nf_gallery; printf '\033[2J\033[H' ;;
+      4) tui_neofetch; printf '\033[2J\033[H' ;;
+      5) _cursor_show; printf '\033[2J\033[H'; import_neofetch_config "$NF_CFG_FILE" || true; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+      6|q|Q) _cursor_show; break ;;
+    esac
+  done
+}
+
+# ── Main 2-Column TUI Menu (Zero-Fork, Mouse, Cached, Alt-Screen) ─
 _tui_2col_row() {
   local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
   local l_ptr=" " r_ptr=" "
@@ -7554,41 +8865,53 @@ _tui_2col_row() {
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
-  # 2 columns x 7 rows (0..6 left column, 7..13 right column)
+  # 2 columns x 8 rows (0..7 left column, 8..15 right column)
   local sel=0 dirty=1 toast=""
-  local cur_logo="auto" cur_mods="0"
-  local actions=("1" "2" "3" "4" "5" "p" "0" "6" "7" "8" "9" "l" "a" "f")
+  local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto"
+  local actions=("1" "2" "3" "4" "5" "p" "y" "0" "6" "7" "8" "9" "l" "n" "a" "f")
 
   _alt_enter
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
-      IFS=$'\t' read -r cur_logo cur_mods < <(jq_read -r '[((.logo.source // "") | if . == "" then "auto" else . end), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t0')
+      IFS=$'\t' read -r cur_logo cur_ltype cur_mods < <(jq_read -r '[((.logo.source // "") | if . == "" then "auto" else . end), (.logo.type // "auto"), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tauto\t0')
       cur_logo="${cur_logo##*/}"
-      [ "${#cur_logo}" -gt 18 ] && cur_logo="${cur_logo:0:15}..."
+      [ "${#cur_logo}" -gt 20 ] && cur_logo="${cur_logo:0:17}..."
+      cur_os=$(get_osname 2>/dev/null || echo "auto")
+      [ "${#cur_os}" -gt 38 ] && cur_os="${cur_os:0:35}..."
       dirty=0
     fi
 
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_center "${C_CYAN_B}${C_BOLD}fastfetch-config TUI  ${C_DIM}${ver}${C_RST}"
-    _f_center "${C_DIM}logo: ${cur_logo}  |  modules: ${cur_mods}${C_RST}"
+    _f_center "${C_DIM}logo: ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype})  |  mods: ${cur_mods}${C_RST}"
+    _f_center "${C_DIM}os: ${cur_os}${C_RST}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
     _frame_add ""
-    _f_2col "$sel" 0 "1" "Modules"   7  "6" "Images"           "$C_GREEN_B"
-    _f_2col "$sel" 1 "2" "Logo"      8  "7" "Reset / Undo"     "$C_GREEN_B"
-    _f_2col "$sel" 2 "3" "OS Name"   9  "8" "Update"           "$C_GREEN_B"
-    _f_2col "$sel" 3 "4" "Colors"    10 "9" "Backup / Restore" "$C_GREEN_B"
-    _f_2col "$sel" 4 "5" "Status"    11 "L" "Logo Gallery"     "$C_CYAN_B"
-    _f_2col "$sel" 5 "P" "Presets"   12 "A" "Help"             "$C_CYAN_B" "$C_CYAN_B"
+    _f_2col "$sel" 0 "1" "Modules"          8  "6" "Images & Video"   "$C_GREEN_B"
+    _f_2col "$sel" 1 "2" "Logo"             9  "7" "Reset / Undo"     "$C_GREEN_B"
+    _f_2col "$sel" 2 "3" "OS Name"          10 "8" "Update"           "$C_GREEN_B"
+    _f_2col "$sel" 3 "4" "Colors & Themes"  11 "9" "Backup / Restore" "$C_GREEN_B"
+    _f_2col "$sel" 4 "5" "Status & Doctor"  12 "L" "Logo Gallery"     "$C_CYAN_B"
+    _f_2col "$sel" 5 "P" "Presets"          13 "N" "Fetch / Neofetch" "$C_MAGENTA_B" "$C_CYAN_B"
+    _f_2col "$sel" 6 "Y" "YouTube Search"   14 "A" "Help"             "$C_CYAN_B"    "$C_RED_B"
     _frame_add ""
+    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    local qb_row="$_FRAME_ROW"
+    _hit_add "$qb_row" 2  13 "act:v"
+    _hit_add "$qb_row" 14 27 "act:s"
+    _hit_add "$qb_row" 28 39 "act:x"
+    _hit_add "$qb_row" 40 49 "act:e"
+    _hit_add "$qb_row" 50 59 "act:z"
+    _f_row "  ${C_CYAN_B}[V]${C_RST}Preview  ${C_YELLOW_B}[S]${C_RST}QuickMod  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[E]${C_RST}Edit  ${C_GREEN_B}[Z]${C_RST}Undo"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _f_2col_box "$sel" 6 "0" "Exit" 13 "F" "Pay Respects" "$C_MAGENTA_B" "$C_GREEN_B"
+    _f_2col_box "$sel" 7 "0" "Exit" 15 "F" "Pay Respects" "$C_MAGENTA_B" "$C_RED_B"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓/←/→/Tab] Move  [Enter] Select  [V] Preview  [X] Shuffle  [E] Edit  [Z] Undo${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/Arrows/Tab] Move  [Y] YouTube  [V] Preview  [0/q] Exit${C_RST}"
     fi
     _frame_flush
 
@@ -7597,33 +8920,42 @@ tui_menu() {
     local choice=""
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K)
-        if [ "$sel" -lt 7 ]; then
-          sel=$(( (sel - 1 + 7) % 7 ))
+      UP|k|K|WHEEL_UP)
+        if [ "$sel" -lt 8 ]; then
+          sel=$(( (sel - 1 + 8) % 8 ))
         else
-          sel=$(( 7 + (sel - 7 - 1 + 7) % 7 ))
+          sel=$(( 8 + (sel - 8 - 1 + 8) % 8 ))
         fi
         continue ;;
-      DOWN|j|J)
-        if [ "$sel" -lt 7 ]; then
-          sel=$(( (sel + 1) % 7 ))
+      DOWN|j|J|WHEEL_DOWN)
+        if [ "$sel" -lt 8 ]; then
+          sel=$(( (sel + 1) % 8 ))
         else
-          sel=$(( 7 + (sel - 7 + 1) % 7 ))
+          sel=$(( 8 + (sel - 8 + 1) % 8 ))
         fi
         continue ;;
       LEFT|h)
-        [ "$sel" -ge 7 ] && sel=$(( sel - 7 ))
+        [ "$sel" -ge 8 ] && sel=$(( sel - 8 ))
         continue ;;
       RIGHT)
-        [ "$sel" -lt 7 ] && sel=$(( sel + 7 ))
+        [ "$sel" -lt 8 ] && sel=$(( sel + 8 ))
         continue ;;
       TAB|SHIFT_TAB)
-        if [ "$sel" -lt 7 ]; then sel=$(( sel + 7 )); else sel=$(( sel - 7 )); fi
+        if [ "$sel" -lt 8 ]; then sel=$(( sel + 8 )); else sel=$(( sel - 8 )); fi
         continue ;;
       HOME|g)
         sel=0; continue ;;
       END|G)
-        sel=6; continue ;;
+        sel=7; continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; choice="${actions[$sel]}" ;;
+            act:*)  choice="${_HIT_MATCH#act:}" ;;
+          esac
+        else
+          continue
+        fi ;;
       ENTER)
         choice="${actions[$sel]}" ;;
       *)
@@ -7642,6 +8974,9 @@ tui_menu() {
       9|b|B) tui_backup; dirty=1; printf '\033[2J\033[H' ;;
       p|P) tui_presets; dirty=1; printf '\033[2J\033[H' ;;
       l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
+      y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
+      n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
+      s|S) tui_quick_module; dirty=1; printf '\033[2J\033[H' ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
       e|E)
         _alt_leave; _cursor_show
@@ -7789,7 +9124,8 @@ gallery() {
     _frame_begin
     _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
     _f_gpad "${C_CYAN_B}${C_BOLD}Fastfetch Logo Gallery${C_RST}               ${C_DIM}Page ${page}/${total_pages}${C_RST}"
-    _f_gpad "${C_DIM}${mode_lbl}  [Tab] switch source${C_RST}"
+    _hit_add "$_FRAME_ROW" 1 "$TUI_W" "act:toggle_src"
+    _f_gpad "${C_DIM}${mode_lbl}  ${C_CYAN_B}[Tab/Click]${C_DIM} switch source${C_RST}"
     [ -n "$filter" ] && _f_gpad "${C_YELLOW_B}Filter:${C_RST} ${filter}"
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
 
@@ -7802,13 +9138,27 @@ gallery() {
         local num=""
         printf -v num "%3d" $((i + 1))
         local lname="${logos[$i]}"
+        local kind_tag=""
+        if [ "$mode" = "custom" ]; then
+          local k=""
+          k=$(_logo_kind_tag "$LOGOS_DIR/$lname")
+          case "$k" in
+            vid) kind_tag="${C_MAGENTA_B}[vid]${C_RST} " ;;
+            gif) kind_tag="${C_YELLOW_B}[gif]${C_RST} " ;;
+            img) kind_tag="${C_CYAN_B}[img]${C_RST} " ;;
+            *)   kind_tag="${C_DIM}[txt]${C_RST} " ;;
+          esac
+        fi
         local mark=""
         [ "$lname" = "$cur_active" ] && mark=" ${C_YELLOW_B}*${C_RST}"
-        [ "${#lname}" -gt 44 ] && lname="${lname:0:41}..."
+        local max_l=44
+        [ "$mode" = "custom" ] && max_l=38
+        [ "${#lname}" -gt "$max_l" ] && lname="${lname:0:$((max_l - 3))}..."
+        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${r}"
         if [ "$r" -eq "$cursor" ]; then
-          _f_gpad "${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}) ${C_WHITE}${C_UNDER}${lname}${C_RST}${mark}"
+          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${kind_tag}${C_SEL_BG}${C_WHITE}${C_BOLD}${lname}${C_RST}${C_SEL_BG}${mark}${C_RST}"
         else
-          _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${C_WHITE}${lname}${C_RST}${mark}"
+          _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${kind_tag}${C_WHITE}${lname}${C_RST}${mark}"
         fi
         r=$((r + 1))
       done
@@ -7823,7 +9173,7 @@ gallery() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[↑/↓] move  [←/→] page  [Enter/<num>] preview  [a]pply  [Tab] custom  [/]search  [x]rand  [q]uit${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] preview  [Wheel/↑↓] move  [←/→] page  [a]pply  [Tab] custom  [/]search  [x]rand  [q]uit${C_RST}"
     fi
     _frame_flush
 
@@ -7834,7 +9184,19 @@ gallery() {
       _read_key
       case "$_KEY" in
         RESIZE) choice="REDRAW"; break ;;
-        UP|k|K)
+        MOUSE_CLICK)
+          if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+            case "$_HIT_MATCH" in
+              row:*)
+                cursor="${_HIT_MATCH#row:}"
+                choice=$(( start + cursor + 1 ))
+                break ;;
+              act:toggle_src)
+                choice="toggle_src"; break ;;
+            esac
+          fi ;;
+        MOUSE_RIGHT) choice="q"; break ;;
+        UP|k|K|WHEEL_UP)
           if [ "$cursor" -gt 0 ]; then
             cursor=$((cursor - 1))
           elif [ "$page" -gt 1 ]; then
@@ -7842,7 +9204,7 @@ gallery() {
             cursor=$((per_page - 1))
           fi
           choice="REDRAW"; break ;;
-        DOWN|j|J)
+        DOWN|j|J|WHEEL_DOWN)
           if [ "$cursor" -lt $((rows - 1)) ]; then
             cursor=$((cursor + 1))
           elif [ "$page" -lt "$total_pages" ]; then
@@ -8559,11 +9921,12 @@ echo -e "    ff                      Run fastfetch with your config"
 echo -e "    ff --audio              Run fastfetch and play audio with your video logo"
 echo -e "    ff --fps 60             Set target video FPS (up to 60fps in Kitty)"
 echo -e "    ff cpu \"custom text\"    Quick-set any module (gpu, ram, kernel, host, ...)"
-echo -e "    ff youtube <url>        Set logo to a YouTube video & OS name to its title"
+echo -e "    ff youtube search [q]   Interactive YouTube Search TUI (click -> audio prompt!)"
+echo -e "    ff youtube <url>        Set logo (named after video title) & OS name from YouTube"
 echo -e "    fetch tui / gallery     Edit ~/.config/fetch/config & Spinning 3D Logo Gallery"
 echo -e "    neofetch tui / gallery  Edit ~/.config/neofetch/config.conf & Logo Gallery"
-echo -e "    ff tui                  Open interactive TUI menu (arrow keys + hotkeys)"
-echo -e "    ff gallery              Browse built-in & custom logos (cached + arrow keys)"
+echo -e "    ff tui                  Interactive mouse + keyboard TUI menu"
+echo -e "    ff gallery              Browse built-in & custom logos (mouse + arrow keys)"
 echo -e "    ff chafa [on|off|raw|fit]   Toggle chafa image rendering"
 echo -e "    ff kitty [on|icat|direct]   Toggle native Kitty image rendering"
 echo -e "    ff video <file|play>        Set or play a GIF/WebP/video logo"
