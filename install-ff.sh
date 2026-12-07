@@ -1014,6 +1014,116 @@ _read_key() {
 
 is_numeric() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
 
+TERM_COLS=100
+TERM_LINES=30
+_term_dims() {
+  local r="" c="" st=""
+  if [ -r /dev/tty ] && st=$({ stty size </dev/tty; } 2>/dev/null) && [ -n "$st" ]; then
+    read -r r c <<< "$st"
+  fi
+  if ! is_numeric "${c:-}" || ! is_numeric "${r:-}"; then
+    c="${COLUMNS:-}"
+    r="${LINES:-}"
+  fi
+  if ! is_numeric "${c:-}" || ! is_numeric "${r:-}"; then
+    c=$(tput cols 2>/dev/null || echo 100)
+    r=$(tput lines 2>/dev/null || echo 30)
+  fi
+  is_numeric "$c" && [ "$c" -gt 0 ] || c=100
+  is_numeric "$r" && [ "$r" -gt 0 ] || r=30
+  TERM_COLS="$c"
+  TERM_LINES="$r"
+}
+
+_url_encode() {
+  local s="${1:-}"
+  if command -v python3 &>/dev/null; then
+    python3 -c 'import urllib.parse, sys; sys.stdout.write(urllib.parse.quote_plus(sys.argv[1]))' "$s" 2>/dev/null && return 0
+  fi
+  printf '%s' "$s" | sed -e 's/%/%25/g' -e 's/ /+/g' -e 's/&/%26/g' -e 's/?/%3F/g' -e 's/=/%3D/g' -e 's/#/%23/g' -e 's/+/%2B/g'
+}
+
+# Fast ranked fuzzy filter reading lines (or TSV lines where keycol is matched) on stdin
+_fuzzy_rank() {
+  local query="${1:-}" limit="${2:-0}" keycol="${3:-1}"
+  if [ -z "$query" ]; then
+    if [ "$limit" -gt 0 ] 2>/dev/null; then
+      head -n "$limit"
+    else
+      cat
+    fi
+    return 0
+  fi
+  if command -v python3 &>/dev/null; then
+    python3 -c '
+import sys
+q = sys.argv[1].strip().lower()
+lim = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 0
+kcol = max(1, int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 1) - 1
+q_terms = [t for t in q.split() if t]
+scored = []
+for idx, raw in enumerate(sys.stdin):
+    line = raw.rstrip("\r\n")
+    if not line:
+        continue
+    parts = line.split("\t")
+    cand = (parts[kcol] if kcol < len(parts) else line).lower()
+    if q in cand:
+        pos = cand.find(q)
+        score = 1000 - pos * 2 - abs(len(cand) - len(q))
+        if pos == 0:
+            score += 300
+    elif len(q_terms) > 1 and all(t in cand for t in q_terms):
+        score = 700 - sum(cand.find(t) for t in q_terms) - len(cand)
+    else:
+        qi = 0
+        streak = 0
+        score = 0
+        prev_m = -2
+        for ci, ch in enumerate(cand):
+            if qi < len(q) and ch == q[qi]:
+                score += 12
+                if ci == prev_m + 1:
+                    streak += 1
+                    score += streak * 10
+                else:
+                    streak = 0
+                if ci == 0 or cand[ci - 1] in " _-/:.":
+                    score += 18
+                prev_m = ci
+                qi += 1
+        if qi < len(q):
+            continue
+        score -= len(cand)
+    scored.append((score, -idx, line))
+scored.sort(reverse=True)
+if lim > 0:
+    scored = scored[:lim]
+for _, _, line in scored:
+    sys.stdout.write(line + "\n")
+' "$query" "$limit" "$keycol"
+    return 0
+  fi
+  awk -v q="$(printf '%s' "$query" | tr '[:upper:]' '[:lower:]')" -v lim="$limit" '
+    BEGIN { nq = length(q) }
+    {
+      lc = tolower($0)
+      if (index(lc, q) > 0) {
+        out[++cnt] = $0
+      } else {
+        qi = 1
+        for (i = 1; i <= length(lc) && qi <= nq; i++) {
+          if (substr(lc, i, 1) == substr(q, qi, 1)) qi++
+        }
+        if (qi > nq) out[++cnt] = $0
+      }
+    }
+    END {
+      m = (lim > 0 && cnt > lim) ? lim : cnt
+      for (i = 1; i <= m; i++) print out[i]
+    }'
+}
+
 IMAGE_TYPES=(chafa chafaRaw kitty kitty-direct kitty-icat iterm sixel)
 is_image_type() {
   local t="$1" i=""
@@ -1624,8 +1734,9 @@ _calc_image_box() {
 
 logo_fit_dims() {
   local lines="" cols="" t="${1:-}" src="${2:-}" info_width="" cw="" ch=""
-  lines=$(tput lines 2>/dev/null) || return 1
-  cols=$(tput cols 2>/dev/null) || return 1
+  _term_dims
+  lines="$TERM_LINES"
+  cols="$TERM_COLS"
   if [ -z "$t" ] || [ -z "$src" ]; then
     local ct="" cs=""
     IFS=$'\t' read -r ct cs < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
@@ -1756,8 +1867,9 @@ logo_art_text() {
 
 scaled_logo_for_terminal() {
   local t="${1:-}" src="${2:-}" pos="${3:-}" lines="" cols="" art="" info_width="" nw="" nh="" tw="" th="" mtime="" src_mtime="0" cache_key="" cached_key="" cached_status=""
-  lines=$(tput lines 2>/dev/null) || return 1
-  cols=$(tput cols 2>/dev/null) || return 1
+  _term_dims
+  lines="$TERM_LINES"
+  cols="$TERM_COLS"
   if [ -z "$t" ]; then
     IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
   fi
@@ -1839,10 +1951,11 @@ set_logo_fit() {
     [ -z "$dims" ] && return 0
     read -r axis val val2 <<< "$dims"
     apply_fit_dims "$axis" "$val" "$val2"
+    _term_dims
     if [ "$axis" = "both" ]; then
-      echo "  Fit: ${t} ${val}x${val2} (aspect ratio kept) @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
+      echo "  Fit: ${t} ${val}x${val2} (aspect ratio kept) @ ${TERM_COLS}x${TERM_LINES} term"
     else
-      echo "  Fit: ${t} ${axis}=${val} (aspect ratio kept) @ $(tput cols 2>/dev/null || echo 80)x$(tput lines 2>/dev/null || echo 40) term"
+      echo "  Fit: ${t} ${axis}=${val} (aspect ratio kept) @ ${TERM_COLS}x${TERM_LINES} term"
     fi
   else
     echo "  Text logos auto-resize (keeping aspect ratio) only if the terminal is too small."
@@ -1871,6 +1984,10 @@ auto_fit_and_run() {
       fi
       skip_next=""
       continue
+    elif [ "$skip_next" = "speed" ]; then
+      FF_VIDEO_SPEED="$arg"
+      skip_next=""
+      continue
     elif [ "$skip_next" = "fx" ]; then
       run_fx="$arg"
       skip_next=""
@@ -1890,6 +2007,8 @@ auto_fit_and_run() {
       --clean|--no-controls) clean_display=1 ;;
       --fps)    skip_next="fps" ;;
       --fps=*)  is_numeric "${arg#--fps=}" && req_fps="${arg#--fps=}" ;;
+      --speed)  skip_next="speed" ;;
+      --speed=*) FF_VIDEO_SPEED="${arg#--speed=}" ;;
       --volume|--vol) skip_next="vol" ;;
       --volume=*|--vol=*)
         local _v="${arg#*=}"
@@ -1906,6 +2025,7 @@ auto_fit_and_run() {
       --gravity|--physics) run_fx="gravity" ;;
       --vortex|--blackhole) run_fx="vortex" ;;
       --fireworks) run_fx="fireworks" ;;
+      --pulse|--sysmon|--monitor) run_fx="pulse" ;;
       --matrix) run_fx="matrix" ;;
       --rainbow) run_fx="rainbow" ;;
       --glitch) run_fx="glitch" ;;
@@ -2227,8 +2347,9 @@ _render_gif_in_logo_area() {
   fi
 
   local cols="" lines="" info_w="" cw="" ch="" bw="" bh=""
-  cols=$(tput cols 2>/dev/null || echo 100)
-  lines=$(tput lines 2>/dev/null || echo 30)
+  _term_dims
+  cols="$TERM_COLS"
+  lines="$TERM_LINES"
 
   # Capture colored Fastfetch system info lines (without logo)
   local mod_cnt=""
@@ -2485,7 +2606,8 @@ _now_ms() {
 }
 
 _start_video_audio() {
-  local src="$1" sdir="$2" player="" vol="${FF_AUDIO_VOL:-100}" lmode="${FF_VIDEO_LOOP:-1}"
+  local src="$1" sdir="$2" player="" vol="${FF_AUDIO_VOL:-100}" lmode="${FF_VIDEO_LOOP:-1}" spd="${FF_VIDEO_SPEED:-1}"
+  case "$spd" in 0.5|0.75|1|1.0|1.25|1.5|2|2.0) ;; *) spd="1" ;; esac
   FF_AUDIO_PIDS=()
   _video_has_audio "$src" || return 1
   player=$(_detect_audio_player 2>/dev/null || true)
@@ -2494,27 +2616,32 @@ _start_video_audio() {
     ffplay)
       local ff_loop=0
       [ "$lmode" -eq 0 ] && ff_loop=1
-      ffplay -nodisp -vn -loglevel quiet -volume "$vol" -loop "$ff_loop" "$src" </dev/null >/dev/null 2>&1 &
+      if [ "$spd" != "1" ] && [ "$spd" != "1.0" ]; then
+        ffplay -nodisp -vn -loglevel quiet -volume "$vol" -af "atempo=${spd}" -loop "$ff_loop" "$src" </dev/null >/dev/null 2>&1 &
+      else
+        ffplay -nodisp -vn -loglevel quiet -volume "$vol" -loop "$ff_loop" "$src" </dev/null >/dev/null 2>&1 &
+      fi
       FF_AUDIO_PIDS+=($!) ;;
     mpv)
       local mpv_loop="--loop-file=inf"
       [ "$lmode" -eq 0 ] && mpv_loop="--loop-file=no"
-      mpv --no-video "$mpv_loop" --volume="$vol" --really-quiet --no-terminal "$src" </dev/null >/dev/null 2>&1 &
+      mpv --no-video "$mpv_loop" --volume="$vol" --speed="$spd" --really-quiet --no-terminal "$src" </dev/null >/dev/null 2>&1 &
       FF_AUDIO_PIDS+=($!) ;;
     cvlc)
       if [ "$lmode" -eq 1 ]; then
-        cvlc --no-video --loop --quiet "$src" </dev/null >/dev/null 2>&1 &
+        cvlc --no-video --loop --rate="$spd" --quiet "$src" </dev/null >/dev/null 2>&1 &
       else
-        cvlc --no-video --play-and-exit --quiet "$src" </dev/null >/dev/null 2>&1 &
+        cvlc --no-video --play-and-exit --rate="$spd" --quiet "$src" </dev/null >/dev/null 2>&1 &
       fi
       FF_AUDIO_PIDS+=($!) ;;
     paplay|pw-play|aplay)
       local fifo="$sdir/audio.pcm"
       rm -f "$fifo" 2>/dev/null || true
       mkfifo "$fifo" 2>/dev/null || return 2
-      local sloop="-1"
+      local sloop="-1" af_flt="volume=${vol}/100"
       [ "$lmode" -eq 0 ] && sloop="0"
-      ffmpeg -v error -nostdin -stream_loop "$sloop" -i "$src" -vn -af "volume=${vol}/100" -f s16le -acodec pcm_s16le -ar 44100 -ac 2 - >"$fifo" 2>/dev/null &
+      [ "$spd" != "1" ] && [ "$spd" != "1.0" ] && af_flt="atempo=${spd},${af_flt}"
+      ffmpeg -v error -nostdin -stream_loop "$sloop" -i "$src" -vn -af "$af_flt" -f s16le -acodec pcm_s16le -ar 44100 -ac 2 - >"$fifo" 2>/dev/null &
       FF_AUDIO_PIDS+=($!)
       case "$player" in
         paplay)  paplay --raw --format=s16le --rate=44100 --channels=2 "$fifo" </dev/null >/dev/null 2>&1 & ;;
@@ -2540,11 +2667,11 @@ _start_video_audio() {
 
 _stop_video_audio() {
   local pid=""
-  for pid in "${FF_AUDIO_PIDS[@]}"; do
+  for pid in ${FF_AUDIO_PIDS[@]+"${FF_AUDIO_PIDS[@]}"}; do
     [ -n "$pid" ] && kill -CONT "$pid" 2>/dev/null || true
     [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
   done
-  for pid in "${FF_AUDIO_PIDS[@]}"; do
+  for pid in ${FF_AUDIO_PIDS[@]+"${FF_AUDIO_PIDS[@]}"}; do
     [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
   done
   FF_AUDIO_PIDS=()
@@ -2576,7 +2703,7 @@ _video_fps() {
 # Ultra-smooth 60fps direct Kitty Graphics Protocol RGB24 streamer (Python 3 + /dev/shm RAM double-buffer).
 # Works in Kitty, Ghostty, WezTerm, Konsole, and Warp with ZERO kitten forks and locked monotonic A/V sync.
 _stream_video_kitty_60fps() {
-  local src="$1" bw="$2" bh="$3" logo_row="$4" logo_col="$5" fps="$6" play_audio="$7" stream_dir="$8"
+  local src="$1" bw="$2" bh="$3" logo_row="$4" logo_col="$5" fps="$6" play_audio="$7" stream_dir="$8" hint_row="${9:-0}"
   command -v python3 &>/dev/null || return 1
   local px="" pw=16 ph=9 out_w=384 out_h=216
   px=$(_image_pixel_dims "$src" 2>/dev/null || true)
@@ -2608,8 +2735,8 @@ _stream_video_kitty_60fps() {
   local shm_base="$stream_dir"
   [ -d /dev/shm ] && [ -w /dev/shm ] && shm_base="/dev/shm"
 
-  python3 - "$src" "$out_w" "$out_h" "$bw" "$bh" "$logo_row" "$logo_col" "$fps" "$aplayer" "$shm_base" "${FF_VIDEO_LOOP:-1}" "${FF_AUDIO_VOL:-100}" << 'PYSTREAM'
-import base64, os, select, signal, subprocess, sys, tempfile, termios, time, tty
+  python3 - "$src" "$out_w" "$out_h" "$bw" "$bh" "$logo_row" "$logo_col" "$fps" "$aplayer" "$shm_base" "${FF_VIDEO_LOOP:-1}" "${FF_AUDIO_VOL:-100}" "$LOGOS_DIR" "${FF_VIDEO_SPEED:-1}" "$hint_row" << 'PYSTREAM'
+import base64, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time, zlib
 
 src = sys.argv[1]
 out_w, out_h = int(sys.argv[2]), int(sys.argv[3])
@@ -2620,6 +2747,14 @@ aplayer = sys.argv[9]
 shm_base = sys.argv[10]
 loop_mode = int(sys.argv[11]) if len(sys.argv) > 11 else 1
 vol = max(0, min(100, int(sys.argv[12]))) if len(sys.argv) > 12 else 100
+logos_dir = sys.argv[13] if len(sys.argv) > 13 else ""
+speed_opts = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+try:
+    req_spd = float(sys.argv[14]) if len(sys.argv) > 14 else 1.0
+except Exception:
+    req_spd = 1.0
+spd_idx = min(range(len(speed_opts)), key=lambda i: abs(speed_opts[i] - req_spd))
+hint_row = int(sys.argv[15]) if len(sys.argv) > 15 else 0
 
 frame_bytes = out_w * out_h * 3
 frame_dt = 1.0 / fps
@@ -2641,6 +2776,21 @@ seqs = [
     for p in buf_paths
 ]
 
+def write_rgb_png(path, rgb_bytes, w, h):
+    def _chunk(tag, data):
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    stride = w * 3
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        raw.extend(rgb_bytes[y * stride:(y + 1) * stride])
+    png = bytearray(b"\x89PNG\r\n\x1a\n")
+    png.extend(_chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 2, 0, 0, 0)))
+    png.extend(_chunk(b"IDAT", zlib.compress(bytes(raw), 6)))
+    png.extend(_chunk(b"IEND", b""))
+    with open(path, "wb") as pf:
+        pf.write(png)
+
 def read_exact(pipe, n):
     chunks = []
     rem = n
@@ -2654,7 +2804,7 @@ def read_exact(pipe, n):
         return None
     return b"".join(chunks) if len(chunks) > 1 else chunks[0]
 
-def start_audio():
+def start_audio(spd):
     procs = []
     if not aplayer:
         return procs
@@ -2662,17 +2812,22 @@ def start_audio():
     try:
         if aplayer == "ffplay":
             floop = "0" if loop_mode else "1"
-            procs.append(subprocess.Popen(["ffplay", "-nodisp", "-vn", "-loglevel", "quiet", "-volume", str(vol), "-loop", floop, src], stdin=devnull, stdout=devnull, stderr=devnull))
+            cmd = ["ffplay", "-nodisp", "-vn", "-loglevel", "quiet", "-volume", str(vol), "-loop", floop]
+            if abs(spd - 1.0) > 0.01:
+                cmd += ["-af", f"atempo={spd}"]
+            cmd.append(src)
+            procs.append(subprocess.Popen(cmd, stdin=devnull, stdout=devnull, stderr=devnull))
         elif aplayer == "mpv":
             mloop = "--loop-file=inf" if loop_mode else "--loop-file=no"
-            procs.append(subprocess.Popen(["mpv", "--no-video", mloop, f"--volume={vol}", "--really-quiet", "--no-terminal", src], stdin=devnull, stdout=devnull, stderr=devnull))
+            procs.append(subprocess.Popen(["mpv", "--no-video", mloop, f"--volume={vol}", f"--speed={spd}", "--really-quiet", "--no-terminal", src], stdin=devnull, stdout=devnull, stderr=devnull))
         elif aplayer == "cvlc":
             varg = "--loop" if loop_mode else "--play-and-exit"
-            procs.append(subprocess.Popen(["cvlc", "--no-video", varg, "--quiet", src], stdin=devnull, stdout=devnull, stderr=devnull))
+            procs.append(subprocess.Popen(["cvlc", "--no-video", varg, f"--rate={spd}", "--quiet", src], stdin=devnull, stdout=devnull, stderr=devnull))
         elif aplayer in ("paplay", "pw-play", "aplay"):
             sloop = "-1" if loop_mode else "0"
+            af_flt = f"atempo={spd},volume={vol}/100" if abs(spd - 1.0) > 0.01 else f"volume={vol}/100"
             p1 = subprocess.Popen(
-                ["ffmpeg", "-v", "error", "-nostdin", "-stream_loop", sloop, "-i", src, "-vn", "-af", f"volume={vol}/100", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "-"],
+                ["ffmpeg", "-v", "error", "-nostdin", "-stream_loop", sloop, "-i", src, "-vn", "-af", af_flt, "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "-"],
                 stdin=devnull, stdout=subprocess.PIPE, stderr=devnull
             )
             if aplayer == "paplay":
@@ -2695,6 +2850,24 @@ def start_audio():
         pass
     return procs
 
+def stop_procs(procs, ff_p):
+    for p in procs:
+        try: p.terminate()
+        except Exception: pass
+    if ff_p is not None:
+        try: ff_p.terminate()
+        except Exception: pass
+    for p in procs:
+        try: p.wait(timeout=0.25)
+        except Exception:
+            try: p.kill()
+            except Exception: pass
+    if ff_p is not None:
+        try: ff_p.wait(timeout=0.25)
+        except Exception:
+            try: ff_p.kill()
+            except Exception: pass
+
 def set_procs_paused(procs, ff_p, pause_state):
     sig = getattr(signal, "SIGSTOP", None) if pause_state else getattr(signal, "SIGCONT", None)
     if sig is None:
@@ -2707,6 +2880,27 @@ def set_procs_paused(procs, ff_p, pause_state):
     if ff_p is not None:
         try:
             os.kill(ff_p.pid, sig)
+        except Exception:
+            pass
+
+def start_ffmpeg(spd):
+    sloop = "-1" if loop_mode else "0"
+    vf = f"setpts=PTS/{spd},fps={fps},scale={out_w}:{out_h}:flags=fast_bilinear,format=rgb24" if abs(spd - 1.0) > 0.01 else f"fps={fps},scale={out_w}:{out_h}:flags=fast_bilinear,format=rgb24"
+    return subprocess.Popen(
+        [
+            "ffmpeg", "-v", "error", "-nostdin", "-stream_loop", sloop, "-i", src,
+            "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=frame_bytes * 4,
+    )
+
+def update_hint(msg):
+    if tty_fd is not None and hint_row > 0:
+        try:
+            os.write(tty_fd, f"\x1b[s\x1b[{hint_row};1H\x1b[2m{msg}\x1b[0m\x1b[K\x1b[u".encode("utf-8", errors="ignore"))
         except Exception:
             pass
 
@@ -2724,28 +2918,19 @@ try:
     new_attrs[6][termios.VTIME] = 0
     termios.tcsetattr(tty_fd, termios.TCSADRAIN, new_attrs)
 
-    sloop = "-1" if loop_mode else "0"
-    ff_proc = subprocess.Popen(
-        [
-            "ffmpeg", "-v", "error", "-nostdin", "-stream_loop", sloop, "-i", src,
-            "-vf", f"fps={fps},scale={out_w}:{out_h}:flags=fast_bilinear,format=rgb24",
-            "-f", "rawvideo", "-pix_fmt", "rgb24", "-"
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        bufsize=frame_bytes * 4,
-    )
-
+    cur_spd = speed_opts[spd_idx]
+    ff_proc = start_ffmpeg(cur_spd)
     idx = 0
     t0 = None
+    last_frame = None
     while not stop_flag:
         frame = read_exact(ff_proc.stdout, frame_bytes)
         if frame is None:
             break
+        last_frame = frame
         if t0 is None:
             t0 = time.monotonic()
-            audio_procs = start_audio()
+            audio_procs = start_audio(cur_spd)
 
         slot = idx & 1
         with open(buf_paths[slot], "wb") as bf:
@@ -2753,7 +2938,6 @@ try:
         os.write(tty_fd, seqs[slot])
         idx += 1
 
-        # Exact monotonic frame pacing + catch-up frame skip if CPU ever lags behind audio
         target = t0 + idx * frame_dt
         rem = target - time.monotonic()
         key_data = b""
@@ -2769,12 +2953,14 @@ try:
                 skipped = read_exact(ff_proc.stdout, frame_bytes)
                 if skipped is None:
                     break
+                last_frame = skipped
                 idx += 1
 
         if key_data:
             if key_data in (b" ", b"p", b"P"):
                 t_pause = time.monotonic()
                 set_procs_paused(audio_procs, ff_proc, True)
+                update_hint(f"  (PAUSED @ {cur_spd:g}x - [Space/p] resume  [q] stop)")
                 while not stop_flag:
                     pr, _, _ = select.select([tty_fd], [], [], 0.2)
                     if pr:
@@ -2782,6 +2968,7 @@ try:
                         if pk in (b" ", b"p", b"P"):
                             set_procs_paused(audio_procs, ff_proc, False)
                             t0 += (time.monotonic() - t_pause)
+                            update_hint(f"  (playing @ {fps}fps {cur_spd:g}x - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)")
                             break
                         else:
                             set_procs_paused(audio_procs, ff_proc, False)
@@ -2789,36 +2976,42 @@ try:
                             break
                 if stop_flag:
                     break
+            elif key_data in (b"[", b"-", b"<", b"]", b"+", b"=", b">"):
+                old_i = spd_idx
+                if key_data in (b"[", b"-", b"<"):
+                    spd_idx = max(0, spd_idx - 1)
+                else:
+                    spd_idx = min(len(speed_opts) - 1, spd_idx + 1)
+                if spd_idx != old_i:
+                    cur_spd = speed_opts[spd_idx]
+                    stop_procs(audio_procs, ff_proc)
+                    audio_procs = []
+                    ff_proc = start_ffmpeg(cur_spd)
+                    idx = 0
+                    t0 = None
+                update_hint(f"  (speed: {cur_spd:g}x @ {fps}fps - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)")
+            elif key_data in (b"r", b"R"):
+                stop_procs(audio_procs, ff_proc)
+                audio_procs = []
+                ff_proc = start_ffmpeg(cur_spd)
+                idx = 0
+                t0 = None
+                update_hint(f"  (restarted @ {cur_spd:g}x - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)")
+            elif key_data in (b"c", b"C"):
+                if last_frame is not None and logos_dir:
+                    try:
+                        os.makedirs(logos_dir, exist_ok=True)
+                        base = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(os.path.basename(src))[0])[:28] or "video"
+                        snap_name = f"snap_{base}_{int(time.time())}.png"
+                        write_rgb_png(os.path.join(logos_dir, snap_name), last_frame, out_w, out_h)
+                        update_hint(f"  (saved snapshot: logos/{snap_name})")
+                    except Exception:
+                        update_hint("  (snapshot failed)")
             else:
                 break
 finally:
     set_procs_paused(audio_procs, ff_proc, False)
-    for p in audio_procs:
-        try:
-            p.terminate()
-        except Exception:
-            pass
-    if ff_proc is not None:
-        try:
-            ff_proc.terminate()
-        except Exception:
-            pass
-    for p in audio_procs:
-        try:
-            p.wait(timeout=0.3)
-        except Exception:
-            try:
-                p.kill()
-            except Exception:
-                pass
-    if ff_proc is not None:
-        try:
-            ff_proc.wait(timeout=0.3)
-        except Exception:
-            try:
-                ff_proc.kill()
-            except Exception:
-                pass
+    stop_procs(audio_procs, ff_proc)
     if tty_fd is not None:
         if old_attrs is not None:
             try:
@@ -2858,8 +3051,9 @@ _stream_video_in_logo_area() {
   fi
 
   local cols="" lines="" info_w="" cw="" ch="" bw="" bh=""
-  cols=$(tput cols 2>/dev/null || echo 100)
-  lines=$(tput lines 2>/dev/null || echo 30)
+  _term_dims
+  cols="$TERM_COLS"
+  lines="$TERM_LINES"
 
   local mod_cnt=""
   mod_cnt=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo 1)
@@ -2948,7 +3142,7 @@ _stream_video_in_logo_area() {
   printf '\033[%dA\r' $(( total_h + 1 ))
 
   # For Kitty mode, query anchor cursor row via DSR (\033[6n)
-  local logo_x="$pad_left" logo_y=0 logo_row=1 logo_col=$(( pad_left + 1 )) icat_bin="" has_img_id=0
+  local logo_x="$pad_left" logo_y=0 logo_row=1 logo_col=$(( pad_left + 1 )) icat_bin="" has_img_id=0 hint_row=0
   if [ "$render_mode" = "kitty" ]; then
     local old_stty="" dsr="" row_str=""
     old_stty=$(stty -g </dev/tty 2>/dev/null || true)
@@ -2961,6 +3155,7 @@ _stream_video_in_logo_area() {
     if is_numeric "${row_str:-}" && [ "$row_str" -ge 1 ]; then
       logo_y=$(( row_str - 1 + pad_top ))
       logo_row=$(( row_str + pad_top ))
+      hint_row=$(( row_str + total_h ))
       if command -v kitten &>/dev/null; then
         icat_bin="kitten icat"
       elif command -v kitty &>/dev/null; then
@@ -2987,14 +3182,24 @@ _stream_video_in_logo_area() {
     fps=24
   fi
 
-  local status_hint="  (playing video @ ${fps}fps - [Space] pause  [q/Enter] stop)"
+  local -a speed_opts=(0.5 0.75 1 1.25 1.5 2)
+  local spd_idx=2 cur_spd="${FF_VIDEO_SPEED:-1}" si_k=0
+  for si_k in 0 1 2 3 4 5; do
+    [ "${speed_opts[$si_k]}" = "$cur_spd" ] && { spd_idx="$si_k"; break; }
+  done
+  [ "$cur_spd" = "1.0" ] && { spd_idx=2; cur_spd="1"; }
+  [ "$cur_spd" = "2.0" ] && { spd_idx=5; cur_spd="2"; }
+  FF_VIDEO_SPEED="${speed_opts[$spd_idx]}"
+  cur_spd="$FF_VIDEO_SPEED"
+
+  local status_hint="  (playing @ ${fps}fps ${cur_spd}x - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)"
   if [ "$play_audio" -eq 1 ]; then
     if ! _video_has_audio "$src"; then
-      status_hint="  (playing video @ ${fps}fps - no audio track; [Space] pause  [q/Enter] stop)"
+      status_hint="  (playing @ ${fps}fps ${cur_spd}x no audio - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)"
     elif _detect_audio_player >/dev/null 2>&1; then
-      status_hint="  (playing video @ ${fps}fps + audio - [Space] pause  [q/Enter] stop)"
+      status_hint="  (playing @ ${fps}fps ${cur_spd}x + audio - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)"
     else
-      status_hint="  (playing video @ ${fps}fps - install ffplay/mpv/paplay for --audio; [Space] pause  [q] stop)"
+      status_hint="  (playing @ ${fps}fps ${cur_spd}x install ffplay/mpv - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)"
     fi
   fi
 
@@ -3019,7 +3224,7 @@ _stream_video_in_logo_area() {
 
     # Fast path: direct 60fps Kitty Graphics Protocol RGB24 streamer (zero kitten forks!)
     if command -v python3 &>/dev/null; then
-      _stream_video_kitty_60fps "$src" "$bw" "$bh" "$logo_row" "$logo_col" "$fps" "$play_audio" "$stream_dir" || true
+      _stream_video_kitty_60fps "$src" "$bw" "$bh" "$logo_row" "$logo_col" "$fps" "$play_audio" "$stream_dir" "$hint_row" || true
       rm -rf "$stream_dir" 2>/dev/null || true
       printf '\r\033[K\033[?25h'
       return 0
@@ -3034,26 +3239,33 @@ _stream_video_in_logo_area() {
   [ "$render_mode" = "kitty" ] && scale_w=480
   local frame_ms=$(( 1000 / fps ))
 
-  # Fallback sliding-window ffmpeg producer (loops entire video of any length, or once with --once)
-  local sloop="-1"
+  local sloop="-1" ff_pid=0
   [ "${FF_VIDEO_LOOP:-1}" -eq 0 ] && sloop="0"
-  ffmpeg -v error -nostdin -stream_loop "$sloop" -i "$src" \
-    -vf "fps=${fps},scale='min(${scale_w},iw)':-1:flags=lanczos" \
-    -q:v 4 "$stream_dir/f_%06d.jpg" >/dev/null 2>&1 &
-  local ff_pid=$!
+  _launch_chafa_ff() {
+    local spd_val="$1" vf_str=""
+    rm -f "$stream_dir"/f_*.jpg 2>/dev/null || true
+    vf_str="fps=${fps},scale='min(${scale_w},iw)':-1:flags=lanczos"
+    [ "$spd_val" != "1" ] && vf_str="setpts=PTS/${spd_val},${vf_str}"
+    ffmpeg -v error -nostdin -stream_loop "$sloop" -i "$src" \
+      -vf "$vf_str" -q:v 4 "$stream_dir/f_%06d.jpg" >/dev/null 2>&1 &
+    ff_pid=$!
+  }
+  _launch_chafa_ff "$cur_spd"
 
   local vid_stop=0 ff_paused=0 audio_started=0 audio_active=0 start_ms=0
   _stream_cleanup() {
     _stop_video_audio
-    kill -CONT "$ff_pid" 2>/dev/null || true
-    kill -TERM "$ff_pid" 2>/dev/null || true
-    wait "$ff_pid" 2>/dev/null || true
+    if [ "${ff_pid:-0}" -gt 0 ]; then
+      kill -CONT "$ff_pid" 2>/dev/null || true
+      kill -TERM "$ff_pid" 2>/dev/null || true
+      wait "$ff_pid" 2>/dev/null || true
+    fi
     rm -rf "$stream_dir" 2>/dev/null || true
   }
   trap 'vid_stop=1' INT TERM HUP
   printf '\033[?25l'
 
-  local cur_idx=1 fcur="" fnext="" fhi="" flo="" wait_t=0 rrc=0 kch=""
+  local cur_idx=1 fcur="" fnext="" fhi="" flo="" wait_t=0 rrc=0 kch="" need_rewind=0
   while [ "$vid_stop" -eq 0 ]; do
     printf -v fcur  '%s/f_%06d.jpg' "$stream_dir" "$cur_idx"
     printf -v fnext '%s/f_%06d.jpg' "$stream_dir" $(( cur_idx + 1 ))
@@ -3133,8 +3345,6 @@ _stream_video_in_logo_area() {
       printf '%s' "$buf"
     fi
 
-    rm -f "$fcur" 2>/dev/null || true
-
     local sleep_t="0.04"
     if [ "$start_ms" -gt 0 ]; then
       local now_ms=0 target_ms=0 rem_ms=0
@@ -3159,16 +3369,17 @@ _stream_video_in_logo_area() {
 
     rrc=0
     kch=""
+    need_rewind=0
     IFS= read -rsn1 -t "$sleep_t" kch </dev/tty 2>/dev/null || rrc=$?
     if [ "$rrc" -eq 0 ]; then
       if [ "$kch" = " " ] || [ "$kch" = "p" ] || [ "$kch" = "P" ]; then
         local p_ms=$(_now_ms) apid=""
-        for apid in "${FF_AUDIO_PIDS[@]}"; do [ -n "$apid" ] && kill -STOP "$apid" 2>/dev/null || true; done
+        for apid in ${FF_AUDIO_PIDS[@]+"${FF_AUDIO_PIDS[@]}"}; do [ -n "$apid" ] && kill -STOP "$apid" 2>/dev/null || true; done
         while [ "$vid_stop" -eq 0 ]; do
           kch=""
           if IFS= read -rsn1 kch </dev/tty 2>/dev/null; then
             if [ "$kch" = " " ] || [ "$kch" = "p" ] || [ "$kch" = "P" ]; then
-              for apid in "${FF_AUDIO_PIDS[@]}"; do [ -n "$apid" ] && kill -CONT "$apid" 2>/dev/null || true; done
+              for apid in ${FF_AUDIO_PIDS[@]+"${FF_AUDIO_PIDS[@]}"}; do [ -n "$apid" ] && kill -CONT "$apid" 2>/dev/null || true; done
               [ "$start_ms" -gt 0 ] && [ "$p_ms" -gt 0 ] && start_ms=$(( start_ms + $(_now_ms) - p_ms ))
               break
             else
@@ -3178,6 +3389,40 @@ _stream_video_in_logo_area() {
           fi
         done
         [ "$vid_stop" -ne 0 ] && break
+      elif [ "$kch" = "[" ] || [ "$kch" = "-" ] || [ "$kch" = "]" ] || [ "$kch" = "+" ] || [ "$kch" = "=" ] || [ "$kch" = "r" ] || [ "$kch" = "R" ]; then
+        if [ "$kch" = "[" ] || [ "$kch" = "-" ]; then
+          [ "$spd_idx" -gt 0 ] && spd_idx=$((spd_idx - 1))
+        elif [ "$kch" = "]" ] || [ "$kch" = "+" ] || [ "$kch" = "=" ]; then
+          [ "$spd_idx" -lt 5 ] && spd_idx=$((spd_idx + 1))
+        fi
+        FF_VIDEO_SPEED="${speed_opts[$spd_idx]}"
+        cur_spd="$FF_VIDEO_SPEED"
+        _stop_video_audio
+        if [ "${ff_pid:-0}" -gt 0 ]; then
+          kill -CONT "$ff_pid" 2>/dev/null || true
+          kill -TERM "$ff_pid" 2>/dev/null || true
+          wait "$ff_pid" 2>/dev/null || true
+        fi
+        ff_paused=0
+        _launch_chafa_ff "$cur_spd"
+        audio_started=0
+        audio_active=0
+        start_ms=0
+        cur_idx=1
+        need_rewind=1
+        status_hint="  (speed ${cur_spd}x @ ${fps}fps - [Space] pause  [[/]] speed  [r] restart  [c] snap  [q] stop)"
+      elif [ "$kch" = "c" ] || [ "$kch" = "C" ]; then
+        if [ -f "$fcur" ]; then
+          mkdir -p "$LOGOS_DIR"
+          local _sbase="${src##*/}"; _sbase="${_sbase%.*}"; _sbase=$(printf '%s' "$_sbase" | tr -cd 'A-Za-z0-9._-')
+          local _sfile="snap_${_sbase:-video}_$(date +%s 2>/dev/null || echo $$).png"
+          if ffmpeg -v error -y -i "$fcur" "$LOGOS_DIR/$_sfile" >/dev/null 2>&1; then
+            status_hint="  (saved snapshot: logos/${_sfile})"
+          else
+            _sfile="${_sfile%.png}.jpg"
+            cp -f "$fcur" "$LOGOS_DIR/$_sfile" 2>/dev/null && status_hint="  (saved snapshot: logos/${_sfile})"
+          fi
+        fi
       else
         break
       fi
@@ -3185,9 +3430,10 @@ _stream_video_in_logo_area() {
       sleep "$sleep_t" 2>/dev/null || sleep 1
     fi
 
+    [ "$need_rewind" -eq 0 ] && rm -f "$fcur" 2>/dev/null || true
     [ "$vid_stop" -ne 0 ] && break
     [ "$render_mode" = "chafa" ] && printf '\033[%dA\r' "$total_h"
-    cur_idx=$((cur_idx + 1))
+    [ "$need_rewind" -eq 0 ] && cur_idx=$((cur_idx + 1))
   done
 
   _stream_cleanup
@@ -3231,8 +3477,9 @@ play_gif_fetch() {
   if command -v chafa &>/dev/null; then
     local cols="" lines="" bw="" bh="" play_src=""
     play_src=$(_prepare_media_for_fastfetch "$src" "chafa" "static" 2>/dev/null || echo "$src")
-    cols=$(tput cols 2>/dev/null || echo 80)
-    lines=$(tput lines 2>/dev/null || echo 24)
+    _term_dims
+    cols="$TERM_COLS"
+    lines="$TERM_LINES"
     read -r bw bh < <(_calc_image_box "$src" $(( cols * 4 / 10 )) $(( lines * 6 / 10 )))
     echo -e "${C_DIM}Playing animated media via chafa (press Ctrl+C to stop)...${C_RST}"
     chafa --animate=on --size="${bw}x${bh}" "$play_src" || true
@@ -4217,6 +4464,153 @@ _yt_preview_thumbnail() {
   _read_key
 }
 
+_yt_suggest_fetch() {
+  local q="${1:-}"
+  [ -z "$q" ] && return 0
+  command -v curl &>/dev/null || return 0
+  local enc="" raw=""
+  enc=$(_url_encode "$q")
+  raw=$(curl -fsSL --connect-timeout 2 --max-time 3 -A "Mozilla/5.0" \
+    "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${enc}" 2>/dev/null || true)
+  [ -n "$raw" ] || return 0
+  if command -v python3 &>/dev/null; then
+    python3 -c 'import json, sys
+try:
+    data = json.load(sys.stdin)
+    if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list):
+        for s in data[1][:8]:
+            if isinstance(s, str) and s.strip():
+                print(s.strip())
+except Exception:
+    pass' <<< "$raw" 2>/dev/null || true
+  elif command -v jq &>/dev/null; then
+    printf '%s' "$raw" | jq -r '.[1][]? // empty' 2>/dev/null | head -n 8 || true
+  fi
+}
+
+# Fast YouTube search via curl + ytInitialData JSON (~250ms, 5-10x faster than yt-dlp cold start)
+_yt_fast_search() {
+  local q="$1" lim="${2:-15}"
+  command -v curl &>/dev/null && command -v python3 &>/dev/null || return 1
+  local enc="" html=""
+  enc=$(_url_encode "$q")
+  html=$(curl -fsSL --connect-timeout 4 --max-time 8 -H "Accept-Language: en-US,en;q=0.9" \
+    -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36" \
+    "https://www.youtube.com/results?search_query=${enc}&sp=EgIQAQ%253D%253D" 2>/dev/null || true)
+  [ -n "$html" ] || return 1
+  python3 -c '
+import json, re, sys
+
+lim = max(1, int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 15)
+html = sys.stdin.read()
+
+m = re.search(r"(?:var\s+ytInitialData|window\[\x22ytInitialData\x22\])\s*=\s*(\{.*?\});\s*(?:</script>|var\s+)", html, re.S)
+if not m:
+    idx = html.find("ytInitialData")
+    if idx < 0:
+        sys.exit(1)
+    brace = html.find("{", idx)
+    if brace < 0:
+        sys.exit(1)
+    dec = json.JSONDecoder()
+    data, _ = dec.raw_decode(html[brace:])
+else:
+    data = json.loads(m.group(1))
+
+def text_of(obj):
+    if not isinstance(obj, dict):
+        return ""
+    if "simpleText" in obj:
+        return str(obj["simpleText"])
+    if "runs" in obj and isinstance(obj["runs"], list):
+        return "".join(str(r.get("text", "")) for r in obj["runs"] if isinstance(r, dict))
+    return ""
+
+seen = set()
+results = []
+stack = [data]
+while stack and len(results) < lim:
+    cur = stack.pop()
+    if isinstance(cur, dict):
+        vr = cur.get("videoRenderer")
+        if isinstance(vr, dict):
+            vid = str(vr.get("videoId") or "").strip()
+            title = text_of(vr.get("title")).replace("\t", " ").replace("\n", " ").strip()
+            chan = (text_of(vr.get("ownerText")) or text_of(vr.get("longBylineText")) or "YouTube").replace("\t", " ").strip()
+            dur = (text_of(vr.get("lengthText")) or "").replace("\t", " ").strip()
+            vw = (text_of(vr.get("shortViewCountText")) or text_of(vr.get("viewCountText")) or "").replace("\t", " ").replace(" views", "").replace(" view", "").strip()
+            if vid and title and vid not in seen:
+                seen.add(vid)
+                results.append(f"{vid}\t{title}\t{chan}\t\t{dur}\t0\t{vw}")
+            continue
+        for v in reversed(list(cur.values())):
+            if isinstance(v, (dict, list)):
+                stack.append(v)
+    elif isinstance(cur, list):
+        for v in reversed(cur):
+            if isinstance(v, (dict, list)):
+                stack.append(v)
+
+if not results:
+    sys.exit(1)
+for r in results:
+    print(r)
+' "$lim" <<< "$html"
+}
+
+# Fast single-video metadata extractor via curl (oEmbed + watch HTML videoDetails ~250ms)
+_yt_fast_meta() {
+  local url="$1"
+  command -v curl &>/dev/null || return 1
+  local vid_id="" title="" chan="" dur=""
+  vid_id=$(printf '%s' "$url" | sed -nE 's/.*(v=|youtu\.be\/|shorts\/|live\/)([A-Za-z0-9_-]{11}).*/\2/p' | head -n 1)
+  if command -v python3 &>/dev/null && [ -n "$vid_id" ]; then
+    local html=""
+    html=$(curl -fsSL --connect-timeout 3 --max-time 6 -H "Accept-Language: en-US,en;q=0.9" \
+      -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36" \
+      "https://www.youtube.com/watch?v=${vid_id}" 2>/dev/null || true)
+    if [ -n "$html" ]; then
+      IFS=$'\t' read -r title chan dur < <(python3 -c '
+import json, re, sys
+html = sys.stdin.read()
+m = re.search(r"ytInitialPlayerResponse\s*=\s*(\{.*?\});", html, re.S)
+if not m:
+    idx = html.find("ytInitialPlayerResponse")
+    if idx < 0: sys.exit(1)
+    b = html.find("{", idx)
+    if b < 0: sys.exit(1)
+    data, _ = json.JSONDecoder().raw_decode(html[b:])
+else:
+    data = json.loads(m.group(1))
+vd = data.get("videoDetails") or {}
+t = str(vd.get("title") or "").replace("\t", " ").replace("\n", " ").strip()
+c = str(vd.get("author") or "").replace("\t", " ").replace("\n", " ").strip()
+sec_raw = str(vd.get("lengthSeconds") or "").strip()
+dur = ""
+if sec_raw.isdigit() and int(sec_raw) > 0:
+    s = int(sec_raw)
+    h, m2, s2 = s // 3600, (s % 3600) // 60, s % 60
+    dur = f"{h}:{m2:02d}:{s2:02d}" if h > 0 else f"{m2}:{s2:02d}"
+elif vd.get("isLiveContent"):
+    dur = "live"
+if not t:
+    sys.exit(1)
+print(f"{t}\t{c}\t{dur}")
+' <<< "$html" 2>/dev/null || true)
+    fi
+  fi
+  if [ -z "$title" ]; then
+    local oembed=""
+    oembed=$(curl -fsSL --connect-timeout 3 --max-time 5 "https://www.youtube.com/oembed?url=${url}&format=json" 2>/dev/null || true)
+    if [ -n "$oembed" ]; then
+      title=$(printf '%s' "$oembed" | jq -r '.title // ""' 2>/dev/null || true)
+      chan=$(printf '%s' "$oembed" | jq -r '.author_name // ""' 2>/dev/null || true)
+    fi
+  fi
+  [ -n "$title" ] || return 1
+  printf '%s\t%s\t%s\t%s\n' "${vid_id:-yt}" "$title" "$chan" "$dur"
+}
+
 # Interactive Audio Choice Modal when a user clicks or selects a YouTube video
 # Sets _YT_MODAL_CHOICE to: "audio" | "muted" | "player" | "apply" | "cancel"
 _YT_MODAL_CHOICE="cancel"
@@ -4227,8 +4621,8 @@ _tui_yt_audio_modal() {
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
-    local cols=70
-    cols=$(tput cols 2>/dev/null || echo 80)
+    _term_dims
+    local cols="$TERM_COLS"
     local mw=$(( cols - 4 ))
     [ "$mw" -gt 66 ] && mw=66
     [ "$mw" -lt 52 ] && mw=52
@@ -4326,20 +4720,66 @@ _tui_yt_audio_modal() {
 # Interactive YouTube Search & Browse TUI (`ff youtube search [query]`)
 tui_youtube_search() {
   local yt_bin=""
-  if ! yt_bin=$(_yt_find_bin); then
-    if ! _yt_bootstrap_latest_bin || ! yt_bin=$(_yt_find_bin); then
-      _yt_print_missing
-      return 1
-    fi
-  fi
+  yt_bin=$(_yt_find_bin 2>/dev/null || true)
 
   local query="$*"
-  local mode="search" limit=15 own_alt=0 sel=0 scroll=0 toast=""
+  local mode="search" limit=15 own_alt=0 sel=0 scroll=0 toast="" filter_txt=""
   local -a yt_ids=() yt_titles=() yt_chans=() yt_durs=() yt_views=() yt_cached=()
-  local -a hist_list=()
+  local -a all_ids=() all_titles=() all_chans=() all_durs=() all_views=() all_cached=()
+
+  _yt_sync_all_snapshot() {
+    all_ids=("${yt_ids[@]+"${yt_ids[@]}"}")
+    all_titles=("${yt_titles[@]+"${yt_titles[@]}"}")
+    all_chans=("${yt_chans[@]+"${yt_chans[@]}"}")
+    all_durs=("${yt_durs[@]+"${yt_durs[@]}"}")
+    all_views=("${yt_views[@]+"${yt_views[@]}"}")
+    all_cached=("${yt_cached[@]+"${yt_cached[@]}"}")
+  }
+
+  _yt_apply_list_filter() {
+    local fq="${1:-}"
+    filter_txt="$fq"
+    if [ -z "$fq" ]; then
+      yt_ids=("${all_ids[@]+"${all_ids[@]}"}")
+      yt_titles=("${all_titles[@]+"${all_titles[@]}"}")
+      yt_chans=("${all_chans[@]+"${all_chans[@]}"}")
+      yt_durs=("${all_durs[@]+"${all_durs[@]}"}")
+      yt_views=("${all_views[@]+"${all_views[@]}"}")
+      yt_cached=("${all_cached[@]+"${all_cached[@]}"}")
+      sel=0; scroll=0
+      return 0
+    fi
+    local -a ranked_idx=()
+    local line="" ri=""
+    while IFS=$'\t' read -r ri _; do
+      is_numeric "$ri" && ranked_idx+=("$ri")
+    done < <(
+      local idx=0
+      for ((idx=0; idx<${#all_ids[@]}; idx++)); do
+        printf '%d\t%s %s\n' "$idx" "${all_titles[$idx]}" "${all_chans[$idx]}"
+      done | _fuzzy_rank "$fq" 0 2
+    )
+    if [ "${#ranked_idx[@]}" -eq 0 ]; then
+      filter_txt=""
+      toast="No fuzzy matches for '${fq}'"
+      return 1
+    fi
+    yt_ids=(); yt_titles=(); yt_chans=(); yt_durs=(); yt_views=(); yt_cached=()
+    for ri in "${ranked_idx[@]}"; do
+      yt_ids+=("${all_ids[$ri]}")
+      yt_titles+=("${all_titles[$ri]}")
+      yt_chans+=("${all_chans[$ri]}")
+      yt_durs+=("${all_durs[$ri]}")
+      yt_views+=("${all_views[$ri]}")
+      yt_cached+=("${all_cached[$ri]}")
+    done
+    sel=0; scroll=0
+    return 0
+  }
 
   _yt_load_cached_list() {
     yt_ids=(); yt_titles=(); yt_chans=(); yt_durs=(); yt_views=(); yt_cached=()
+    filter_txt=""
     local iid="" ifile="" ititle="" ichan="" idur=""
     if [ -f "$YT_INDEX_FILE" ]; then
       while IFS=$'\t' read -r iid ifile ititle ichan idur; do
@@ -4353,9 +4793,8 @@ tui_youtube_search() {
         fi
       done < "$YT_INDEX_FILE"
     fi
-    # Also detect any video in $LOGOS_DIR not yet indexed
     shopt -s nullglob
-    local vf="" vb="" found=0 idx_f=""
+    local vf="" vb="" found=0
     for vf in "$LOGOS_DIR"/*; do
       [ -f "$vf" ] && is_video_ext "$vf" || continue
       vb=$(basename "$vf")
@@ -4373,12 +4812,38 @@ tui_youtube_search() {
       fi
     done
     shopt -u nullglob
+    _yt_sync_all_snapshot
     sel=0; scroll=0
+  }
+
+  _yt_delete_selected() {
+    local idx="${1:-0}"
+    [ "${#yt_ids[@]}" -gt 0 ] || return 0
+    local del_vid="${yt_ids[$idx]}" del_title="${yt_titles[$idx]}" del_file=""
+    if [[ "$del_vid" == file:* ]]; then
+      del_file="$LOGOS_DIR/${del_vid#file:}"
+    else
+      del_file=$(_yt_index_lookup "$del_vid" 2>/dev/null | head -n1 || true)
+      if [ -z "$del_file" ] || [ ! -f "$del_file" ]; then
+        local safe_n=""
+        safe_n=$(_yt_safe_filename "$del_title")
+        [ -f "$LOGOS_DIR/${safe_n}.mp4" ] && del_file="$LOGOS_DIR/${safe_n}.mp4"
+      fi
+    fi
+    if [ -n "$del_file" ] && [ -f "$del_file" ]; then
+      remove_custom_logo "${del_file##*/}" >/dev/null 2>&1 || rm -f "$del_file" 2>/dev/null || true
+      yt_cached[$idx]="0"
+      toast="Deleted cached video: ${del_file##*/}"
+      [ "$mode" = "cached" ] && { _yt_load_cached_list; printf '\033[2J\033[H'; }
+    else
+      toast="Video is not downloaded locally yet"
+    fi
   }
 
   _yt_do_search() {
     local q="$1" lim="${2:-15}"
     [ -z "$q" ] && return 1
+    filter_txt=""
     _yt_hist_save "$q"
     _cursor_hide
     _frame_begin
@@ -4390,23 +4855,38 @@ tui_youtube_search() {
     local qdisp="$q"
     [ "${#qdisp}" -gt 48 ] && qdisp="${qdisp:0:45}..."
     _f_center "${C_WHITE}${C_BOLD}${qdisp}${C_RST}"
-    _f_center "${C_DIM}(fetching top ${lim} videos via ${yt_bin##*/}...)${C_RST}"
+    _f_center "${C_DIM}(fast search for top ${lim} videos...)${C_RST}"
     _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
     _frame_flush
 
     yt_ids=(); yt_titles=(); yt_chans=(); yt_durs=(); yt_views=(); yt_cached=()
-    local search_target="ytsearch${lim}:${q}"
+    local is_url=0 search_target="ytsearch${lim}:${q}"
     if [[ "$q" =~ ^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/ ]] || [[ "$q" =~ ^(www\.|m\.)?(youtube\.com|youtu\.be)/ ]]; then
       search_target="$q"
+      is_url=1
     fi
     local raw=""
-    if _yt_is_ytdlp "$yt_bin"; then
-      raw=$("$yt_bin" --flat-playlist --no-warnings --skip-download \
-        --print $'%(id)s\t%(title)s\t%(channel)s\t%(uploader)s\t%(duration_string)s\t%(duration)s\t%(view_count)s' \
-        "$search_target" 2>/dev/null || true)
-    else
-      raw=$("$yt_bin" --flat-playlist --no-warnings --dump-json "$search_target" 2>/dev/null \
-        | jq -r '[.id // "", .title // "", .channel // "", .uploader // "", .duration_string // "", (.duration // "" | tostring), (.view_count // "" | tostring)] | @tsv' 2>/dev/null || true)
+    if [ "$is_url" -eq 0 ]; then
+      raw=$(_yt_fast_search "$q" "$lim" 2>/dev/null || true)
+    fi
+    if [ -z "$raw" ]; then
+      if [ -z "$yt_bin" ]; then
+        yt_bin=$(_yt_find_bin 2>/dev/null || true)
+        if [ -z "$yt_bin" ]; then
+          _yt_bootstrap_latest_bin >/dev/null 2>&1 || true
+          yt_bin=$(_yt_find_bin 2>/dev/null || true)
+        fi
+      fi
+      if [ -n "$yt_bin" ]; then
+        if _yt_is_ytdlp "$yt_bin"; then
+          raw=$("$yt_bin" --flat-playlist --no-warnings --skip-download \
+            --print $'%(id)s\t%(title)s\t%(channel)s\t%(uploader)s\t%(duration_string)s\t%(duration)s\t%(view_count)s' \
+            "$search_target" 2>/dev/null || true)
+        else
+          raw=$("$yt_bin" --flat-playlist --no-warnings --dump-json "$search_target" 2>/dev/null \
+            | jq -r '[.id // "", .title // "", .channel // "", .uploader // "", .duration_string // "", (.duration // "" | tostring), (.view_count // "" | tostring)] | @tsv' 2>/dev/null || true)
+        fi
+      fi
     fi
 
     local rid="" rtitle="" rchan="" rupl="" rds="" rsec="" rvc="" ch="" dur="" vw="" cflag="" safe_n=""
@@ -4416,7 +4896,8 @@ tui_youtube_search() {
       { [ -z "$ch" ] || [ "$ch" = "NA" ] || [ "$ch" = "None" ]; } && ch="$rupl"
       { [ -z "$ch" ] || [ "$ch" = "NA" ] || [ "$ch" = "None" ]; } && ch="YouTube"
       dur=$(_yt_fmt_dur "$rds" "$rsec")
-      vw=$(_yt_fmt_views "$rvc")
+      vw="$rvc"
+      is_numeric "${rvc:-}" && vw=$(_yt_fmt_views "$rvc")
       cflag="0"
       if _yt_index_lookup "$rid" >/dev/null 2>&1; then
         cflag="1"
@@ -4432,6 +4913,7 @@ tui_youtube_search() {
       yt_cached+=("$cflag")
     done <<< "$raw"
 
+    _yt_sync_all_snapshot
     sel=0; scroll=0
     if [ "${#yt_ids[@]}" -eq 0 ]; then
       toast="No results found for '${q}' (check internet or yt-dlp)"
@@ -4441,38 +4923,184 @@ tui_youtube_search() {
   }
 
   _yt_prompt_query() {
-    _cursor_show
-    printf '\033[2J\033[H'
-    _tui_line
-    _tui_center "${C_CYAN_B}${C_BOLD}YouTube Video Search${C_RST}"
-    _tui_sep "─"
-    if [ -f "$YT_HIST_FILE" ] && [ -s "$YT_HIST_FILE" ]; then
-      echo -e "  ${C_DIM}Recent searches:${C_RST}"
-      local hidx=1 hline=""
+    local inp="" sug_sel=0 last_fetch_q="" last_edit_ms=0 dirty_sug=1
+    local -a hist_pool=() cached_pool=() sug_labels=() sug_values=() sug_kinds=()
+    local hline=""
+    if [ -f "$YT_HIST_FILE" ]; then
       while IFS= read -r hline; do
-        [ -n "$hline" ] || continue
-        echo -e "    ${C_GREEN_B}${hidx})${C_RST} ${hline}"
-        hidx=$((hidx + 1))
-        [ "$hidx" -gt 6 ] && break
+        [ -n "$hline" ] && hist_pool+=("$hline")
       done < "$YT_HIST_FILE"
-      echo ""
     fi
-    echo -e "  ${C_DIM}Type a search query, a recent # (1-6), a YouTube URL, or Enter for cached videos:${C_RST}"
-    _tui_bot
-    local inp=""
-    read -r -p "$(echo -e " ${C_CYAN_B}▸ Search YouTube:${C_RST} ")" inp </dev/tty 2>/dev/null || inp=""
+    if [ -f "$YT_INDEX_FILE" ]; then
+      local iid="" ifile="" ititle="" _rest=""
+      while IFS=$'\t' read -r iid ifile ititle _rest; do
+        if [ -n "$ititle" ] && [ -n "$ifile" ] && [ -s "$LOGOS_DIR/$ifile" ]; then
+          cached_pool+=("${ititle}"$'\t'"https://www.youtube.com/watch?v=${iid}")
+        fi
+      done < "$YT_INDEX_FILE"
+    fi
+
+    _build_suggestions() {
+      local qnow="$1" fetch_remote="${2:-0}"
+      sug_labels=(); sug_values=(); sug_kinds=()
+      local seen="|"
+      # 1. Fuzzy matches from cached downloaded videos
+      if [ "${#cached_pool[@]}" -gt 0 ]; then
+        local ctitle="" curl_v=""
+        while IFS=$'\t' read -r ctitle curl_v; do
+          [ -n "$ctitle" ] || continue
+          [[ "$seen" == *"|${ctitle}|"* ]] && continue
+          seen+="${ctitle}|"
+          sug_labels+=("$ctitle")
+          sug_values+=("$curl_v")
+          sug_kinds+=("cached")
+        done < <(printf '%s\n' "${cached_pool[@]}" | _fuzzy_rank "$qnow" 4 1)
+      fi
+      # 2. Fuzzy matches from recent search history
+      if [ "${#hist_pool[@]}" -gt 0 ]; then
+        local hcand=""
+        while IFS= read -r hcand; do
+          [ -n "$hcand" ] || continue
+          [[ "$seen" == *"|${hcand}|"* ]] && continue
+          seen+="${hcand}|"
+          sug_labels+=("$hcand")
+          sug_values+=("$hcand")
+          sug_kinds+=("history")
+        done < <(printf '%s\n' "${hist_pool[@]}" | _fuzzy_rank "$qnow" 4 1)
+      fi
+      # 3. Live YouTube autocomplete suggestions (debounced)
+      if [ "$fetch_remote" -eq 1 ] && [ "${#qnow}" -ge 2 ] && [[ "$qnow" != http* ]]; then
+        last_fetch_q="$qnow"
+        local rline=""
+        while IFS= read -r rline; do
+          [ -n "$rline" ] || continue
+          [[ "$seen" == *"|${rline}|"* ]] && continue
+          seen+="${rline}|"
+          sug_labels+=("$rline")
+          sug_values+=("$rline")
+          sug_kinds+=("youtube")
+        done < <(_yt_suggest_fetch "$qnow")
+      fi
+      [ "$sug_sel" -ge "${#sug_labels[@]}" ] && sug_sel=0
+      [ "$sug_sel" -lt 0 ] && sug_sel=0
+    }
+
+    _build_suggestions "" 0
+    printf '\033[2J\033[H'
+    while true; do
+      _cursor_hide
+      _term_dims
+      local bw=$(( TERM_COLS - 4 ))
+      [ "$bw" -gt 78 ] && bw=78
+      [ "$bw" -lt 54 ] && bw=54
+      local inner=$(( bw - 2 ))
+      local bar_d="" bar_s=""
+      bar_d=$(_dyn_bar "═" "$inner")
+      bar_s=$(_dyn_bar "─" "$inner")
+
+      if [ "$dirty_sug" -eq 1 ]; then
+        local now_ms=0
+        now_ms=$(_now_ms)
+        if [ -z "$inp" ] || [ $((now_ms - last_edit_ms)) -ge 240 ]; then
+          local do_rem=0
+          [ -n "$inp" ] && [ "$inp" != "$last_fetch_q" ] && do_rem=1
+          _build_suggestions "$inp" "$do_rem"
+          dirty_sug=0
+        fi
+      fi
+
+      _frame_begin
+      _frame_add ""
+      _frame_add "${C_CYAN_B}╔${bar_d}╗${C_RST}"
+      _f_dyn_center "$bw" "${C_RED_B}${C_BOLD}▶${C_RST} ${C_CYAN_B}${C_BOLD}YouTube Search & Live Suggestions${C_RST}"
+      _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+      local inp_disp="$inp"
+      local max_inp=$(( inner - 14 ))
+      [ "${#inp_disp}" -gt "$max_inp" ] && inp_disp="...${inp_disp:$((${#inp_disp}-max_inp+3))}"
+      _f_dyn_row "$bw" "  ${C_CYAN_B}▸ Query:${C_RST} ${C_WHITE}${C_BOLD}${inp_disp}${C_CYAN_B}█${C_RST}"
+      _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+      if [ "${#sug_labels[@]}" -eq 0 ]; then
+        _f_dyn_row "$bw" "  ${C_DIM}Type to get live YouTube autocomplete + fuzzy library matches${C_RST}"
+      else
+        local si=0 max_s=8
+        [ "${#sug_labels[@]}" -lt "$max_s" ] && max_s=${#sug_labels[@]}
+        for ((si=0; si<max_s; si++)); do
+          local s_k="${sug_kinds[$si]}" s_tag="" s_lbl="${sug_labels[$si]}"
+          case "$s_k" in
+            cached)  s_tag="${C_GREEN_B}[cached]${C_RST}" ;;
+            history) s_tag="${C_YELLOW_B}[recent]${C_RST}" ;;
+            *)       s_tag="${C_CYAN_B}[yt sug]${C_RST}" ;;
+          esac
+          local lmax=$(( inner - 16 ))
+          [ "${#s_lbl}" -gt "$lmax" ] && s_lbl="${s_lbl:0:$((lmax - 3))}..."
+          if [ "$si" -eq "$sug_sel" ] && [ -n "$inp" ]; then
+            _f_dyn_row "$bw" "${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${s_tag} ${C_WHITE}${C_BOLD}${s_lbl}${C_RST}"
+          elif [ "$si" -eq "$sug_sel" ] && [ -z "$inp" ]; then
+            _f_dyn_row "$bw" "${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${s_tag} ${C_WHITE}${C_BOLD}${s_lbl}${C_RST}"
+          else
+            _f_dyn_row "$bw" "   ${s_tag} ${s_lbl}"
+          fi
+        done
+      fi
+      _frame_add "${C_CYAN_B}╚${bar_d}╝${C_RST}"
+      _frame_add "  ${C_DIM}[Type] Live Suggest  [↑/↓] Pick  [Tab] Fill  [Enter] Search  [Esc] Cached/Back${C_RST}"
+      _frame_flush
+
+      local rk="" rk_rc=0
+      IFS= read -rsn1 -t 0.14 rk </dev/tty 2>/dev/null || rk_rc=$?
+      if [ "$rk_rc" -ne 0 ]; then
+        if [ "$dirty_sug" -eq 1 ]; then
+          continue
+        fi
+        continue
+      fi
+      case "$rk" in
+        $'\033')
+          local sq=""
+          IFS= read -rsn2 -t 0.03 sq </dev/tty 2>/dev/null || sq=""
+          case "$sq" in
+            "[A") [ "${#sug_labels[@]}" -gt 0 ] && sug_sel=$(( (sug_sel - 1 + ${#sug_labels[@]}) % ${#sug_labels[@]} )) ;;
+            "[B") [ "${#sug_labels[@]}" -gt 0 ] && sug_sel=$(( (sug_sel + 1) % ${#sug_labels[@]} )) ;;
+            "")
+              inp=""
+              break ;;
+          esac ;;
+        ""|$'\n'|$'\r')
+          if [ -z "$inp" ] && [ "${#sug_values[@]}" -gt 0 ]; then
+            inp="${sug_values[$sug_sel]}"
+          fi
+          break ;;
+        $'\t')
+          if [ "${#sug_labels[@]}" -gt 0 ]; then
+            if [ "${sug_kinds[$sug_sel]}" = "cached" ]; then
+              inp="${sug_values[$sug_sel]}"
+            else
+              inp="${sug_labels[$sug_sel]}"
+            fi
+            last_edit_ms=$(_now_ms)
+            dirty_sug=1
+          fi ;;
+        $'\x7f'|$'\x08')
+          if [ -n "$inp" ]; then
+            inp="${inp%?}"
+            last_edit_ms=$(_now_ms)
+            dirty_sug=1
+          fi ;;
+        *)
+          if [[ "$rk" != [[:cntrl:]] ]]; then
+            inp+="$rk"
+            last_edit_ms=$(_now_ms)
+            dirty_sug=1
+          fi ;;
+      esac
+    done
+
     inp="${inp#"${inp%%[![:space:]]*}"}"
     inp="${inp%"${inp##*[![:space:]]}"}"
-    if is_numeric "$inp" && [ "$inp" -ge 1 ] && [ "$inp" -le 6 ] && [ -f "$YT_HIST_FILE" ]; then
-      local hpick=""
-      hpick=$(sed -n "${inp}p" "$YT_HIST_FILE" 2>/dev/null || true)
-      [ -n "$hpick" ] && inp="$hpick"
-    fi
     if [ -n "$inp" ]; then
       query="$inp"
       mode="search"
       limit=15
-      # Direct YouTube URL pasted into search box
       if [[ "$query" =~ ^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/ ]] || [[ "$query" =~ ^(www\.|m\.)?(youtube\.com|youtu\.be)/ ]]; then
         _yt_do_search "$query" 1 || true
       else
@@ -4500,9 +5128,8 @@ tui_youtube_search() {
 
   while true; do
     _cursor_hide
-    local cols=80 rows=24
-    cols=$(tput cols 2>/dev/null || echo 80)
-    rows=$(tput lines 2>/dev/null || echo 24)
+    _term_dims
+    local cols="$TERM_COLS" rows="$TERM_LINES"
     local bw=$(( cols - 2 ))
     [ "$bw" -gt 96 ] && bw=96
     [ "$bw" -lt 58 ] && bw=58
@@ -4529,9 +5156,10 @@ tui_youtube_search() {
       hdr_sub="Downloaded & Local Videos (${total})"
     else
       local qshow="$query"
-      [ "${#qshow}" -gt $((inner - 30)) ] && qshow="${qshow:0:$((inner - 33))}..."
+      [ "${#qshow}" -gt $((inner - 34)) ] && qshow="${qshow:0:$((inner - 37))}..."
       hdr_sub="Search: \"${qshow}\" (${total} results)"
     fi
+    [ -n "$filter_txt" ] && hdr_sub+=" | Filter: ${filter_txt}"
 
     _frame_begin
     _frame_add "${C_CYAN_B}╔${bar_d}╗${C_RST}"
@@ -4540,14 +5168,15 @@ tui_youtube_search() {
 
     # Clickable toolbar row
     local tb_row="$_FRAME_ROW"
-    _hit_add "$tb_row" 2 12  "act:search"
-    _hit_add "$tb_row" 13 22 "act:more"
-    _hit_add "$tb_row" 23 34 "act:cached"
-    _hit_add "$tb_row" 35 45 "act:thumb"
-    _hit_add "$tb_row" 46 57 "act:player"
-    _hit_add "$tb_row" 58 67 "act:delete"
-    _hit_add "$tb_row" 68 "$bw" "act:quit"
-    _f_dyn_row "$bw" "  ${C_GREEN_B}[S]${C_RST} Search ${C_CYAN_B}[M]${C_RST} More ${C_YELLOW_B}[C]${C_RST} Cached ${C_MAGENTA_B}[T]${C_RST} Thumb ${C_GREEN_B}[P]${C_RST} Player ${C_RED_B}[D]${C_RST} Del ${C_RED_B}[Q]${C_RST} Back"
+    _hit_add "$tb_row" 2 11  "act:search"
+    _hit_add "$tb_row" 12 21 "act:filter"
+    _hit_add "$tb_row" 22 30 "act:more"
+    _hit_add "$tb_row" 31 41 "act:cached"
+    _hit_add "$tb_row" 42 51 "act:thumb"
+    _hit_add "$tb_row" 52 62 "act:player"
+    _hit_add "$tb_row" 63 71 "act:delete"
+    _hit_add "$tb_row" 72 "$bw" "act:quit"
+    _f_dyn_row "$bw" "  ${C_GREEN_B}[S]${C_RST}Search ${C_CYAN_B}[F]${C_RST}Filter ${C_CYAN_B}[M]${C_RST}More ${C_YELLOW_B}[C]${C_RST}Cached ${C_MAGENTA_B}[T]${C_RST}Thumb ${C_GREEN_B}[P]${C_RST}Player ${C_RED_B}[D]${C_RST}Del ${C_RED_B}[Q]${C_RST}Back"
     _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
 
     if [ "$total" -eq 0 ]; then
@@ -4616,7 +5245,7 @@ tui_youtube_search() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Pick  [Wheel/↑↓] Scroll  [/ or s] Search  [c] Cached  [d] Del Saved  [p] Player  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Click/Enter] Pick  [/ or s] Search  [f] Fuzzy Filter  [r] Reset  [c] Cached  [d] Del  [p] Player  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -4641,6 +5270,21 @@ tui_youtube_search() {
       END|G)  [ "$total" -gt 0 ] && sel=$((total - 1)); continue ;;
       "/"|s|S)
         _yt_prompt_query
+        continue ;;
+      f|F)
+        if [ "${#all_ids[@]}" -gt 0 ]; then
+          _cursor_show
+          local f_inp=""
+          read -r -p "$(echo -e " ${C_CYAN_B}▸ Fuzzy filter results (empty to clear):${C_RST} ")" f_inp </dev/tty 2>/dev/null || f_inp=""
+          _yt_apply_list_filter "$f_inp" || true
+          printf '\033[2J\033[H'
+        fi
+        continue ;;
+      r|R)
+        if [ -n "$filter_txt" ]; then
+          _yt_apply_list_filter "" || true
+          toast="Cleared filter"
+        fi
         continue ;;
       m|M)
         if [ "$mode" = "search" ] && [ -n "$query" ]; then
@@ -4683,27 +5327,7 @@ tui_youtube_search() {
         fi
         continue ;;
       d|D|DELETE)
-        if [ "$total" -gt 0 ]; then
-          local del_vid="${yt_ids[$sel]}" del_title="${yt_titles[$sel]}" del_file=""
-          if [[ "$del_vid" == file:* ]]; then
-            del_file="${del_vid#file:}"
-          else
-            del_file=$(_yt_index_lookup "$del_vid" 2>/dev/null | head -n1 || true)
-            if [ -z "$del_file" ] || [ ! -f "$del_file" ]; then
-              local safe_n=""
-              safe_n=$(_yt_safe_filename "$del_title")
-              [ -f "$LOGOS_DIR/${safe_n}.mp4" ] && del_file="$LOGOS_DIR/${safe_n}.mp4"
-            fi
-          fi
-          if [ -n "$del_file" ] && [ -f "$del_file" ]; then
-            remove_custom_logo "${del_file##*/}" >/dev/null 2>&1 || rm -f "$del_file" 2>/dev/null || true
-            yt_cached[$sel]="0"
-            toast="Deleted cached video: ${del_file##*/}"
-            [ "$mode" = "cached" ] && { _yt_load_cached_list; printf '\033[2J\033[H'; }
-          else
-            toast="Video is not downloaded locally yet"
-          fi
-        fi
+        _yt_delete_selected "$sel"
         continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
@@ -4712,6 +5336,15 @@ tui_youtube_search() {
               sel="${_HIT_MATCH#vid:}"
               pick_idx="$sel" ;;
             act:search) _yt_prompt_query; continue ;;
+            act:filter)
+              if [ "${#all_ids[@]}" -gt 0 ]; then
+                _cursor_show
+                local f_inp=""
+                read -r -p "$(echo -e " ${C_CYAN_B}▸ Fuzzy filter results (empty to clear):${C_RST} ")" f_inp </dev/tty 2>/dev/null || f_inp=""
+                _yt_apply_list_filter "$f_inp" || true
+                printf '\033[2J\033[H'
+              fi
+              continue ;;
             act:more)
               if [ "$mode" = "search" ] && [ -n "$query" ]; then
                 limit=$((limit + 15)); [ "$limit" -gt 60 ] && limit=60
@@ -4728,22 +5361,7 @@ tui_youtube_search() {
               fi
               continue ;;
             act:delete)
-              if [ "$total" -gt 0 ]; then
-                local del_vid="${yt_ids[$sel]}" del_title="${yt_titles[$sel]}" del_file=""
-                if [[ "$del_vid" == file:* ]]; then
-                  del_file="${del_vid#file:}"
-                else
-                  del_file=$(_yt_index_lookup "$del_vid" 2>/dev/null | head -n1 || true)
-                fi
-                if [ -n "$del_file" ] && [ -f "$del_file" ]; then
-                  remove_custom_logo "${del_file##*/}" >/dev/null 2>&1 || rm -f "$del_file" 2>/dev/null || true
-                  yt_cached[$sel]="0"
-                  toast="Deleted cached video: ${del_file##*/}"
-                  [ "$mode" = "cached" ] && { _yt_load_cached_list; printf '\033[2J\033[H'; }
-                else
-                  toast="Video is not downloaded locally yet"
-                fi
-              fi
+              _yt_delete_selected "$sel"
               continue ;;
             act:player)
               local cur_mcount=0
@@ -4867,11 +5485,18 @@ _yt_download_with_fallbacks() {
   err_log=$(mktemp "${TMPDIR:-/tmp}/ff-yt-err.XXXXXX" 2>/dev/null || echo "${TMPDIR:-/tmp}/ff-yt-err-$$.log")
   CLEANUP_FILES+=("$err_log")
   local cache_cleared=0
+  local -a speed_opts=()
+  if _yt_is_ytdlp "$yt_bin"; then
+    speed_opts+=(--concurrent-fragments 8 --no-mtime)
+    if command -v aria2c &>/dev/null; then
+      speed_opts+=(--downloader aria2c --downloader-args "aria2c:-x 8 -k 1M -q")
+    fi
+  fi
 
   _try_yt_dl_fmt() {
     local bin="$1" dl_fmt="$2"; shift 2
     rm -f "$out_tpl" "$out_tpl".* 2>/dev/null || true
-    "$bin" --no-playlist --no-warnings -f "$dl_fmt" --merge-output-format mp4 -o "$out_tpl" "$@" "$url" 2>"$err_log"
+    "$bin" --no-playlist --no-warnings "${speed_opts[@]+"${speed_opts[@]}"}" -f "$dl_fmt" --merge-output-format mp4 -o "$out_tpl" "$@" "$url" 2>"$err_log"
   }
 
   _try_auth_combos() {
@@ -4982,7 +5607,6 @@ _yt_download_with_fallbacks() {
     if [ "$old_bin" != "$YT_LOCAL_BIN" ]; then
       _yt_bootstrap_latest_bin latest && refreshed=1
     else
-      # Local yt-dlp already exists and failed; refresh to nightly build directly
       "$YT_LOCAL_BIN" --update-to nightly >/dev/null 2>&1 && refreshed=1 || { _yt_bootstrap_latest_bin nightly && refreshed=1; }
     fi
     if [ "$refreshed" -eq 1 ]; then
@@ -5004,7 +5628,6 @@ _yt_download_with_fallbacks() {
           fi
         done < <(_yt_list_browser_cookie_specs)
       fi
-      # If latest failed on a distro-upgraded binary, try nightly too once
       if [ "$ok" -ne 0 ] && [ "$old_bin" != "$YT_LOCAL_BIN" ]; then
         if "$YT_LOCAL_BIN" --update-to nightly >/dev/null 2>&1 || _yt_bootstrap_latest_bin nightly; then
           cache_cleared=0
@@ -5132,6 +5755,17 @@ set_youtube_logo() {
   local vid_id="$pre_id" vid_title="$pre_title" vid_chan="$pre_chan" vid_dur="$pre_dur"
   if [ -z "$vid_title" ] || [ -z "$vid_id" ]; then
     echo "Fetching YouTube video info..."
+    local fast_meta=""
+    if fast_meta=$(_yt_fast_meta "$url" 2>/dev/null); then
+      local fm_id="" fm_t="" fm_c="" fm_d=""
+      IFS=$'\t' read -r fm_id fm_t fm_c fm_d <<< "$fast_meta"
+      [ -z "$vid_id" ]    && vid_id="$fm_id"
+      [ -z "$vid_title" ] && vid_title="$fm_t"
+      [ -z "$vid_chan" ]  && vid_chan="$fm_c"
+      [ -z "$vid_dur" ]   && vid_dur="$fm_d"
+    fi
+  fi
+  if [ -z "$vid_title" ] || [ -z "$vid_id" ]; then
     if _yt_is_ytdlp "$yt_bin"; then
       local -a mlines=()
       local ml="" meta_cfile=""
@@ -5172,18 +5806,6 @@ set_youtube_logo() {
     if [ -z "$vid_title" ]; then
       [ -z "$vid_id" ] && vid_id=$("$yt_bin" --no-playlist --get-id "$url" 2>/dev/null | head -n 1 || true)
       vid_title=$("$yt_bin" --no-playlist --get-title "$url" 2>/dev/null | head -n 1 || true)
-    fi
-    # Fallback to YouTube oEmbed API for title/author if yt-dlp metadata was blocked
-    if [ -z "$vid_title" ] && command -v curl &>/dev/null; then
-      local oembed=""
-      oembed=$(curl -fsSL --connect-timeout 6 --max-time 10 "https://www.youtube.com/oembed?url=${url}&format=json" 2>/dev/null || true)
-      if [ -n "$oembed" ]; then
-        vid_title=$(printf '%s' "$oembed" | jq -r '.title // ""' 2>/dev/null || true)
-        [ -z "$vid_chan" ] && vid_chan=$(printf '%s' "$oembed" | jq -r '.author_name // ""' 2>/dev/null || true)
-      fi
-      if [ -z "$vid_id" ]; then
-        vid_id=$(printf '%s' "$url" | sed -nE 's/.*(v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11}).*/\2/p' | head -n 1)
-      fi
     fi
   fi
   if [ -z "$vid_title" ]; then
@@ -7457,24 +8079,73 @@ show_stats() {
 search_config() {
   local term="${1:-}"
   [ -z "$term" ] && { echo "Usage: fastfetch-config search <term>"; return 0; }
-  local found=0
-  echo -e "${C_BOLD}Matching modules:${C_RST}"
-  shopt -s nocasematch
+  local found=0 exact_m="" fuzzy_m=""
+  local -a mods_all=()
   while IFS= read -r mod; do
-    if [[ "$mod" == *"$term"* ]]; then
-      echo "  $mod"; found=1
-    fi
+    [ -n "$mod" ] && mods_all+=("$mod")
   done < <(list_modules)
-  local cols; cols=$(get_colors 2>/dev/null || true)
-  if [ -n "$cols" ]; then
-    echo -e "${C_BOLD}Matching colors:${C_RST}"
-    while IFS= read -r c; do
-      if [[ "$c" == *"$term"* ]]; then
-        echo "  $c"; found=1
-      fi
-    done <<< "$cols"
+
+  shopt -s nocasematch
+  if [ "${#mods_all[@]}" -gt 0 ]; then
+    for mod in "${mods_all[@]}"; do
+      [[ "$mod" == *"$term"* ]] && exact_m+="${mod}"$'\n'
+    done
   fi
   shopt -u nocasematch
+
+  if [ -n "$exact_m" ]; then
+    echo -e "${C_BOLD}Matching active modules:${C_RST}"
+    while IFS= read -r mod; do
+      [ -n "$mod" ] && echo "  $mod"
+    done <<< "$exact_m"
+    found=1
+  elif [ "${#mods_all[@]}" -gt 0 ]; then
+    fuzzy_m=$(printf '%s\n' "${mods_all[@]}" | _fuzzy_rank "$term" 12 1 2>/dev/null || true)
+    if [ -n "$fuzzy_m" ]; then
+      echo -e "${C_BOLD}Fuzzy-matching active modules:${C_RST}"
+      while IFS= read -r mod; do
+        [ -n "$mod" ] && echo "  $mod"
+      done <<< "$fuzzy_m"
+      found=1
+    fi
+  fi
+
+  local cols exact_c="" fuzzy_c=""
+  cols=$(get_colors 2>/dev/null || true)
+  if [ -n "$cols" ]; then
+    shopt -s nocasematch
+    while IFS= read -r c; do
+      [[ "$c" == *"$term"* ]] && exact_c+="${c}"$'\n'
+    done <<< "$cols"
+    shopt -u nocasematch
+    if [ -n "$exact_c" ]; then
+      echo -e "${C_BOLD}Matching logo colors:${C_RST}"
+      while IFS= read -r c; do
+        [ -n "$c" ] && echo "  $c"
+      done <<< "$exact_c"
+      found=1
+    else
+      fuzzy_c=$(printf '%s\n' "$cols" | _fuzzy_rank "$term" 8 1 2>/dev/null || true)
+      if [ -n "$fuzzy_c" ]; then
+        echo -e "${C_BOLD}Fuzzy-matching logo colors:${C_RST}"
+        while IFS= read -r c; do
+          [ -n "$c" ] && echo "  $c"
+        done <<< "$fuzzy_c"
+        found=1
+      fi
+    fi
+  fi
+
+  local known_c=""
+  known_c=$(printf '%s\n' "${COLOR_NAMES[@]+"${COLOR_NAMES[@]}"}" | _fuzzy_rank "$term" 10 1 2>/dev/null || true)
+  if [ -n "$known_c" ]; then
+    echo -e "${C_BOLD}Matching color palette names:${C_RST}"
+    while IFS= read -r c; do
+      [ -n "$c" ] && echo -e "  $(_hex_swatch "$c") $c"
+    done <<< "$known_c"
+    found=1
+  fi
+
   if [ "$found" -eq 0 ]; then
     echo "  No matches found"
   fi
@@ -7709,11 +8380,19 @@ _capture_ff_logo_ascii() {
     art=$(logo_art_text "${t/#auto/builtin}" "$src" 2>/dev/null || true)
   elif is_image_type "$t" && [ -n "$src" ] && [ -f "$src" ]; then
     if command -v chafa &>/dev/null; then
-      local psrc="$src"
+      local psrc="$src" cw=44 ch=22 bw=44 bh=22 cols="" lines="" info_w=""
       if is_video_ext "$src"; then
         psrc=$(_prepare_media_for_fastfetch "$src" "chafa" "static" 2>/dev/null || echo "$src")
       fi
-      art=$(chafa --animate=off -f symbols --colors=none --size=34x16 "$psrc" 2>/dev/null | sed 's/\r//g' || true)
+      _term_dims
+      cols="$TERM_COLS"; lines="$TERM_LINES"
+      info_w=$(_measure_info_width "$cols")
+      cw=$(( cols - info_w - 6 ))
+      [ "$cw" -lt 20 ] && cw=20; [ "$cw" -gt 54 ] && cw=54
+      ch=$(( lines - 5 ))
+      [ "$ch" -lt 10 ] && ch=10; [ "$ch" -gt 28 ] && ch=28
+      read -r bw bh < <(_calc_image_box "$psrc" "$cw" "$ch")
+      art=$(chafa --animate=off -f symbols --colors=none --size="${bw}x${bh}" "$psrc" 2>/dev/null | sed 's/\r//g' || true)
     fi
   fi
   if [ -z "$art" ]; then
@@ -7725,6 +8404,47 @@ _capture_ff_logo_ascii() {
   printf '%s\n' "$art" | awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); gsub(/\$[1-9]/, ""); sub(/\r$/, ""); print }'
 }
 
+_capture_ff_logo_ansi() {
+  local t="" src="" resolved="" art=""
+  IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t')
+  if [ -n "$src" ] && resolved=$(_resolve_logo_file "$src" 1 2>/dev/null); then
+    src="$resolved"
+  fi
+  if [ "$t" = "file" ] || [ "$t" = "builtin" ] || [ "$t" = "auto" ]; then
+    if command -v fastfetch &>/dev/null; then
+      local tmp_lcfg=""
+      tmp_lcfg=$(mktemp "$CONFIG_DIR/.fx_lcfg.XXXXXX.jsonc" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/ff_lcfg.XXXXXX")
+      jq_read -c '.modules = [] | .logo = ((.logo // {}) + {printRemaining: true, padding: {top: 0, left: 0, right: 0}})' "$CONFIG_FILE" > "$tmp_lcfg" 2>/dev/null || true
+      if [ -s "$tmp_lcfg" ]; then
+        art=$(fastfetch --config "$tmp_lcfg" --pipe false 2>/dev/null \
+          | awk '{ gsub(/\033\[\?[0-9;]*[hl]/, ""); gsub(/\033\[K/, ""); sub(/\r$/, ""); lines[NR] = $0; s = $0; gsub(/\033\[[0-9;?]*[a-zA-Z]/, "", s); if (s ~ /[^ \t]/) last = NR } END { for (i = 1; i <= last; i++) print lines[i] }' || true)
+      fi
+      rm -f "$tmp_lcfg" 2>/dev/null || true
+    fi
+  elif is_image_type "$t" && [ -n "$src" ] && [ -f "$src" ]; then
+    if command -v chafa &>/dev/null; then
+      local psrc="$src" cw=44 ch=22 bw=44 bh=22 cols="" lines="" info_w=""
+      if is_video_ext "$src"; then
+        psrc=$(_prepare_media_for_fastfetch "$src" "chafa" "static" 2>/dev/null || echo "$src")
+      fi
+      _term_dims
+      cols="$TERM_COLS"; lines="$TERM_LINES"
+      info_w=$(_measure_info_width "$cols")
+      cw=$(( cols - info_w - 6 ))
+      [ "$cw" -lt 20 ] && cw=20; [ "$cw" -gt 54 ] && cw=54
+      ch=$(( lines - 5 ))
+      [ "$ch" -lt 10 ] && ch=10; [ "$ch" -gt 28 ] && ch=28
+      read -r bw bh < <(_calc_image_box "$psrc" "$cw" "$ch")
+      art=$(chafa --animate=off -f symbols --symbols half+solid --colors=truecolor --size="${bw}x${bh}" "$psrc" 2>/dev/null | sed $'s/\033\\[K//g; s/\r//g' || true)
+    fi
+  fi
+  if [ -n "$art" ]; then
+    printf '%s\n' "$art"
+  else
+    _capture_ff_logo_ascii
+  fi
+}
+
 _ff_run_interactive_engine() {
   local category="$1" mode="$2"
   shift 2 || true
@@ -7734,31 +8454,35 @@ _ff_run_interactive_engine() {
     return 0
   fi
 
-  local tmp_logo="" tmp_info_raw="" tmp_info_ansi="" tmp_mods=""
+  local tmp_logo="" tmp_logo_ansi="" tmp_info_raw="" tmp_info_ansi="" tmp_mods=""
   tmp_logo=$(mktemp "$CONFIG_DIR/.fx_logo.XXXXXX")
+  tmp_logo_ansi=$(mktemp "$CONFIG_DIR/.fx_logoansi.XXXXXX")
   tmp_info_raw=$(mktemp "$CONFIG_DIR/.fx_inraw.XXXXXX")
   tmp_info_ansi=$(mktemp "$CONFIG_DIR/.fx_inansi.XXXXXX")
   tmp_mods=$(mktemp "$CONFIG_DIR/.fx_mods.XXXXXX")
-  CLEANUP_FILES+=("$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods")
+  CLEANUP_FILES+=("$tmp_logo" "$tmp_logo_ansi" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods")
 
-  _capture_ff_logo_ascii > "$tmp_logo"
-  if ! fastfetch --config "$CONFIG_FILE" --logo none --pipe 2>/dev/null > "$tmp_info_ansi" || [ ! -s "$tmp_info_ansi" ]; then
-    fastfetch --config "$CONFIG_FILE" --logo-type none --pipe 2>/dev/null > "$tmp_info_ansi" || true
+  _capture_ff_logo_ansi > "$tmp_logo_ansi"
+  awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); gsub(/\$[1-9]/, ""); sub(/\r$/, ""); print }' "$tmp_logo_ansi" > "$tmp_logo"
+  [ -s "$tmp_logo" ] || _capture_ff_logo_ascii > "$tmp_logo"
+  if ! fastfetch --config "$CONFIG_FILE" --logo none --pipe false 2>/dev/null > "$tmp_info_ansi" || [ ! -s "$tmp_info_ansi" ]; then
+    fastfetch --config "$CONFIG_FILE" --logo-type none --pipe false 2>/dev/null > "$tmp_info_ansi" || true
   fi
-  awk '{ gsub(/\033\[[0-9;?]*[a-zA-Z]/, ""); sub(/\r$/, ""); if (length($0) > 0) print }' "$tmp_info_ansi" > "$tmp_info_raw"
+  awk '{ gsub(/\033\[\?[0-9;]*[hl]/, ""); gsub(/\033\[K/, ""); sub(/\r$/, ""); s = $0; gsub(/\033\[[0-9;?]*[a-zA-Z]/, "", s); if (length(s) > 0) print s }' "$tmp_info_ansi" > "$tmp_info_raw"
   jq_read -r '.modules[]? | if type == "string" then . elif (.type == "custom" and .key == "OS") then "os" elif .type == "custom" then ("custom:" + (.key // "")) else (.type // "custom") end' "$CONFIG_FILE" 2>/dev/null > "$tmp_mods" || true
   local _init_cols=""
-  _init_cols=$(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // "")] | join("|")' "$CONFIG_FILE" 2>/dev/null || printf '||')
+  _init_cols=$(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // ""), ((.logo.padding.top // 0) | tostring), ((.logo.padding.left // 2) | tostring), ((.logo.padding.right // 4) | tostring)] | join("|")' "$CONFIG_FILE" 2>/dev/null || printf '|||0|2|4')
 
   local self_bin="${0}"
   [ -x "$HOME/.local/bin/fastfetch-config" ] && self_bin="$HOME/.local/bin/fastfetch-config"
 
-  python3 - "$category" "$mode" "$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods" "$CONFIG_FILE" "$self_bin" "$ACTIVE_FX_FILE" "$_init_cols" << 'PYFXENGINE'
-import json, math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty
+  python3 - "$category" "$mode" "$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods" "$CONFIG_FILE" "$self_bin" "$ACTIVE_FX_FILE" "$_init_cols" "$tmp_logo_ansi" << 'PYFXENGINE'
+import json, math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty, unicodedata
 
 category = sys.argv[1]
 mode = sys.argv[2].lower()
 logo_file, info_raw_file, info_ansi_file, mods_file, cfg_file, self_bin, active_fx_file, init_cols_raw = sys.argv[3:11]
+logo_ansi_file = sys.argv[11] if len(sys.argv) > 11 else ""
 
 def load_lines(p):
     try:
@@ -7767,15 +8491,16 @@ def load_lines(p):
     except Exception:
         return []
 
-logo_lines = load_lines(logo_file)
-info_lines = load_lines(info_raw_file)
-info_ansi = load_lines(info_ansi_file)
+raw_logo_lines = load_lines(logo_file)
+raw_logo_ansi = load_lines(logo_ansi_file) if logo_ansi_file else []
+raw_info_lines = load_lines(info_raw_file)
+raw_info_ansi = load_lines(info_ansi_file)
 mod_names = [m.strip() for m in load_lines(mods_file) if m.strip()]
 
-if not logo_lines:
-    logo_lines = ["   /\\   ", "  /  \\  ", " / /\\ \\ ", "/_/  \\_\\"]
-if not info_lines:
-    info_lines = [
+if not raw_logo_lines:
+    raw_logo_lines = ["   /\\   ", "  /  \\  ", " / /\\ \\ ", "/_/  \\_\\"]
+if not raw_info_lines:
+    raw_info_lines = [
         "user@fastfetch",
         "--------------",
         "OS: Linux (fastfetch-config)",
@@ -7785,10 +8510,6 @@ if not info_lines:
         "Memory: 4.20 GiB / 32.00 GiB",
     ]
 
-logo_h = len(logo_lines)
-logo_w = max((len(l) for l in logo_lines), default=12)
-logo_w = max(18, min(44, logo_w))
-logo_grid = [l.ljust(logo_w)[:logo_w] for l in logo_lines]
 
 stop_flag = False
 resized_flag = False
@@ -7859,15 +8580,179 @@ def rgb_fg(r, g, b):
 def rgb_bg(r, g, b):
     return f"\x1b[48;2;{max(0,min(255,int(r)))};{max(0,min(255,int(g)))};{max(0,min(255,int(b)))}m"
 
-def format_info_line(txt, max_w, is_sel=False, ptr=""):
-    txt = txt[:max(8, max_w)]
+_ANSI16_RGB = {
+    30: (40, 44, 52), 31: (224, 92, 92), 32: (98, 210, 120), 33: (235, 195, 85),
+    34: (95, 165, 245), 35: (205, 120, 230), 36: (75, 215, 235), 37: (225, 230, 240),
+    90: (125, 132, 148), 91: (255, 115, 115), 92: (125, 245, 145), 93: (255, 225, 110),
+    94: (125, 195, 255), 95: (235, 150, 255), 96: (110, 245, 255), 97: (255, 255, 255),
+}
+
+def ansi256_to_rgb(idx):
+    idx = max(0, min(255, int(idx)))
+    if idx < 8:
+        return _ANSI16_RGB.get(30 + idx, (200, 200, 200))
+    if idx < 16:
+        return _ANSI16_RGB.get(90 + (idx - 8), (255, 255, 255))
+    if idx < 232:
+        n = idx - 16
+        r = n // 36
+        g = (n % 36) // 6
+        b = n % 6
+        steps = (0, 95, 135, 175, 215, 255)
+        return (steps[r], steps[g], steps[b])
+    v = 8 + (idx - 232) * 10
+    return (v, v, v)
+
+_CSI_RE = re.compile(r"\x1b\[([0-9;?]*)([A-Za-z])")
+_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+def parse_ansi_line(line, fallback_sgr=""):
+    clean = _OSC_RE.sub("", line.rstrip("\r\n"))
+    bold = False
+    dim = False
+    fg_seq = ""
+    bg_seq = ""
+    fg_rgb = None
+    bg_rgb = None
+    cells = []
+    pos = 0
+    n = len(clean)
+
+    def cur_sgr():
+        parts = []
+        if bold: parts.append("\x1b[1m")
+        if dim: parts.append("\x1b[2m")
+        if fg_seq: parts.append(fg_seq)
+        if bg_seq: parts.append(bg_seq)
+        return "".join(parts)
+
+    while pos < n:
+        ch = clean[pos]
+        if ch == "\x1b":
+            m = _CSI_RE.match(clean, pos)
+            if m:
+                params_s, cmd = m.group(1), m.group(2)
+                if cmd == "m":
+                    raw_p = [int(x) for x in params_s.split(";") if x.isdigit()] if params_s else [0]
+                    if not raw_p:
+                        raw_p = [0]
+                    i = 0
+                    while i < len(raw_p):
+                        p = raw_p[i]
+                        if p == 0:
+                            bold = dim = False
+                            fg_seq = bg_seq = ""
+                            fg_rgb = bg_rgb = None
+                        elif p == 1:
+                            bold = True
+                        elif p == 2:
+                            dim = True
+                        elif p == 22:
+                            bold = dim = False
+                        elif p == 39:
+                            fg_seq = ""; fg_rgb = None
+                        elif p == 49:
+                            bg_seq = ""; bg_rgb = None
+                        elif (30 <= p <= 37) or (90 <= p <= 97):
+                            fg_seq = f"\x1b[{p}m"
+                            fg_rgb = _ANSI16_RGB.get(p)
+                        elif (40 <= p <= 47) or (100 <= p <= 107):
+                            bg_seq = f"\x1b[{p}m"
+                            bg_rgb = _ANSI16_RGB.get(p - 10)
+                        elif p == 38 and i + 1 < len(raw_p):
+                            if raw_p[i + 1] == 5 and i + 2 < len(raw_p):
+                                idx = raw_p[i + 2]
+                                fg_seq = f"\x1b[38;5;{idx}m"
+                                fg_rgb = ansi256_to_rgb(idx)
+                                i += 2
+                            elif raw_p[i + 1] == 2 and i + 4 < len(raw_p):
+                                r, g, b = raw_p[i + 2], raw_p[i + 3], raw_p[i + 4]
+                                fg_seq = f"\x1b[38;2;{r};{g};{b}m"
+                                fg_rgb = (r, g, b)
+                                i += 4
+                        elif p == 48 and i + 1 < len(raw_p):
+                            if raw_p[i + 1] == 5 and i + 2 < len(raw_p):
+                                idx = raw_p[i + 2]
+                                bg_seq = f"\x1b[48;5;{idx}m"
+                                bg_rgb = ansi256_to_rgb(idx)
+                                i += 2
+                            elif raw_p[i + 1] == 2 and i + 4 < len(raw_p):
+                                r, g, b = raw_p[i + 2], raw_p[i + 3], raw_p[i + 4]
+                                bg_seq = f"\x1b[48;2;{r};{g};{b}m"
+                                bg_rgb = (r, g, b)
+                                i += 4
+                        i += 1
+                elif cmd == "C":
+                    cnt = int(params_s) if params_s.isdigit() else 1
+                    sgr_now = cur_sgr()
+                    cells.extend([(" ", sgr_now, bg_rgb)] * min(80, max(1, cnt)))
+                pos = m.end()
+                continue
+            pos += 1
+            continue
+        if ch == "\t":
+            sgr_now = cur_sgr()
+            cells.extend([(" ", sgr_now, bg_rgb)] * 4)
+            pos += 1
+            continue
+        if ord(ch) < 32:
+            pos += 1
+            continue
+        if (unicodedata.combining(ch) or ch in ("\ufe0e", "\ufe0f", "\u200d")) and cells:
+            pc, ps, pr = cells[-1]
+            cells[-1] = (pc + ch, ps, pr)
+            pos += 1
+            continue
+        sgr_now = cur_sgr()
+        if not sgr_now and ch != " " and fallback_sgr:
+            sgr_now = fallback_sgr
+        c_rgb = fg_rgb if (ch != " " and fg_rgb is not None) else (bg_rgb if bg_rgb is not None else fg_rgb)
+        cells.append((ch, sgr_now, c_rgb))
+        pos += 1
+    return cells
+
+def cells_to_ansi(cells, max_w=None, tint_sgr=None, bg_sgr=""):
+    if max_w is not None:
+        cells = cells[:max_w]
+    if not cells:
+        return ""
+    out = []
+    last_sgr = None
+    for ch, sgr, _rgb in cells:
+        eff_sgr = tint_sgr if (tint_sgr and ch != " ") else sgr
+        if eff_sgr != last_sgr:
+            out.append("\x1b[0m")
+            if bg_sgr:
+                out.append(bg_sgr)
+            if eff_sgr:
+                out.append(eff_sgr)
+            last_sgr = eff_sgr
+        elif bg_sgr and last_sgr is None:
+            out.append(bg_sgr)
+        out.append(ch)
+    out.append("\x1b[0m")
+    return "".join(out)
+
+def format_info_line(txt, max_w, is_sel=False, ptr="", row_idx=None):
     hl = "\x1b[48;5;236m" if is_sel else ""
+    mw = max(8, max_w)
+    use_idx = row_idx
+    if use_idx is None:
+        use_idx = _info_text_to_idx.get(txt)
+    if use_idx is not None and 0 <= use_idx < len(info_ansi_cells) and info_ansi_cells[use_idx]:
+        return ptr + cells_to_ansi(info_ansi_cells[use_idx], max_w=mw, bg_sgr=hl)
+    txt = txt[:mw]
     if ":" in txt:
         k_p, v_p = txt.split(":", 1)
         return f"{ptr}{hl}{key_c_ansi}{k_p}:\x1b[0m{hl}\x1b[1;37m{v_p}\x1b[0m"
     if txt.startswith("-") or txt.startswith("─") or txt.startswith("="):
         return f"{ptr}{hl}\x1b[2;36m{txt}\x1b[0m"
     return f"{ptr}{hl}{title_c_ansi}{txt}\x1b[0m"
+
+def render_logo_row(r, tint_sgr=None, bg_sgr=""):
+    if 0 <= r < len(logo_cells):
+        return cells_to_ansi(logo_cells[r], max_w=logo_w, tint_sgr=tint_sgr, bg_sgr=bg_sgr)
+    return (bg_sgr + (" " * logo_w) + "\x1b[0m") if bg_sgr else (" " * logo_w)
 
 clean_mode = (os.environ.get("FF_CLEAN_DISPLAY") == "1") or (category == "clean")
 body_top = 1 if clean_mode else 3
@@ -7957,10 +8842,59 @@ def parse_color_ansi(spec, fallback="\x1b[1;36m"):
     }
     return cmap.get(s, fallback)
 
-_col_parts = (init_cols_raw.split("|") + ["", "", ""])[:3]
+_col_parts = (init_cols_raw.split("|") + ["", "", "", "0", "2", "4"])[:6]
 logo_c1_ansi = parse_color_ansi(_col_parts[0], "\x1b[1;36m")
 key_c_ansi = parse_color_ansi(_col_parts[1], logo_c1_ansi)
 title_c_ansi = parse_color_ansi(_col_parts[2], "\x1b[1;32m")
+try:
+    logo_pad_top = max(0, min(6, int(_col_parts[3] or 0)))
+except Exception:
+    logo_pad_top = 0
+try:
+    logo_pad_left = max(1, min(12, int(_col_parts[4] or 2)))
+except Exception:
+    logo_pad_left = 2
+try:
+    logo_pad_right = max(2, min(12, int(_col_parts[5] or 4)))
+except Exception:
+    logo_pad_right = 4
+
+def build_logo_state(plain_fallback, ansi_lines):
+    term_c, _ = get_term_size()
+    max_lw = max(24, term_c - 26)
+    src = ansi_lines if ansi_lines else plain_fallback
+    parsed = [parse_ansi_line(l, logo_c1_ansi) for l in src]
+    plain = ["".join(c[0] for c in row) for row in parsed]
+    if not any(l.strip() for l in plain):
+        parsed = [parse_ansi_line(l, logo_c1_ansi) for l in plain_fallback]
+        plain = ["".join(c[0] for c in row) for row in parsed]
+    lh = len(plain)
+    lw = max((len(l) for l in plain), default=12)
+    lw = max(12, min(max_lw, lw))
+    grid = [l.ljust(lw)[:lw] for l in plain]
+    cells = []
+    for row in parsed:
+        r_cells = row[:lw]
+        if len(r_cells) < lw:
+            r_cells = r_cells + [(" ", "", None)] * (lw - len(r_cells))
+        cells.append(r_cells)
+    return plain, lh, lw, grid, cells
+
+def build_info_state(plain_lines, ansi_lines):
+    non_empty_ansi = [l for l in ansi_lines if "".join(c[0] for c in parse_ansi_line(l)).strip()]
+    if non_empty_ansi:
+        cells = [parse_ansi_line(l) for l in non_empty_ansi]
+        plain = ["".join(c[0] for c in row) for row in cells]
+    else:
+        plain = list(plain_lines)
+        cells = [[] for _ in plain]
+    idx_map = {}
+    for i, t in enumerate(plain):
+        idx_map.setdefault(t, i)
+    return plain, cells, idx_map
+
+logo_lines, logo_h, logo_w, logo_grid, logo_cells = build_logo_state(raw_logo_lines, raw_logo_ansi)
+info_lines, info_ansi_cells, _info_text_to_idx = build_info_state(raw_info_lines, raw_info_ansi)
 
 persist_fx_route = (not clean_mode) and ((category == "interact") or (os.environ.get("FF_FROM_ACTIVE_FX") == "1"))
 fx_prefs_file = os.path.join(os.path.dirname(cfg_file), ".fx_prefs.json")
@@ -8041,7 +8975,7 @@ def save_active_fx(fx_name):
         pass
 
 def reload_canvas_state(reload_logo=True, reload_info=True):
-    global info_lines, mod_names, logo_lines, logo_h, logo_w, logo_grid, logo_c1_ansi, key_c_ansi, title_c_ansi
+    global info_lines, info_ansi_cells, _info_text_to_idx, mod_names, logo_lines, logo_h, logo_w, logo_grid, logo_cells, logo_c1_ansi, key_c_ansi, title_c_ansi, logo_pad_top, logo_pad_left, logo_pad_right
     if reload_logo:
         try:
             dump = subprocess.check_output([self_bin, "_interact-dump"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
@@ -8049,24 +8983,28 @@ def reload_canvas_state(reload_logo=True, reload_info=True):
                 head_part, mod_part = dump.split("__FF_MODS__", 1)
                 head_lines = [l.rstrip("\r") for l in head_part.splitlines()]
                 if head_lines and head_lines[0].startswith("COLORS\t"):
-                    cp = (head_lines[0].split("\t") + ["", "", "", ""])[1:4]
+                    cp = (head_lines[0].split("\t") + ["", "", "", "0", "2", "4"])[1:7]
                     logo_c1_ansi = parse_color_ansi(cp[0], "\x1b[1;36m")
                     key_c_ansi = parse_color_ansi(cp[1], logo_c1_ansi)
                     title_c_ansi = parse_color_ansi(cp[2], "\x1b[1;32m")
+                    try: logo_pad_top = max(0, min(6, int(cp[3] or 0)))
+                    except Exception: pass
+                    try: logo_pad_left = max(1, min(12, int(cp[4] or 2)))
+                    except Exception: pass
+                    try: logo_pad_right = max(2, min(12, int(cp[5] or 4)))
+                    except Exception: pass
                     head_lines = head_lines[1:]
                 if head_lines:
-                    logo_lines = head_lines
-                    logo_h = len(logo_lines)
-                    logo_w = max(18, min(44, max((len(l) for l in logo_lines), default=12)))
-                    logo_grid = [l.ljust(logo_w)[:logo_w] for l in logo_lines]
+                    logo_lines, logo_h, logo_w, logo_grid, logo_cells = build_logo_state(head_lines, head_lines)
                 mod_names = [m.strip() for m in mod_part.splitlines() if m.strip()]
         except Exception:
             pass
     if reload_info:
         try:
-            out = subprocess.check_output(["fastfetch", "--config", cfg_file, "--logo", "none", "--pipe"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
-            raw = [re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).rstrip("\r") for l in out.splitlines() if l.strip()]
-            info_lines = raw
+            out = subprocess.check_output(["fastfetch", "--config", cfg_file, "--logo", "none", "--pipe", "false"], stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
+            ansi_out = [l.rstrip("\r") for l in out.splitlines()]
+            raw = [re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).rstrip("\r") for l in ansi_out if re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", l).strip()]
+            info_lines, info_ansi_cells, _info_text_to_idx = build_info_state(raw, ansi_out)
         except Exception:
             pass
 
@@ -8111,7 +9049,8 @@ def run_hand_fx():
     crunch_particles = []
     shake_t = 0.0
     auto_timer = time.monotonic() + 0.6
-    info_col = logo_w + 6
+    gap_spaces = " " * max(2, logo_pad_right)
+    info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
 
     def persist_hand():
         fx_prefs["hand_auto"] = auto_mode
@@ -8121,8 +9060,8 @@ def run_hand_fx():
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = logo_w + 6
-        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
+        gap_spaces = " " * max(2, logo_pad_right)
+        info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8238,9 +9177,9 @@ def run_hand_fx():
         max_avail = (rows - 1) if clean_mode else (rows - 4)
         max_h = min(max_avail, max(logo_h, len(info_lines)) + (0 if clean_mode else 2))
         for r in range(max_h):
-            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            l_col = "\x1b[1;31m" if hand_state == "CRUNCHING" else logo_c1_ansi
-            line_buf = f"  {l_col}{l_str}\x1b[0m{gap_spaces}"
+            l_col = "\x1b[1;31m" if hand_state == "CRUNCHING" else None
+            l_rendered = render_logo_row(r, tint_sgr=l_col)
+            line_buf = (" " * logo_pad_left) + l_rendered + gap_spaces
             if r < len(info_lines):
                 is_sel = (not clean_mode) and (r == target_row)
                 ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
@@ -8251,12 +9190,12 @@ def run_hand_fx():
                         ghost = "░" * min(28, max(8, len(info_lines[r])))
                         line_buf += f"{ptr}\x1b[2;31m[SNATCHED BY LOGO] {ghost}\x1b[0m"
                 else:
-                    line_buf += format_info_line(info_lines[r], cols - info_col - 4, is_sel, ptr)
+                    line_buf += format_info_line(info_lines[r], cols - info_col - 4, is_sel, ptr, row_idx=r)
             out.append(line_buf + "\x1b[K\r\n")
 
         active_r = grabbed_idx if hand_state != "IDLE" else target_row
         hy = body_top + max(0, min(max_avail - 1, active_r))
-        arm_start = max(4, logo_w - 2)
+        arm_start = max(4, logo_pad_left + logo_w - 2)
         hx = int(hand_x)
         if hand_state == "IDLE":
             out.append(f"\x1b[{hy};{arm_start}H\x1b[1;33m═══╣🖐\x1b[0m")
@@ -8293,15 +9232,28 @@ def run_hand_fx():
 # ── MODE 2: INTERACTIVE 3D EXTRUDED LOGO (`ff 3d` / `ff fx 3d`) ──
 def run_3d_fx():
     clear_mode_screen()
-    pts_2d = []
-    cy = logo_h / 2.0
-    cx = logo_w / 2.0
-    for r, line in enumerate(logo_grid):
-        for c, ch in enumerate(line):
+    pts_raw = []
+    min_c, max_c, min_r, max_r = logo_w, 0, logo_h, 0
+    for r, row_cells in enumerate(logo_cells):
+        for c, (ch, _sgr, c_rgb) in enumerate(row_cells):
             if ch != " ":
-                pts_2d.append(((c - cx) * 0.55, (r - cy), ch))
+                pts_raw.append((c, r, ch, c_rgb or (90, 215, 245)))
+                if c < min_c: min_c = c
+                if c > max_c: max_c = c
+                if r < min_r: min_r = r
+                if r > max_r: max_r = r
+    if not pts_raw:
+        pts_raw = [(0, 0, "#", (90, 215, 245))]
+        min_c = max_c = min_r = max_r = 0
 
-    shader_names = ["Voxel Depth (█▓▒░)", "Rainbow 3D Chrome", "Cyber Hologram", "Extruded ASCII"]
+    span_c = max(2.0, (max_c - min_c + 1) * 0.5)
+    span_r = max(2.0, float(max_r - min_r + 1))
+    mid_c = (min_c + max_c) / 2.0
+    mid_r = (min_r + max_r) / 2.0
+    norm_r = 10.0 / max(1.0, max(span_c * 0.5, span_r * 0.5))
+    pts_2d = [((c - mid_c) * 0.5 * norm_r, (r - mid_r) * norm_r, ch, c_rgb) for c, r, ch, c_rgb in pts_raw]
+
+    shader_names = ["True-Color 3D", "Voxel Depth (█▓▒░)", "Rainbow 3D Chrome", "Cyber Hologram", "Extruded ASCII"]
     yaw = float(fx_prefs.get("3d_yaw", 0.0))
     pitch = float(fx_prefs.get("3d_pitch", 0.15))
     auto_spin = bool(fx_prefs.get("3d_auto_spin", True))
@@ -8324,10 +9276,10 @@ def run_3d_fx():
         t0 = time.monotonic()
         cols, rows = get_term_size()
         max_avail = (rows - 1) if clean_mode else (rows - 4)
-        box_w = min(46, max(28, logo_w + 8))
+        box_w = min(max(30, cols - 26), max(34, logo_w + 10))
         box_h = min(max_avail, max(18, logo_h + 4))
-        info_col = box_w + 5
-        gap_spaces = "   "
+        info_col = box_w + max(4, logo_pad_right + 1)
+        gap_spaces = " " * max(2, logo_pad_right)
 
         for ev in poll_inputs():
             if ev[0] == "KEY":
@@ -8381,7 +9333,7 @@ def run_3d_fx():
 
         if auto_spin:
             yaw += 0.065
-            pitch = math.sin(t0 * 0.9) * 0.28
+            pitch = math.sin(t0 * 0.9) * 0.25
 
         cos_y, sin_y = math.cos(yaw), math.sin(yaw)
         cos_x, sin_x = math.cos(pitch), math.sin(pitch)
@@ -8391,41 +9343,47 @@ def run_3d_fx():
 
         half_w = box_w / 2.0
         half_h = box_h / 2.0
+        fit_s = min((box_w - 4) / 46.0, (box_h - 3) / 23.0)
         shades = "·░▒▓█"
 
         for z_idx in range(depth_layers):
-            z0 = (z_idx - (depth_layers - 1) / 2.0) * 0.75
-            is_front_or_back = (z_idx == 0 or z_idx == depth_layers - 1)
-            for x0, y0, ch in pts_2d:
+            z0 = (z_idx - (depth_layers - 1) / 2.0) * (3.2 / max(1, depth_layers - 1))
+            is_front = (z_idx == depth_layers - 1)
+            is_edge = (z_idx == 0 or is_front)
+            for x0, y0, ch, (cr, cg, cb) in pts_2d:
                 rx = x0 * cos_y + z0 * sin_y
                 rz = -x0 * sin_y + z0 * cos_y
                 ry = y0 * cos_x - rz * sin_x
                 rz2 = y0 * sin_x + rz * cos_x
-                fov = 26.0
-                persp = (fov / max(6.0, fov - rz2)) * zoom
-                sx = int(half_w + rx * persp * 1.85)
-                sy = int(half_h + ry * persp)
+                fov = 34.0
+                persp = (fov / max(8.0, fov - rz2)) * fit_s * zoom
+                sx = int(round(half_w + rx * persp * 2.0))
+                sy = int(round(half_h + ry * persp))
                 if 0 <= sx < box_w and 0 <= sy < box_h and rz2 > zbuf[sy][sx]:
                     zbuf[sy][sx] = rz2
-                    lum = max(0.0, min(1.0, (rz2 + 6.0) / 12.0))
-                    if is_front_or_back:
-                        lum = min(1.0, lum + 0.22)
+                    lum = max(0.0, min(1.0, (rz2 + 10.0) / 20.0))
+                    if is_edge:
+                        lum = min(1.0, lum + 0.18)
                     if shader_mode == 0:
+                        lit = 0.42 + 0.68 * lum
+                        cbuf[sy][sx] = ch if is_edge else ("▓" if lum > 0.55 else "▒")
+                        colbuf[sy][sx] = rgb_fg(min(255, cr * lit), min(255, cg * lit), min(255, cb * lit))
+                    elif shader_mode == 1:
                         s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
                         cbuf[sy][sx] = s_ch
                         colbuf[sy][sx] = rgb_fg(40 + 180 * lum, 140 + 115 * lum, 200 + 55 * lum)
-                    elif shader_mode == 1:
+                    elif shader_mode == 2:
                         s_ch = shades[min(len(shades) - 1, int(lum * len(shades)))]
                         hue = (t0 * 0.25 + (sx + sy) * 0.03) % 1.0
                         r_c, g_c, b_c = hsv_to_rgb(hue, 0.85, 0.35 + 0.65 * lum)
                         cbuf[sy][sx] = s_ch
                         colbuf[sy][sx] = rgb_fg(r_c, g_c, b_c)
-                    elif shader_mode == 2:
+                    elif shader_mode == 3:
                         scan = 1.0 if (sy + int(t0 * 15)) % 3 != 0 else 0.55
-                        cbuf[sy][sx] = "▓" if is_front_or_back else "░"
+                        cbuf[sy][sx] = "▓" if is_edge else "░"
                         colbuf[sy][sx] = rgb_fg(20 * scan, 255 * lum * scan, 180 * lum * scan)
                     else:
-                        cbuf[sy][sx] = ch if is_front_or_back else "▒"
+                        cbuf[sy][sx] = ch if is_edge else "▒"
                         colbuf[sy][sx] = rgb_fg(70 + 185 * lum, 170 + 85 * lum, 255)
 
         out = ["\x1b[?2026h\x1b[H"]
@@ -8446,7 +9404,7 @@ def run_3d_fx():
                 row_chars.append(" " * box_w)
             line_str = " " + "".join(row_chars) + gap_spaces
             if r < len(info_lines):
-                line_str += format_info_line(info_lines[r], cols - info_col - 2)
+                line_str += format_info_line(info_lines[r], cols - info_col - 2, row_idx=r)
             out.append(line_str + "\x1b[K\r\n")
 
         footer = "\x1b[48;5;235m\x1b[1;36m [Drag/Arrows]\x1b[0m\x1b[48;5;235m Spin  \x1b[1;33m[+/-]\x1b[0m\x1b[48;5;235m Zoom  \x1b[1;32m[c]\x1b[0m\x1b[48;5;235m Shader  \x1b[1;35m[d]\x1b[0m\x1b[48;5;235m Depth  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;33m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit"
@@ -8461,18 +9419,19 @@ def run_3d_fx():
 def run_chomp_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
-    info_col = logo_w + 5
+    gap_spaces = " " * max(2, logo_pad_right)
+    info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
     eaten = [set() for _ in range(len(info_lines))]
     pac_row = min(max(0, len(info_lines) - 1), max(0, int(fx_prefs.get("chomp_row", min(2, max(0, len(info_lines) - 1))))))
-    pac_x = float(logo_w + 1)
+    pac_x = float(logo_pad_left + logo_w + 1)
     bytes_eaten = 0
     crumbs = []
 
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = logo_w + 5
-        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
+        gap_spaces = " " * max(2, logo_pad_right)
+        info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8528,15 +9487,16 @@ def run_chomp_fx():
         max_avail = (rows - 1) if clean_mode else (rows - 4)
         max_h = min(max_avail, max(logo_h, len(info_lines)))
         for r in range(max_h):
-            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            row_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
+            row_buf = (" " * logo_pad_left) + render_logo_row(r) + gap_spaces
             if r < len(info_lines):
                 chars = []
+                row_c = info_ansi_cells[r] if r < len(info_ansi_cells) else []
                 for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
                     if idx in eaten[r]:
                         chars.append("\x1b[2;33m·\x1b[0m" if idx % 3 == 0 else " ")
                     else:
-                        chars.append(f"\x1b[1;37m{ch}\x1b[0m")
+                        sc = row_c[idx][1] if idx < len(row_c) and row_c[idx][1] else "\x1b[1;37m"
+                        chars.append(f"{sc}{ch}\x1b[0m")
                 row_buf += "".join(chars)
             out.append(row_buf + "\x1b[K\r\n")
 
@@ -8564,7 +9524,8 @@ def run_chomp_fx():
 def run_laser_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
-    info_col = logo_w + 5
+    gap_spaces = " " * max(2, logo_pad_right)
+    info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
     aim_row = min(max(0, len(info_lines) - 1), max(0, int(fx_prefs.get("laser_row", min(2, max(0, len(info_lines) - 1))))))
     firing = bool(fx_prefs.get("laser_firing", True))
     heat_map = {}
@@ -8573,8 +9534,8 @@ def run_laser_fx():
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = logo_w + 5
-        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
+        gap_spaces = " " * max(2, logo_pad_right)
+        info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8635,10 +9596,10 @@ def run_laser_fx():
         max_avail = (rows - 1) if clean_mode else (rows - 4)
         max_h = min(max_avail, max(logo_h, len(info_lines)))
         for r in range(max_h):
-            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            row_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
+            row_buf = (" " * logo_pad_left) + render_logo_row(r) + gap_spaces
             if r < len(info_lines):
                 chars = []
+                row_c = info_ansi_cells[r] if r < len(info_ansi_cells) else []
                 for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
                     h = heat_map.get((r, idx), 0.0)
                     if h >= 1.5:
@@ -8648,11 +9609,12 @@ def run_laser_fx():
                     elif h > 0.2:
                         chars.append(f"\x1b[1;33m{ch}\x1b[0m")
                     else:
-                        chars.append(f"\x1b[1;37m{ch}\x1b[0m")
+                        sc = row_c[idx][1] if idx < len(row_c) and row_c[idx][1] else "\x1b[1;37m"
+                        chars.append(f"{sc}{ch}\x1b[0m")
                 row_buf += "".join(chars)
             out.append(row_buf + "\x1b[K\r\n")
 
-        origin_x = max(4, logo_w // 2 + 2)
+        origin_x = max(4, logo_pad_left + logo_w // 2 + 1)
         target_y = body_top + aim_row
         y_max = rows if clean_mode else (rows - 1)
         if firing and body_top <= target_y <= y_max and beam_end_x > origin_x:
@@ -8677,17 +9639,22 @@ def run_laser_fx():
 def run_gravity_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
-    info_col = logo_w + 5
+    info_col = logo_pad_left + logo_w + max(2, logo_pad_right) + 1
     particles = []
     # Each particle: [x, y, vx, vy, ch, col, home_x, home_y, delay, settled]
     for r, line in enumerate(logo_grid):
+        r_cells = logo_cells[r] if r < len(logo_cells) else []
         for c, ch in enumerate(line):
             if ch != " ":
-                particles.append([float(2 + c), float(body_top + r), 0.0, 0.0, ch, logo_c1_ansi, float(2 + c), float(body_top + r), (logo_h - r) * 0.025 + random.uniform(0.0, 0.15), False])
+                pcol = r_cells[c][1] if c < len(r_cells) and r_cells[c][1] else logo_c1_ansi
+                hx = float(logo_pad_left + 1 + c)
+                hy = float(body_top + r)
+                particles.append([hx, hy, 0.0, 0.0, ch, pcol, hx, hy, (logo_h - r) * 0.025 + random.uniform(0.0, 0.15), False])
     for r, line in enumerate(info_lines):
+        row_c = info_ansi_cells[r] if r < len(info_ansi_cells) else []
         for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
             if ch != " ":
-                col = key_c_ansi if c < line.find(":") + 1 else "\x1b[1;37m"
+                col = row_c[c][1] if c < len(row_c) and row_c[c][1] else (key_c_ansi if c < line.find(":") + 1 else "\x1b[1;37m")
                 particles.append([float(info_col + c), float(body_top + r), 0.0, 0.0, ch, col, float(info_col + c), float(body_top + r), (len(info_lines) - r) * 0.03 + random.uniform(0.02, 0.25), False])
 
     start_t = time.monotonic()
@@ -8856,16 +9823,22 @@ def run_gravity_fx():
 def run_vortex_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
-    info_col = logo_w + 5
+    info_col = logo_pad_left + logo_w + max(2, logo_pad_right) + 1
     pts = []
     for r, line in enumerate(logo_grid):
+        r_cells = logo_cells[r] if r < len(logo_cells) else []
         for c, ch in enumerate(line):
             if ch != " ":
-                pts.append([float(2 + c), float(body_top + r), ch, 0, float(2 + c), float(body_top + r)])
+                pcol = r_cells[c][1] if c < len(r_cells) and r_cells[c][1] else logo_c1_ansi
+                hx = float(logo_pad_left + 1 + c)
+                hy = float(body_top + r)
+                pts.append([hx, hy, ch, pcol, hx, hy])
     for r, line in enumerate(info_lines):
+        row_c = info_ansi_cells[r] if r < len(info_ansi_cells) else []
         for c, ch in enumerate(line[:max(10, cols - info_col - 2)]):
             if ch != " ":
-                pts.append([float(info_col + c), float(body_top + r), ch, 1, float(info_col + c), float(body_top + r)])
+                pcol = row_c[c][1] if c < len(row_c) and row_c[c][1] else (key_c_ansi if c < line.find(":") + 1 else "\x1b[1;37m")
+                pts.append([float(info_col + c), float(body_top + r), ch, pcol, float(info_col + c), float(body_top + r)])
 
     cx = cols * max(0.05, min(0.95, float(fx_prefs.get("vortex_cx_rel", 0.5))))
     cy = rows * max(0.15, min(0.9, float(fx_prefs.get("vortex_cy_rel", 0.5))))
@@ -8921,9 +9894,12 @@ def run_vortex_fx():
                 p[1] = cy + (math.sin(ang) * rad) * 0.5
             gx, gy = int(round(p[0])), int(round(p[1]))
             if 1 <= gx < cols - 1 and body_top <= gy <= y_max:
-                hue = (math.atan2(gy - cy, gx - cx) / (2 * math.pi) + t0 * 0.3) % 1.0
-                rc, gc, bc = hsv_to_rgb(hue, 0.85, 1.0)
-                grid[(gx, gy)] = (rgb_fg(rc, gc, bc), p[2])
+                if rewinding and abs(p[0] - p[4]) < 4.0 and abs(p[1] - p[5]) < 2.0:
+                    grid[(gx, gy)] = (p[3], p[2])
+                else:
+                    hue = (math.atan2(gy - cy, gx - cx) / (2 * math.pi) + t0 * 0.3) % 1.0
+                    rc, gc, bc = hsv_to_rgb(hue, 0.85, 1.0)
+                    grid[(gx, gy)] = (rgb_fg(rc, gc, bc), p[2])
 
         out = ["\x1b[?2026h\x1b[2J\x1b[H"]
         if not clean_mode:
@@ -8943,7 +9919,8 @@ def run_vortex_fx():
 def run_fireworks_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
-    info_col = logo_w + 5
+    gap_spaces = " " * max(2, logo_pad_right)
+    info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
     rockets = []
     sparks = []
     next_launch = time.monotonic()
@@ -8959,8 +9936,8 @@ def run_fireworks_fx():
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = logo_w + 5
-        gap_spaces = " " * max(2, info_col - (2 + logo_w) - 1)
+        gap_spaces = " " * max(2, logo_pad_right)
+        info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -8989,10 +9966,9 @@ def run_fireworks_fx():
         max_avail = (rows - 1) if clean_mode else (rows - 4)
         max_h = min(max_avail, max(logo_h, len(info_lines)))
         for r in range(max_h):
-            l_str = logo_grid[r] if r < logo_h else (" " * logo_w)
-            line_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m{gap_spaces}"
+            line_buf = (" " * logo_pad_left) + render_logo_row(r) + gap_spaces
             if r < len(info_lines):
-                line_buf += format_info_line(info_lines[r], cols - info_col - 2)
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2, row_idx=r)
             out.append(line_buf + "\x1b[K\r\n")
 
         y_max = rows if clean_mode else (rows - 1)
@@ -9022,11 +9998,139 @@ def run_fireworks_fx():
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
+# ── MODE 5D: LIVE SYSTEM TELEMETRY PULSE (`ff pulse` / `ff fx pulse`) ──
+def read_pulse_metrics(prev_stat):
+    cpu_pct = 0.0
+    cur_stat = prev_stat
+    try:
+        with open("/proc/stat", "r", encoding="utf-8", errors="ignore") as f:
+            parts = f.readline().split()
+            if parts and parts[0] == "cpu":
+                vals = [int(x) for x in parts[1:8]]
+                tot = sum(vals)
+                idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+                if prev_stat is not None:
+                    dt = max(1, tot - prev_stat[0])
+                    di = max(0, idle - prev_stat[1])
+                    cpu_pct = max(0.0, min(100.0, (1.0 - di / float(dt)) * 100.0))
+                cur_stat = (tot, idle)
+    except Exception:
+        pass
+    mem_pct, mem_used, mem_tot = 0.0, 0.0, 0.0
+    try:
+        info = {}
+        with open("/proc/meminfo", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    num = v.strip().split()[0]
+                    if num.isdigit():
+                        info[k] = int(num)
+        mtot = info.get("MemTotal", 0)
+        mavail = info.get("MemAvailable", info.get("MemFree", 0) + info.get("Buffers", 0) + info.get("Cached", 0))
+        if mtot > 0:
+            mused = max(0, mtot - mavail)
+            mem_pct = (mused / float(mtot)) * 100.0
+            mem_used = mused / 1048576.0
+            mem_tot = mtot / 1048576.0
+    except Exception:
+        pass
+    load_s = "0.00 0.00 0.00"
+    try:
+        l1, l5, l15 = os.getloadavg()
+        load_s = f"{l1:.2f} {l5:.2f} {l15:.2f}"
+    except Exception:
+        pass
+    return cpu_pct, mem_pct, mem_used, mem_tot, load_s, cur_stat
+
+def run_pulse_fx():
+    clear_mode_screen()
+    style_names = ["Spectrum Bars", "Neon Pulse Logo", "Compact Meters"]
+    style_mode = int(fx_prefs.get("pulse_style", 0)) % len(style_names)
+    prev_stat = None
+    cpu_pct, mem_pct, mem_used, mem_tot, load_s, prev_stat = read_pulse_metrics(prev_stat)
+    cpu_hist = [cpu_pct] * 20
+    last_sample = 0.0
+    sparks = "▁▂▃▄▅▆▇█"
+
+    def make_bar(pct, width):
+        w = max(8, width)
+        fill = int(round((max(0.0, min(100.0, pct)) / 100.0) * w))
+        parts = []
+        for idx in range(w):
+            ratio = idx / float(max(1, w - 1))
+            if idx < fill:
+                hue = max(0.0, min(0.36, 0.36 * (1.0 - ratio)))
+                rc, gc, bc = hsv_to_rgb(hue, 0.9, 1.0)
+                parts.append(f"{rgb_fg(rc, gc, bc)}█")
+            else:
+                parts.append("\x1b[38;2;55;60;72m░")
+        return "".join(parts) + "\x1b[0m"
+
+    while not stop_flag:
+        t0 = time.monotonic()
+        cols, rows = get_term_size()
+        gap_spaces = " " * max(2, logo_pad_right)
+        info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
+        for ev in poll_inputs():
+            if ev[0] == "KEY":
+                k = ev[1]
+                if k in ("q", "Q", "ESC", "QUIT") or (clean_mode and k == "ENTER"):
+                    return None
+                elif k == "TAB" and not clean_mode:
+                    return "__NEXT__"
+                elif k in ("i", "I") and not clean_mode:
+                    return "__SANDBOX__"
+                elif k in ("a", "A", "m", "M", " "):
+                    style_mode = (style_mode + 1) % len(style_names)
+                    fx_prefs["pulse_style"] = style_mode; save_fx_prefs()
+                elif k in ("r", "R"):
+                    cpu_hist = [0.0] * 20
+                    last_sample = 0.0
+
+        if t0 - last_sample >= 0.25:
+            last_sample = t0
+            cpu_pct, mem_pct, mem_used, mem_tot, load_s, prev_stat = read_pulse_metrics(prev_stat)
+            cpu_hist = (cpu_hist + [cpu_pct])[-24:]
+
+        out = ["\x1b[?2026h\x1b[H"]
+        if not clean_mode:
+            out.append(f" \x1b[1;32mFASTFETCH LIVE PULSE MONITOR\x1b[0m  \x1b[2m|  Style: \x1b[1;36m{style_names[style_mode]}\x1b[0m  \x1b[2m|  CPU: \x1b[1;33m{cpu_pct:4.1f}%\x1b[0m  \x1b[2m|  RAM: \x1b[1;35m{mem_pct:4.1f}%\x1b[0m\x1b[K\r\n")
+            out.append("\x1b[32m" + ("─" * min(cols - 1, 94)) + "\x1b[0m\x1b[K\r\n")
+
+        max_avail = (rows - 1) if clean_mode else (rows - 4)
+        extra_rows = 2 if style_mode == 2 else 3
+        body_h = min(max(1, max_avail - extra_rows), max(logo_h, len(info_lines)))
+        pulse_hue = (max(0.0, 0.55 - (cpu_pct / 100.0) * 0.45) + math.sin(t0 * 3.0) * 0.04) % 1.0
+        pr, pg, pb = hsv_to_rgb(pulse_hue, 0.85, 0.95)
+        pulse_sgr = f"\x1b[1m{rgb_fg(pr, pg, pb)}" if style_mode == 1 else None
+
+        for r in range(body_h):
+            line_buf = (" " * logo_pad_left) + render_logo_row(r, tint_sgr=pulse_sgr) + gap_spaces
+            if r < len(info_lines):
+                line_buf += format_info_line(info_lines[r], cols - info_col - 2, row_idx=r)
+            out.append(line_buf + "\x1b[K\r\n")
+
+        sp_str = "".join(sparks[min(7, max(0, int((v / 100.0) * 7.9)))] for v in cpu_hist[-20:])
+        bar_w = min(28, max(10, cols - 48))
+        if style_mode == 2:
+            out.append(f"  \x1b[1;36mCPU\x1b[0m {cpu_pct:4.1f}% {make_bar(cpu_pct, min(16, bar_w))}  \x1b[1;35mRAM\x1b[0m {mem_used:.1f}/{mem_tot:.1f}G ({mem_pct:4.1f}%)  \x1b[1;33mLoad\x1b[0m {load_s}\x1b[K\r\n")
+            out.append(f"  \x1b[2mHistory:\x1b[0m \x1b[1;32m{sp_str}\x1b[0m\x1b[K\r\n")
+        else:
+            out.append("  \x1b[2m" + ("─" * min(cols - 6, 66)) + "\x1b[0m\x1b[K\r\n")
+            out.append(f"  \x1b[1;36mCPU \x1b[0m {make_bar(cpu_pct, bar_w)} \x1b[1;33m{cpu_pct:5.1f}%\x1b[0m  \x1b[1;32m{sp_str}\x1b[0m\x1b[K\r\n")
+            out.append(f"  \x1b[1;35mRAM \x1b[0m {make_bar(mem_pct, bar_w)} \x1b[1;37m{mem_used:4.1f}/{mem_tot:.1f}G\x1b[0m  \x1b[2mLoad:\x1b[0m \x1b[1;36m{load_s}\x1b[0m\x1b[K\r\n")
+
+        footer = "\x1b[48;5;235m\x1b[1;32m [a/Space]\x1b[0m\x1b[48;5;235m Style  \x1b[1;33m[r]\x1b[0m\x1b[48;5;235m Reset  \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235m NextFX  \x1b[1;35m[i]\x1b[0m\x1b[48;5;235m Canvas  \x1b[1;31m[q/Esc]\x1b[0m\x1b[48;5;235m Quit"
+        finish_frame(out, body_h + extra_rows, rows, footer)
+        time.sleep(0.05)
+
 # ── MODE 6: MULTI-SHADER ENGINE (MATRIX / RAINBOW / GLITCH / WAVE / FIRE) ──
 def run_shader_fx(kind):
     clear_mode_screen()
     cols, rows = get_term_size()
-    info_col = logo_w + 5
+    gap_spaces = " " * max(2, logo_pad_right)
+    info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
     shader_modes = ["matrix", "rainbow", "glitch", "fire", "wave"]
     if kind not in shader_modes:
         kind = "matrix"
@@ -9038,7 +10142,8 @@ def run_shader_fx(kind):
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = logo_w + 5
+        gap_spaces = " " * max(2, logo_pad_right)
+        info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -9082,22 +10187,24 @@ def run_shader_fx(kind):
         for r in range(max_h):
             l_part = logo_grid[r] if r < logo_h else (" " * logo_w)
             i_part = info_lines[r] if r < len(info_lines) else ""
-            raw_line = ("  " + l_part).ljust(info_col) + i_part
-            raw_line = raw_line[:cols - 2]
+            raw_line = ((" " * logo_pad_left) + l_part + gap_spaces + i_part)[:cols - 2]
+            l_cells_r = logo_cells[r] if r < len(logo_cells) else []
+            i_cells_r = info_ansi_cells[r] if r < len(info_ansi_cells) else []
 
+            shift_x = 0
             if kind == "wave":
-                shift = int(round(math.sin(t0 * 5.0 + r * 0.45) * 3.0))
-                if shift > 0:
-                    raw_line = (" " * shift) + raw_line
-                elif shift < 0:
-                    raw_line = raw_line[min(len(raw_line), -shift):]
-
-            if kind == "glitch" and random.random() < 0.18:
+                shift_x = int(round(math.sin(t0 * 5.0 + r * 0.45) * 3.0))
+                if shift_x > 0:
+                    raw_line = (" " * shift_x) + raw_line
+                elif shift_x < 0:
+                    raw_line = raw_line[min(len(raw_line), -shift_x):]
+            elif kind == "glitch" and random.random() < 0.18:
                 slice_shift = random.choice([-4, -2, 2, 4])
+                shift_x = slice_shift
                 if slice_shift > 0:
                     raw_line = (" " * slice_shift) + raw_line
                 else:
-                    raw_line = raw_line[-slice_shift:]
+                    raw_line = raw_line[min(len(raw_line), -slice_shift):]
 
             rendered = []
             for c, ch in enumerate(raw_line):
@@ -9140,10 +10247,18 @@ def run_shader_fx(kind):
                         rendered.append(" ")
                     elif random.random() < 0.04:
                         rendered.append(f"\x1b[1;35m{random.choice(glyphs)}\x1b[0m")
+                    elif random.random() < 0.08:
+                        col = "\x1b[1;31m" if (c % 2 == 0) else "\x1b[1;36m"
+                        rendered.append(f"{col}{ch}\x1b[0m")
                     else:
-                        col = "\x1b[1;36m" if c < info_col else "\x1b[1;37m"
-                        if random.random() < 0.08:
-                            col = "\x1b[1;31m" if (c % 2 == 0) else "\x1b[1;36m"
+                        orig_c = c - shift_x
+                        info_off = (info_col - 1)
+                        if logo_pad_left <= orig_c < logo_pad_left + logo_w and (orig_c - logo_pad_left) < len(l_cells_r):
+                            col = l_cells_r[orig_c - logo_pad_left][1] or logo_c1_ansi
+                        elif orig_c >= info_off and (orig_c - info_off) < len(i_cells_r):
+                            col = i_cells_r[orig_c - info_off][1] or "\x1b[1;37m"
+                        else:
+                            col = logo_c1_ansi if orig_c < info_off else "\x1b[1;37m"
                         rendered.append(f"{col}{ch}\x1b[0m")
             out.append("".join(rendered) + "\x1b[K\r\n")
 
@@ -9286,9 +10401,11 @@ def run_snake_game():
                 else:
                     r_wall = "\x1b[1;35m·\x1b[0m" if unbounded else "\x1b[1;36m║\x1b[0m"
                     wm = []
+                    r_cells = logo_cells[r - 1] if (r - 1) < len(logo_cells) else []
                     for c_i in range(1, bw - 1):
                         if r - 1 < logo_h and c_i - 1 < len(logo_grid[r - 1]) and logo_grid[r - 1][c_i - 1] != " ":
-                            wm.append(f"\x1b[2;36m{logo_grid[r - 1][c_i - 1]}\x1b[0m")
+                            wcol = r_cells[c_i - 1][1] if (c_i - 1) < len(r_cells) and r_cells[c_i - 1][1] else "\x1b[2;36m"
+                            wm.append(f"\x1b[2m{wcol}{logo_grid[r - 1][c_i - 1]}\x1b[0m")
                         else:
                             wm.append("\x1b[2;30m·\x1b[0m" if (r + c_i) % 2 == 0 else " ")
                     line_buf = f"  \x1b[1;36m║\x1b[0m" + "".join(wm) + r_wall
@@ -9297,11 +10414,12 @@ def run_snake_game():
             line_buf += gap_spaces
             if r < len(info_lines):
                 chars = []
+                row_c = info_ansi_cells[r] if r < len(info_ansi_cells) else []
                 for idx, ch in enumerate(info_lines[r][:max(10, cols - info_col - 2)]):
                     if (r, idx) in eaten_specs:
                         chars.append("\x1b[2;32m·\x1b[0m")
                     else:
-                        col = "\x1b[1;36m" if idx <= info_lines[r].find(":") else "\x1b[1;37m"
+                        col = row_c[idx][1] if idx < len(row_c) and row_c[idx][1] else ("\x1b[1;36m" if idx <= info_lines[r].find(":") else "\x1b[1;37m")
                         chars.append(f"{col}{ch}\x1b[0m")
                 line_buf += "".join(chars)
             out.append(line_buf + "\x1b[K\r\n")
@@ -10803,14 +11921,14 @@ def run_interact_sandbox():
             reload_canvas_state(reload_logo=True, reload_info=True)
             sel = min(sel, max(0, len(info_lines) - 1))
             fx_prefs["canvas_sel"] = sel; save_fx_prefs()
-            spawn_sparks(logo_w + 10, 3 + sel)
+            spawn_sparks(logo_pad_left + logo_w + 6, body_top + sel)
         clear_mode_screen()
 
     while not stop_flag:
         t0 = time.monotonic()
         cols, rows = get_term_size()
-        info_col = logo_w + 6
-        gap_spaces = " " * max(1, info_col - logo_w - 2)
+        gap_spaces = " " * max(2, logo_pad_right)
+        info_col = logo_pad_left + logo_w + len(gap_spaces) + 1
         for ev in poll_inputs():
             if ev[0] == "KEY":
                 k = ev[1]
@@ -10879,13 +11997,13 @@ def run_interact_sandbox():
                             reload_canvas_state(reload_logo=True, reload_info=True)
                             sel = min(sel, max(0, len(info_lines) - 1))
                             toast = f"Removed '{mod_guess or 'module'}' from `ff` ([z] to undo)"
-                            spawn_sparks(info_col + 4, 3 + sel)
+                            spawn_sparks(info_col + 4, body_top + sel)
                         elif mod_guess:
                             subprocess.run([self_bin, mod_guess, "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                             reload_canvas_state(reload_logo=True, reload_info=True)
                             sel = min(sel, max(0, len(info_lines) - 1))
                             toast = f"Removed '{mod_guess}' from `ff` ([z] to undo)"
-                            spawn_sparks(info_col + 4, 3 + sel)
+                            spawn_sparks(info_col + 4, body_top + sel)
                     elif k in ("z", "Z"):
                         subprocess.run([self_bin, "undo"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         reload_canvas_state(reload_logo=True, reload_info=True)
@@ -10920,6 +12038,8 @@ def run_interact_sandbox():
                         return "vortex"
                     elif k in ("w", "W", "f", "F"):
                         return "fireworks"
+                    elif k in ("b", "B"):
+                        return "pulse"
                     elif k in ("1", "2", "4", "5", "6", "7", "8", "9", "0"):
                         game_map = {
                             "1": ("doom", run_doom_game),
@@ -10944,12 +12064,12 @@ def run_interact_sandbox():
                 elif btn == 65:
                     sel = (sel + 1) % max(1, len(info_lines))
                 elif st == "M" and (btn & 3) == 0:
-                    if 0 <= mr - 3 < len(info_lines) and mc >= info_col - 2:
-                        if sel == mr - 3:
+                    if 0 <= mr - body_top < len(info_lines) and mc >= info_col - 2:
+                        if sel == mr - body_top:
                             do_edit_line(sel)
                         else:
-                            sel = mr - 3
-                    elif mc <= logo_w + 3:
+                            sel = mr - body_top
+                    elif mc <= logo_pad_left + logo_w + 2:
                         return "3d"
 
         ov = overlays[ov_idx]
@@ -10973,28 +12093,29 @@ def run_interact_sandbox():
             is_sel = (not clean_mode) and (r == sel)
             ptr = "\x1b[1;33m▸\x1b[0m " if is_sel else "  "
             txt = info_lines[r][:max(10, cols - info_col - 4)] if r < len(info_lines) else ""
-            raw_full = ("  " + l_str + gap_spaces + ("  " + txt if r < len(info_lines) else ""))[:cols - 2]
+            raw_full = ((" " * logo_pad_left) + l_str + gap_spaces + ("  " + txt if r < len(info_lines) else ""))[:cols - 2]
 
             if ov == "none":
-                line_buf = f"  {logo_c1_ansi}{l_str}\x1b[0m" + gap_spaces
+                line_buf = (" " * logo_pad_left) + render_logo_row(r) + gap_spaces
                 if r < len(info_lines):
-                    bg = "\x1b[48;5;236m" if is_sel else ""
-                    if ":" in txt:
-                        k_p, v_p = txt.split(":", 1)
-                        line_buf += f"{ptr}{bg}{key_c_ansi}{k_p}:\x1b[0m{bg}\x1b[1;37m{v_p}\x1b[0m"
-                    else:
-                        line_buf += f"{ptr}{bg}{title_c_ansi}{txt}\x1b[0m"
+                    line_buf += format_info_line(txt, cols - info_col - 4, is_sel, ptr, row_idx=r)
                 out.append(line_buf + "\x1b[K\r\n")
             else:
+                shift_x = 0
                 if ov == "wave":
-                    shift = int(round(math.sin(t0 * 5.0 + r * 0.45) * 2.0))
-                    if shift > 0: raw_full = (" " * shift) + raw_full
+                    shift_x = int(round(math.sin(t0 * 5.0 + r * 0.45) * 2.0))
+                    if shift_x > 0: raw_full = (" " * shift_x) + raw_full
+                    elif shift_x < 0: raw_full = raw_full[min(len(raw_full), -shift_x):]
                 elif ov == "glitch" and random.random() < 0.14:
-                    raw_full = ("  " if random.random() < 0.5 else "") + raw_full
+                    shift_x = random.choice([-2, 2])
+                    if shift_x > 0: raw_full = (" " * shift_x) + raw_full
+                    else: raw_full = raw_full[min(len(raw_full), -shift_x):]
+                l_cells_r = logo_cells[r] if r < len(logo_cells) else []
+                i_cells_r = info_ansi_cells[r] if r < len(info_ansi_cells) else []
                 rendered = []
                 bg = "\x1b[48;5;236m" if is_sel else ""
                 for c, ch in enumerate(raw_full):
-                    use_bg = bg if (is_sel and c >= info_col - 2) else ""
+                    use_bg = bg if (is_sel and c >= info_col - 3) else ""
                     if ov == "matrix":
                         d_y = drops[c % len(drops)]
                         if ch != " ":
@@ -11024,7 +12145,15 @@ def run_interact_sandbox():
                         elif random.random() < 0.03:
                             rendered.append(f"{use_bg}\x1b[1;35m{random.choice(glyphs)}\x1b[0m")
                         else:
-                            rendered.append(f"{use_bg}{logo_c1_ansi}{ch}\x1b[0m" if c < info_col else f"{use_bg}\x1b[1;37m{ch}\x1b[0m")
+                            orig_c = c - shift_x
+                            info_off = (info_col - 1) + 2
+                            if logo_pad_left <= orig_c < logo_pad_left + logo_w and (orig_c - logo_pad_left) < len(l_cells_r):
+                                col_s = l_cells_r[orig_c - logo_pad_left][1] or logo_c1_ansi
+                            elif orig_c >= info_off and (orig_c - info_off) < len(i_cells_r):
+                                col_s = i_cells_r[orig_c - info_off][1] or "\x1b[1;37m"
+                            else:
+                                col_s = logo_c1_ansi if orig_c < info_col - 1 else "\x1b[1;37m"
+                            rendered.append(f"{use_bg}{col_s}{ch}\x1b[0m")
                 out.append("".join(rendered) + "\x1b[K\r\n")
 
         next_sp = []
@@ -11043,14 +12172,14 @@ def run_interact_sandbox():
                 out.append(f"\x1b[{r};1H\x1b[K")
             out.append("\x1b[0m\x1b[?2026l")
         else:
-            for r in range(3 + max_h, rows - 1):
+            for r in range(body_top + max_h, rows - 1):
                 out.append(f"\x1b[{r};1H\x1b[K")
             out.append(f"\x1b[{rows-1};1H \x1b[1;32m{toast}\x1b[K\x1b[0m")
-            out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[+/x]\x1b[0m\x1b[48;5;235mAdd/Del \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;32m[a]\x1b[0m\x1b[48;5;235mffFX \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
+            out.append(f"\x1b[{rows};1H\x1b[48;5;235m\x1b[1;36m [Enter]\x1b[0m\x1b[48;5;235mEdit \x1b[1;32m[+/x]\x1b[0m\x1b[48;5;235mAdd/Del \x1b[1;32m[[/]]\x1b[0m\x1b[48;5;235mMove \x1b[1;35m[s]\x1b[0m\x1b[48;5;235mShader \x1b[1;32m[a]\x1b[0m\x1b[48;5;235mffFX \x1b[1;33m[o/t]\x1b[0m\x1b[48;5;235mRand \x1b[1;35m[g/3/b/p/v/l/f]\x1b[0m\x1b[48;5;235mFX \x1b[1;33m[1-9,0]\x1b[0m\x1b[48;5;235mGames \x1b[1;36m[Tab]\x1b[0m\x1b[48;5;235mFX \x1b[1;31m[q]\x1b[0m\x1b[48;5;235mQuit\x1b[K\x1b[0m\x1b[?2026l")
         write_tty("".join(out))
         time.sleep(0.028)
 
-fx_cycle = ["hand", "3d", "gravity", "vortex", "laser", "chomp", "fireworks", "matrix", "rainbow", "glitch", "fire", "wave"]
+fx_cycle = ["hand", "3d", "gravity", "vortex", "laser", "chomp", "fireworks", "pulse", "matrix", "rainbow", "glitch", "fire", "wave"]
 fx_aliases = {
     "grab": "hand", "claw": "hand", "snatch": "hand",
     "spin": "3d", "holo": "3d", "extrude": "3d", "cube": "3d",
@@ -11059,6 +12188,7 @@ fx_aliases = {
     "physics": "gravity", "shatter": "gravity", "fall": "gravity",
     "blackhole": "vortex", "singularity": "vortex", "galaxy": "vortex",
     "celebrate": "fireworks", "party": "fireworks", "sparks": "fireworks",
+    "monitor": "pulse", "statsfx": "pulse", "sysmon": "pulse", "telemetry": "pulse",
     "rain": "matrix", "hacker": "matrix",
     "cyberpunk": "glitch", "crt": "glitch",
     "ripple": "wave", "flag": "wave",
@@ -11103,6 +12233,7 @@ def dispatch_fx_name(fn):
     if fn == "gravity": return run_gravity_fx()
     if fn == "vortex": return run_vortex_fx()
     if fn == "fireworks": return run_fireworks_fx()
+    if fn == "pulse": return run_pulse_fx()
     if fn in ("matrix", "rainbow", "glitch", "fire", "wave"): return run_shader_fx(fn)
     return run_hand_fx()
 
@@ -11159,11 +12290,15 @@ PYFXENGINE
 }
 
 run_ff_fx() {
-  local sub="${1:-}" arg2="${2:-}"
-  if [ "$arg2" = "--clean" ] || [ "$arg2" = "--no-controls" ]; then
-    FF_CLEAN_DISPLAY=1
-    arg2="${3:-}"
-  fi
+  local -a _fx_args=()
+  local _fa=""
+  for _fa in "$@"; do
+    case "$_fa" in
+      --clean|--no-controls) FF_CLEAN_DISPLAY=1 ;;
+      *) _fx_args+=("$_fa") ;;
+    esac
+  done
+  local sub="${_fx_args[0]:-}" arg2="${_fx_args[1]:-}"
   case "$sub" in
     ""|tui|menu|studio)
       tui_fx_studio 1
@@ -11177,6 +12312,7 @@ run_ff_fx() {
       echo "  laser      Logo fires a 24-bit plasma laser beam that superheats & vaporizes output"
       echo "  chomp      Animated Pac-Man chomper charges out of the logo and eats your specs"
       echo "  fireworks  24-bit particle fireworks launching from your logo and illuminating specs"
+      echo "  pulse      Live CPU/RAM/Load telemetry meters, sparkline & logo pulse monitor"
       echo "  matrix     Matrix digital rain cascading & live-decoding your hardware specs"
       echo "  rainbow    60fps 24-bit diagonal HSV prism rainbow wave (press [m] to cycle shaders)"
       echo "  glitch     Cyberpunk CRT scanline & RGB chromatic aberration glitching"
@@ -11261,7 +12397,7 @@ run_ff_fx() {
       _ff_run_interactive_engine "interact" "sandbox"
       return $? ;;
     random|rand)
-      local -a fx_pool=(hand 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire)
+      local -a fx_pool=(hand 3d chomp laser gravity vortex fireworks pulse matrix glitch wave rainbow fire)
       sub="${fx_pool[$(( RANDOM % ${#fx_pool[@]} ))]}" ;;
   esac
   _ff_run_interactive_engine "fx" "$sub"
@@ -11609,7 +12745,7 @@ _ff_complete() {
       local _ldir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/logos"
       local _lfiles=""
       [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
-      COMPREPLY=( $(compgen -W "play --audio --fps --once --no-loop --volume ${_lfiles}" -- "$cur") ); return ;;
+      COMPREPLY=( $(compgen -W "play --audio --fps --speed --once --no-loop --volume ${_lfiles}" -- "$cur") ); return ;;
     youtube|yt) COMPREPLY=( $(compgen -W "search --audio --play --fps -f" -- "$cur") ); return ;;
     fetch)     COMPREPLY=( $(compgen -W "tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style help" -- "$cur") ); return ;;
     neofetch)  COMPREPLY=( $(compgen -W "tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell" -- "$cur") ); return ;;
@@ -11620,10 +12756,10 @@ _ff_complete() {
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
-    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
+    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks pulse sysmon matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
     game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --static --chafa --fps --fx --3d --hand --vortex --fireworks --matrix --rainbow --glitch --gravity --game --doom --snake --tetris --invaders --pong --2048 --interact logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--audio --once --no-loop --volume --speed --static --chafa --fps --fx --3d --hand --vortex --fireworks --pulse --matrix --rainbow --glitch --gravity --game --doom --snake --tetris --invaders --pong --2048 --interact logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -11638,7 +12774,7 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--audio --once --no-loop --volume --static --chafa --fps --fx --game --interact logo logo-only player fx grab 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(--audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -11649,7 +12785,7 @@ _ff() {
     display)   _values 'display' tui show separator color compact reset auto off on ;;
     chafa)     _values 'chafa' on off raw fit size ;;
     kitty)     _values 'kitty' on icat direct protocol off size ;;
-    gif|video) _values 'gif' play --audio --fps --once --no-loop --volume ;;
+    gif|video) _values 'gif' play --audio --fps --speed --once --no-loop --volume ;;
     youtube|yt) _values 'youtube' search --audio --play --fps -f ;;
     fetch)     _values 'fetch' tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style ;;
     neofetch)  _values 'neofetch' tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell ;;
@@ -11657,7 +12793,7 @@ _ff() {
     module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
     preset)    _values 'preset' default minimal logo-only player pfetch neofetch hardware server full ;;
     profile)   _values 'profile' list save load delete ;;
-    fx|effect|effects) _values 'fx' tui list toggle on off set status canvas hand grab 3d chomp laser gravity vortex fireworks matrix glitch wave rainbow fire random ;;
+    fx|effect|effects) _values 'fx' tui list toggle on off set status canvas hand grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire random ;;
     game|games|play|arcade) _values 'game' tui list doom snake breakout tetris invaders pong 2048 flappy life random ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
     update)    _values 'update' check testing --force ;;
@@ -11735,13 +12871,13 @@ complete -c ff -n '__fish_use_subcommand' -l static -d 'Render animated/video lo
 complete -c ff -n '__fish_use_subcommand' -l no-fx -d 'Run normal fastfetch without startup FX'
 complete -c ff -n '__fish_use_subcommand' -l toggle-fx -d 'Toggle startup FX on normal ff'
 complete -c ff -n '__fish_use_subcommand' -l chafa -d 'Force chafa rendering for this run'
-complete -c ff -n '__fish_seen_subcommand_from fx' -a 'toggle on off set status list hand 3d gravity vortex laser chomp fireworks matrix rainbow glitch fire wave canvas'
+complete -c ff -n '__fish_seen_subcommand_from fx' -a 'toggle on off set status list hand 3d gravity vortex laser chomp fireworks pulse sysmon matrix rainbow glitch fire wave canvas'
 complete -c ff -n '__fish_seen_subcommand_from logo' -a 'fit preview install remove random width height size padding position auto none'
 complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme reset'
 complete -c ff -n '__fish_seen_subcommand_from display' -a 'tui show separator color compact reset auto off on'
 complete -c ff -n '__fish_seen_subcommand_from chafa' -a 'on off raw fit size'
 complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on icat direct protocol off size'
-complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio --fps --once --no-loop --volume'
+complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio --fps --speed --once --no-loop --volume'
 complete -c ff -n '__fish_seen_subcommand_from youtube yt' -a 'search --audio --play --fps -f'
 complete -c ff -n '__fish_seen_subcommand_from fetch' -a 'tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style'
 complete -c ff -n '__fish_seen_subcommand_from neofetch' -a 'tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell'
@@ -11831,12 +12967,13 @@ Logo:
   bench [runs]          Benchmark fastfetch startup time (default: 5 runs)
   list-logos            List available built-in and custom logos
   gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty!)
-                        During video playback: [Space]/[p] Pause/Resume, [q]/[Enter] Exit
+                        Playback: [Space]/[p] Pause  [[/]] Speed  [r] Restart  [c] Snapshot  [q] Exit
   youtube|yt search [q] Interactive YouTube Search TUI (click video -> audio prompt, [d] delete)
   youtube|yt <url>      Download YouTube video as logo (named after title) & set OS name
   ff --audio            Run fastfetch and play audio along with your video logo
   ff --once|--no-loop   Play video logo once and exit without looping
   ff --volume <0-100>   Set audio playback volume percentage (default: 100)
+  ff --speed <0.5-2.0>  Set video playback speed multiplier (default: 1)
   ff --fps <N>          Set target video FPS (1-60; default auto up to 60 in Kitty)
   ff --static           Render an animated/video logo as a single static frame
   kitty [on|icat|direct|off|size] [file]  Show/set native Kitty image rendering
@@ -11876,10 +13013,11 @@ Interactive Logo FX, 3D Extrusion, Arcade Games & Live Sandbox:
                         gravity (2D sand/debris collision physics + stacking + [g] flip + [r] rewind),
                         vortex (black hole gravitational lensing), laser (24-bit plasma laser),
                         chomp (Pac-Man eats specs), fireworks (24-bit logo fireworks),
+                        pulse (live CPU/RAM/Load spectrum monitor),
                         matrix, rainbow, glitch, fire, wave (press [m] to cycle shaders), random
   fx set <name|off>     Set a persistent startup effect for 'ff' (or 'ff fx off' to reset)
   fx toggle | toggle-fx Toggle interactive FX on normal 'ff' ON/OFF (remembers your last FX)
-  grab|3d|gravity|vortex|laser|chomp|fireworks|matrix|rainbow|glitch|fire|wave
+  grab|3d|gravity|vortex|laser|chomp|fireworks|pulse|matrix|rainbow|glitch|fire|wave
                         Direct terminal shortcuts for every interactive logo effect
   game|play|arcade [n]  Play a working 60fps game right inside your Fastfetch logo area:
                         doom (3D raycaster with textured walls, shotgun, demons & radar map),
@@ -11892,7 +13030,7 @@ Interactive Logo FX, 3D Extrusion, Arcade Games & Live Sandbox:
                         Direct terminal shortcuts for every playable logo game
   interact|sandbox|live Open the Unified Interactive Canvas & Multi-FX Stage
                         (click/arrows to select lines, [Enter/e] edit, [[/]] move, [s] shaders,
-                        [g/3/l/c/p/v/w] FX, [Tab] cycle all 12 FX, [1-9,0] play all 9 games)
+                        [g/3/b/l/c/p/v/w] FX, [Tab] cycle all 13 FX, [1-9,0] play all 9 games)
 
 Modules & Profiles:
   module|variable|var   List all modules
@@ -11966,7 +13104,7 @@ tui_module_studio() {
     if [ "$dirty" -eq 1 ]; then
       _heal_os_off
       mods=(); mod_fmts=()
-      local raw_map="" mt="" mf=""
+      local raw_map="" mt="" mf="" mi=0 exists_in_c=0 qm="" found=0 val=""
       raw_map=$(jq_read -r '.modules[]? | if type == "string" then [., ""] elif (.type == "custom" and .key == "OS") then ["os", (.format // "")] else [(.type // ""), (.format // .string // .symbol // "")] end | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
       while IFS=$'\t' read -r mt mf; do
         [ -n "$mt" ] && { mods+=("$mt"); mod_fmts+=("$mf"); }
@@ -11976,9 +13114,8 @@ tui_module_studio() {
       c_names=("${cat_names[@]}")
       c_desc=("${cat_desc[@]}")
       c_state=(); c_val=()
-      local exists_in_c=0 qm=""
-      while IFS=$'\t' read -r mt mf; do
-        [ -z "$mt" ] && continue
+      for ((mi=0; mi<active_total; mi++)); do
+        mt="${mods[$mi]}"
         exists_in_c=0
         for qm in "${c_names[@]}"; do
           [ "$qm" = "$mt" ] && { exists_in_c=1; break; }
@@ -11987,17 +13124,16 @@ tui_module_studio() {
           c_names+=("$mt")
           c_desc+=("Custom config module")
         fi
-      done <<< "$raw_map"
+      done
       cat_total=${#c_names[@]}
 
-      local found=0 val=""
       for qm in "${c_names[@]}"; do
         found=0; val=""
-        while IFS=$'\t' read -r mt mf; do
-          if [ "$mt" = "$qm" ]; then
-            found=1; val="$mf"; break
+        for ((mi=0; mi<active_total; mi++)); do
+          if [ "${mods[$mi]}" = "$qm" ]; then
+            found=1; val="${mod_fmts[$mi]}"; break
           fi
-        done <<< "$raw_map"
+        done
         c_state+=("$found")
         c_val+=("$val")
       done
@@ -12372,13 +13508,6 @@ tui_module_studio() {
   done
 }
 
-# Backwards-compatible aliases for legacy module & preset menus
-tui_modules()        { tui_module_studio "${1:-1}"; }
-tui_modules_visual() { tui_module_studio 1; }
-tui_module_picker()  { tui_module_studio 2; }
-tui_quick_module()   { tui_module_studio 2; }
-tui_presets()        { tui_module_studio 3; }
-
 # ── TUI Unified System, Backups & Recovery Hub ────────────────
 tui_system_hub() {
   local tab="${1:-1}"
@@ -12395,18 +13524,21 @@ tui_system_hub() {
     if [ "$dirty" -eq 1 ]; then
       st_cfg="$CONFIG_FILE"
       [ "${#st_cfg}" -gt 43 ] && st_cfg="...${st_cfg:$((${#st_cfg}-40))}"
-      st_logo=$(get_logo 2>/dev/null || echo "auto")
+      IFS=$'\t' read -r st_logo st_img st_os st_mcnt st_mods < <(
+        jq_read -r '[
+          (if (.logo.source // "") == "" then "auto" else .logo.source end),
+          (if (.logo.type // "auto") | IN("kitty","kitty-direct","kitty-icat","chafa","chafaRaw","iterm","sixel") then .logo.type else "disabled" end),
+          (([.modules[]? | select(type == "object" and .type == "custom" and .key == "OS") | .format][0]) // "auto"),
+          ((.modules // []) | length | tostring),
+          (([.modules[]? | if type == "string" then . else (.type // "custom") end] | join(" ")))
+        ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tdisabled\tauto\t0\t'
+      )
       st_logo="${st_logo##*/}"
       [ "${#st_logo}" -gt 24 ] && st_logo="${st_logo:0:21}..."
-      st_img=$(get_image 2>/dev/null || echo "disabled")
       [ "${#st_img}" -gt 16 ] && st_img="${st_img:0:13}..."
-      st_os=$(get_osname 2>/dev/null || echo "auto")
       [ "${#st_os}" -gt 43 ] && st_os="${st_os:0:40}..."
       st_ldir="$LOGOS_DIR"
       [ "${#st_ldir}" -gt 43 ] && st_ldir="...${st_ldir:$((${#st_ldir}-40))}"
-      st_mods=$(list_modules 2>/dev/null | tr '\n' ' ')
-      st_mods="${st_mods%"${st_mods##*[![:space:]]}"}"
-      st_mcnt=$(jq_read -r '(.modules // []) | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
       [ "${#st_mods}" -gt 38 ] && st_mods="${st_mods:0:35}..."
 
       st_crows=()
@@ -12722,11 +13854,6 @@ tui_system_hub() {
     fi
   done
 }
-
-# Backwards-compatible aliases for legacy status, backup & reset menus
-tui_status() { tui_system_hub 1; }
-tui_backup() { tui_system_hub 2; }
-tui_reset()  { tui_system_hub 3; }
 
 # ── TUI Interactive Display Settings Menu ────────────────────
 tui_display() {
@@ -13071,9 +14198,6 @@ tui_logo() {
   done
 }
 
-# Backwards-compatible alias for legacy image/chafa menu
-tui_chafa() { tui_logo; }
-
 # ── TUI OS Name Menu ────────────────────────────────────────
 tui_osname() {
   local sel=0 count=7 dirty=1 cur_os="" toast=""
@@ -13348,9 +14472,6 @@ tui_colors() {
   done
 }
 
-# Backwards-compatible alias for legacy theme picker
-tui_color_themes() { tui_colors; }
-
 # ── TUI Interactive Live Preview Sandbox ────────────────────
 tui_live_preview() {
   local preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
@@ -13529,7 +14650,7 @@ tui_fx_studio() {
   else
     printf '\033[2J\033[H'
   fi
-  local -a fx_names=(hand 3d gravity vortex laser chomp fireworks matrix rainbow glitch fire wave)
+  local -a fx_names=(hand 3d gravity vortex laser chomp fireworks pulse matrix rainbow glitch fire wave)
   local -a game_names=(doom snake breakout tetris invaders pong 2048 flappy life)
 
   while true; do
@@ -13562,13 +14683,14 @@ tui_fx_studio() {
     _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
 
     if [ "$tab" -eq 1 ]; then
-      [ "$sel" -ge 12 ] && sel=0
-      _f_2col_box "$sel" 0 "1" "Hand Grabber FX"   6  "7" "Logo Fireworks"    "$C_CYAN_B" "$C_CYAN_B"
-      _f_2col_box "$sel" 1 "2" "3D Extruded Spin"  7  "8" "Matrix Rain"       "$C_CYAN_B" "$C_CYAN_B"
-      _f_2col_box "$sel" 2 "3" "Gravity Physics"   8  "9" "Rainbow Prism"     "$C_CYAN_B" "$C_CYAN_B"
-      _f_2col_box "$sel" 3 "4" "Black Hole Vortex" 9  "A" "Cyber CRT Glitch"  "$C_CYAN_B" "$C_CYAN_B"
-      _f_2col_box "$sel" 4 "5" "Logo Laser Beam"   10 "B" "Plasma Fire"       "$C_CYAN_B" "$C_CYAN_B"
-      _f_2col_box "$sel" 5 "6" "Pac-Man Chomper"   11 "C" "Sine Wave Flag"    "$C_CYAN_B" "$C_CYAN_B"
+      [ "$sel" -ge 14 ] && sel=0
+      _f_2col_box "$sel" 0 "1" "Hand Grabber FX"   7  "8" "Pulse Telemetry"   "$C_GREEN_B" "$C_CYAN_B"
+      _f_2col_box "$sel" 1 "2" "3D Extruded Spin"  8  "9" "Matrix Rain"       "$C_CYAN_B"  "$C_CYAN_B"
+      _f_2col_box "$sel" 2 "3" "Gravity Physics"   9  "A" "Rainbow Prism"     "$C_CYAN_B"  "$C_CYAN_B"
+      _f_2col_box "$sel" 3 "4" "Black Hole Vortex" 10 "B" "Cyber CRT Glitch"  "$C_CYAN_B"  "$C_CYAN_B"
+      _f_2col_box "$sel" 4 "5" "Logo Laser Beam"   11 "C" "Plasma Fire"       "$C_CYAN_B"  "$C_CYAN_B"
+      _f_2col_box "$sel" 5 "6" "Pac-Man Chomper"   12 "D" "Sine Wave Flag"    "$C_CYAN_B"  "$C_CYAN_B"
+      _f_2col_box "$sel" 6 "7" "Logo Fireworks"    13 "R" "Random FX"         "$C_YELLOW_B" "$C_CYAN_B"
     elif [ "$tab" -eq 2 ]; then
       [ "$sel" -ge 10 ] && sel=0
       _f_2col_box "$sel" 0 "1" "DOOM 3D Engine"    5 "6" "Neon Arcade Pong"   "$C_YELLOW_B" "$C_YELLOW_B"
@@ -13614,7 +14736,7 @@ tui_fx_studio() {
     _read_key
     toast=""
     local act=""
-    local max_c=12 col_h=6
+    local max_c=14 col_h=7
     [ "$tab" -eq 2 ] && { max_c=10; col_h=5; }
     [ "$tab" -eq 3 ] && { max_c=6; col_h=6; }
 
@@ -13668,7 +14790,7 @@ tui_fx_studio() {
           continue
         fi ;;
       t|T)
-        if [ "$tab" -eq 1 ] && [ "$sel" -lt 12 ] && [ ! -s "$ACTIVE_FX_FILE" ] && [ ! -s "$LAST_FX_FILE" ]; then
+        if [ "$tab" -eq 1 ] && [ "$sel" -lt 13 ] && [ ! -s "$ACTIVE_FX_FILE" ] && [ ! -s "$LAST_FX_FILE" ]; then
           toast=$(run_ff_fx toggle "${fx_names[$sel]}" 2>/dev/null | head -n 1 || echo "Toggled FX")
         elif [ "$tab" -eq 2 ] && [ "$sel" -lt 9 ] && [ ! -s "$ACTIVE_FX_FILE" ] && [ ! -s "$LAST_FX_FILE" ]; then
           toast=$(run_ff_fx toggle "${game_names[$sel]}" 2>/dev/null | head -n 1 || echo "Toggled Game")
@@ -13677,7 +14799,7 @@ tui_fx_studio() {
         fi
         continue ;;
       s|S)
-        if [ "$tab" -eq 1 ] && [ "$sel" -lt 12 ]; then
+        if [ "$tab" -eq 1 ] && [ "$sel" -lt 13 ]; then
           run_ff_fx set "${fx_names[$sel]}" >/dev/null 2>&1 || true
           toast="Startup FX set to '${fx_names[$sel]}' (use [t] to toggle)"
         elif [ "$tab" -eq 2 ] && [ "$sel" -lt 9 ]; then
@@ -13707,11 +14829,13 @@ tui_fx_studio() {
       local idx=-1
       case "$act" in
         LAUNCH) idx="$sel" ;;
-        1) idx=0 ;; 2) idx=1 ;; 3) idx=2 ;; 4) idx=3 ;; 5) idx=4 ;; 6) idx=5 ;;
-        7) idx=6 ;; 8) idx=7 ;; 9) idx=8 ;; a|A) idx=9 ;; b|B) idx=10 ;; c|C) idx=11 ;;
+        1) idx=0 ;; 2) idx=1 ;; 3) idx=2 ;; 4) idx=3 ;; 5) idx=4 ;; 6) idx=5 ;; 7) idx=6 ;;
+        8) idx=7 ;; 9) idx=8 ;; a|A) idx=9 ;; b|B) idx=10 ;; c|C) idx=11 ;; d|D) idx=12 ;;
         0) break ;;
       esac
-      if [ "$idx" -ge 0 ] && [ "$idx" -lt 12 ]; then
+      if [ "$idx" -eq 13 ]; then
+        run_ff_fx random; _alt_enter
+      elif [ "$idx" -ge 0 ] && [ "$idx" -lt 13 ]; then
         _ff_run_interactive_engine "fx" "${fx_names[$idx]}"
         _alt_enter
       fi
@@ -13741,7 +14865,7 @@ tui_fx_studio() {
         4)
           _cursor_show
           local chosen_fx=""
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Startup FX or Game (hand/3d/matrix/rainbow/doom/snake/tetris/2048/off): ")" chosen_fx </dev/tty
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Startup FX or Game (hand/3d/pulse/matrix/rainbow/doom/snake/tetris/off): ")" chosen_fx </dev/tty
           [ -n "$chosen_fx" ] && { run_ff_fx set "$chosen_fx" >/dev/null 2>&1 || true; toast="Startup FX updated to '$chosen_fx'"; }
           printf '\033[2J\033[H' ;;
         5) break ;;
@@ -13751,6 +14875,79 @@ tui_fx_studio() {
   [ "$own_alt" -eq 1 ] && _alt_leave
   _cursor_show
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+}
+
+_tui_command_palette() {
+  local -a entries=(
+    $'1\tModules & Presets | modules edit add remove toggle list\tModules & Presets\tmodules edit add remove toggle list'
+    $'s\tModule Catalog | catalog browse all fastfetch modules\tModule Catalog\tcatalog browse all fastfetch modules'
+    $'p\tPreset Switcher | presets minimal pfetch neofetch hardware server full\tPreset Switcher\tpresets minimal pfetch neofetch hardware server full'
+    $'2\tLogo & Media Hub | logo image gif video chafa kitty size padding\tLogo & Media Hub\tlogo image gif video chafa kitty size padding'
+    $'l\tLogo Gallery | gallery browse built-in custom logos\tLogo Gallery\tgallery browse built-in custom logos'
+    $'y\tYouTube Search & Play | youtube yt search video audio download\tYouTube Search & Play\tyoutube yt search video audio download'
+    $'3\tColors & Themes | colors theme palette nord catppuccin dracula gruvbox\tColors & Themes\tcolors theme palette nord catppuccin dracula gruvbox'
+    $'4\tOS Name & Header | os osname distro title user host\tOS Name & Header\tos osname distro title user host'
+    $'d\tDisplay & Layout | display separator compact keycolor titlecolor\tDisplay & Layout\tdisplay separator compact keycolor titlecolor'
+    $'g\tArcade & 3D FX Studio | fx studio hand 3d laser chomp gravity vortex fireworks\tArcade & 3D FX Studio\tfx studio hand 3d laser chomp gravity vortex fireworks'
+    $'P_PULSE\tLive Pulse System Monitor | fx pulse sysmon monitor cpu ram load sparkline\tLive Pulse System Monitor\tfx pulse sysmon monitor cpu ram load sparkline'
+    $'P_3D\t3D Extruded Spinning Logo | fx 3d spin holo shader depth zoom\t3D Extruded Spinning Logo\tfx 3d spin holo shader depth zoom'
+    $'i\tUnified Interactive Canvas | interact sandbox live edit output\tUnified Interactive Canvas\tinteract sandbox live edit output'
+    $'P_ARCADE\tPlay Logo Arcade Games | game doom snake tetris breakout invaders pong 2048 flappy life\tPlay Logo Arcade Games\tgame doom snake tetris breakout invaders pong 2048 flappy life'
+    $'5\tSystem Info & Diagnostics | system status stats doctor info\tSystem Info & Diagnostics\tsystem status stats doctor info'
+    $'b\tBackups & Recovery | backup restore reset config undo\tBackups & Recovery\tbackup restore reset config undo'
+    $'n\tFetch 3D & Neofetch | fetch neofetch gallery import\tFetch 3D & Neofetch\tfetch neofetch gallery import'
+    $'v\tLive Fastfetch Preview | preview run fastfetch\tLive Fastfetch Preview\tpreview run fastfetch'
+    $'x\tShuffle Random Combo | random shuffle logo theme\tShuffle Random Combo\trandom shuffle logo theme'
+    $'z\tUndo Last Change | undo redo revert\tUndo Last Change\tundo redo revert'
+    $'e\tEdit Raw Config File | edit jsonc editor\tEdit Raw Config File\tedit jsonc editor'
+    $'t\tToggle Startup FX on ff | toggle startup fx\tToggle Startup FX on ff\ttoggle startup fx'
+    $'u\tCheck for Updates | update self-update testing\tCheck for Updates\tupdate self-update testing'
+    $'a\tHelp & CLI Reference | help usage docs commands\tHelp & CLI Reference\thelp usage docs commands'
+  )
+  _cursor_show
+  printf '\033[2J\033[H'
+  echo -e "${C_CYAN_B}${C_BOLD}Command Palette (Fuzzy Jump)${C_RST}  ${C_DIM}(type partial words, empty to cancel)${C_RST}"
+  echo -e "${C_CYAN}────────────────────────────────────────────────────────────────${C_RST}"
+  local q=""
+  read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Jump to: ")" q </dev/tty || return 1
+  q="${q#"${q%%[![:space:]]*}"}"; q="${q%"${q##*[![:space:]]}"}"
+  [ -z "$q" ] && return 1
+
+  local -a ranked=()
+  local row=""
+  while IFS= read -r row; do
+    [ -n "$row" ] && ranked+=("$row")
+  done < <(printf '%s\n' "${entries[@]}" | _fuzzy_rank "$q" 9 2 2>/dev/null || true)
+
+  if [ "${#ranked[@]}" -eq 0 ]; then
+    echo -e "${C_YELLOW}No matching action for '$q'.${C_RST}"
+    sleep 1 2>/dev/null || true
+    return 1
+  fi
+  if [ "${#ranked[@]}" -eq 1 ]; then
+    printf '%s' "${ranked[0]%%$'\t'*}"
+    return 0
+  fi
+
+  local -a top_acts=()
+  local idx=0 act="" rest="" title="" tags=""
+  echo ""
+  for row in "${ranked[@]}"; do
+    IFS=$'\t' read -r act _ title tags <<< "$row"
+    idx=$((idx + 1))
+    top_acts+=("$act")
+    printf "  ${C_GREEN_B}%d)${C_RST} ${C_WHITE}%-28s${C_RST} ${C_DIM}%s${C_RST}\n" "$idx" "$title" "$tags"
+  done
+  echo ""
+  local pick=""
+  read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Pick 1-${#top_acts[@]} (Enter=#1, q=cancel): ")" pick </dev/tty || return 1
+  [ "$pick" = "q" ] || [ "$pick" = "Q" ] && return 1
+  [ -z "$pick" ] && pick="1"
+  if [[ "$pick" =~ ^[1-9]$ ]] && [ "$pick" -le "${#top_acts[@]}" ]; then
+    printf '%s' "${top_acts[$((pick - 1))]}"
+    return 0
+  fi
+  return 1
 }
 
 # ── Main 2-Column TUI Menu (Streamlined Unified Studios) ────
@@ -13810,7 +15007,7 @@ tui_menu() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Open  [S] Catalog  [P] Presets  [B] Backups  [0/q] Exit${C_RST}"
+      _frame_add "  ${C_DIM}[Enter] Open  [/] Jump Palette  [S] Catalog  [P] Presets  [q] Exit${C_RST}"
     fi
     _frame_flush
 
@@ -13857,6 +15054,10 @@ tui_menu() {
         fi ;;
       ENTER)
         choice="${actions[$sel]}" ;;
+      "/")
+        choice=$(_tui_command_palette 2>/dev/tty || true)
+        printf '\033[2J\033[H'
+        [ -z "$choice" ] && continue ;;
       *)
         choice="$_KEY" ;;
     esac
@@ -13876,6 +15077,9 @@ tui_menu() {
       l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
       y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
       g|G) tui_fx_studio 1; dirty=1; printf '\033[2J\033[H' ;;
+      P_ARCADE) tui_fx_studio 2; dirty=1; printf '\033[2J\033[H' ;;
+      P_PULSE) _ff_run_interactive_engine "fx" "pulse"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
+      P_3D) _ff_run_interactive_engine "fx" "3d"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
       i|I) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
       n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
@@ -14023,6 +15227,11 @@ gallery() {
       [[ "$name" == *"$filter"* ]] && logos+=("$name")
     done
     shopt -u nocasematch
+    if [ ${#logos[@]} -eq 0 ] && [ ${#orig[@]} -gt 0 ]; then
+      while IFS= read -r name; do
+        [ -n "$name" ] && logos+=("$name")
+      done < <(printf '%s\n' "${orig[@]}" | _fuzzy_rank "$filter" 60 1 2>/dev/null || true)
+    fi
     [ ${#logos[@]} -eq 0 ] && { logos=("${orig[@]}"); filter=""; }
   fi
   total=${#logos[@]}
@@ -14246,6 +15455,12 @@ gallery() {
           [[ "$name" == *"$filter"* ]] && logos+=("$name")
         done
         shopt -u nocasematch
+        if [ ${#logos[@]} -eq 0 ] && [ -n "$filter" ] && [ ${#orig[@]} -gt 0 ]; then
+          while IFS= read -r name; do
+            [ -n "$name" ] && logos+=("$name")
+          done < <(printf '%s\n' "${orig[@]}" | _fuzzy_rank "$filter" 60 1 2>/dev/null || true)
+          [ ${#logos[@]} -gt 0 ] && toast="Fuzzy matched '${filter}' (${#logos[@]} results)"
+        fi
         total=${#logos[@]}; page=1; cursor=0
         if [ "$total" -eq 0 ]; then
           logos=("${orig[@]}"); total=${#logos[@]}; filter=""
@@ -14492,9 +15707,9 @@ main() {
       esac ;;
     gif|video)
       case "${2:-}" in
-        play|preview|--audio|--once|--no-loop|--volume|--volume=*|--vol|--vol=*|--fps|--fps=*|"")
+        play|preview|--audio|--once|--no-loop|--volume|--volume=*|--vol|--vol=*|--fps|--fps=*|--speed|--speed=*|"")
           shift
-          local _gv_file="" _gv_audio=0 _gv_fps="" _gv_loop=1 _gv_vol="${FF_AUDIO_VOL:-100}" _ga=""
+          local _gv_file="" _gv_audio=0 _gv_fps="" _gv_loop=1 _gv_vol="${FF_AUDIO_VOL:-100}" _gv_spd="${FF_VIDEO_SPEED:-1}" _ga=""
           while [ $# -gt 0 ]; do
             _ga="$1"; shift
             case "$_ga" in
@@ -14505,10 +15720,12 @@ main() {
               --volume=*|--vol=*) _gv_vol="${_ga#*=}" ;;
               --fps) [ $# -gt 0 ] && { _gv_fps="$1"; shift; } ;;
               --fps=*) _gv_fps="${_ga#--fps=}" ;;
+              --speed) [ $# -gt 0 ] && { _gv_spd="$1"; shift; } ;;
+              --speed=*) _gv_spd="${_ga#--speed=}" ;;
               *) [ -z "$_gv_file" ] && _gv_file="$_ga" ;;
             esac
           done
-          FF_VIDEO_LOOP="$_gv_loop" FF_AUDIO_VOL="$_gv_vol" play_gif_fetch "$_gv_file" "$_gv_audio" "$_gv_fps" ;;
+          FF_VIDEO_LOOP="$_gv_loop" FF_AUDIO_VOL="$_gv_vol" FF_VIDEO_SPEED="$_gv_spd" play_gif_fetch "$_gv_file" "$_gv_audio" "$_gv_fps" ;;
         *) set_gif "$2" ;;
       esac ;;
     image)
@@ -14616,11 +15833,7 @@ main() {
     import|import-config)
       [ -z "${2:-}" ] && { echo "Usage: fastfetch-config import <file>"; exit 1; }
       import_config "$2" ;;
-    config-path|configpath) echo "$CONFIG_FILE" ;;
-    doctor|check) doctor "${2:-}" ;;
     diag|diagnostics) show_diag ;;
-    version|--version)
-      echo "fastfetch-config $VERSION" ;;
     update)
       case "${2:-}" in
         check|--check|-c) self_update check "${3:-}" ;;
@@ -14656,6 +15869,8 @@ main() {
       run_ff_fx vortex ;;
     fireworks|celebrate|sparks)
       run_ff_fx fireworks ;;
+    pulse|sysmon|monitor)
+      run_ff_fx pulse ;;
     matrix)
       run_ff_fx matrix ;;
     glitch|cyberpunk)
@@ -14690,10 +15905,10 @@ main() {
       shift
       run_ff_interact "$@" ;;
     _interact-dump)
-      local _ic1="" _ikc="" _itc=""
-      IFS=$'\t' read -r _ic1 _ikc _itc < <(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // "")] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '\t\t')
-      printf 'COLORS\t%s\t%s\t%s\n' "$_ic1" "$_ikc" "$_itc"
-      _capture_ff_logo_ascii
+      local _ic1="" _ikc="" _itc="" _ipt="" _ipl="" _ipr=""
+      IFS=$'\t' read -r _ic1 _ikc _itc _ipt _ipl _ipr < <(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // ""), ((.logo.padding.top // 0) | tostring), ((.logo.padding.left // 2) | tostring), ((.logo.padding.right // 4) | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '\t\t\t0\t2\t4')
+      printf 'COLORS\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_ic1" "$_ikc" "$_itc" "$_ipt" "$_ipl" "$_ipr"
+      _capture_ff_logo_ansi
       printf '__FF_MODS__\n'
       jq_read -r '.modules[]? | if type == "string" then . elif (.type == "custom" and .key == "OS") then "os" elif .type == "custom" then ("custom:" + (.key // "")) else (.type // "custom") end' "$CONFIG_FILE" 2>/dev/null || true ;;
     _interact-custom-set)
@@ -14721,8 +15936,6 @@ main() {
     profile) manage_profile "${2:-}" "${3:-}" ;;
     random|shuffle) shuffle_setup ;;
     bench|benchmark) bench_fastfetch "${2:-5}" ;;
-    completions|completion) print_completions "${2:-}" "${3:-}" ;;
-    help|--help|-h) usage ;;
     *)
       if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then
         local _qmod=""
