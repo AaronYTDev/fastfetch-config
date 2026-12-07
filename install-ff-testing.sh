@@ -271,6 +271,8 @@ SCALED_CACHE="$CONFIG_DIR/.scaled_logo_cache"
 SCALED_META="$CONFIG_DIR/.scaled_logo_meta"
 FAST_META="$CONFIG_DIR/.fast_meta"
 UNDO_FILE="$CONFIG_DIR/.undo_snapshot.jsonc"
+HISTORY_DIR="$CONFIG_DIR/.history"
+REDO_DIR="$CONFIG_DIR/.redo"
 ACTIVE_FX_FILE="$CONFIG_DIR/.active_effect"
 LAST_FX_FILE="$CONFIG_DIR/.last_effect"
 
@@ -588,10 +590,21 @@ _expand_path() {
   printf '%s' "$p"
 }
 
-# ── JSONC Comment Stripper (preserves URLs inside strings) ───
+# Safe filename slug validator (strictly rejects path traversal and invalid filenames)
+_safe_slug() {
+  local raw="${1:-}"
+  [ -z "$raw" ] && return 1
+  case "$raw" in
+    */*|*\\*|*..*|.*) return 1 ;;
+  esac
+  [[ "$raw" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || return 1
+  printf '%s' "$raw"
+}
+
+# ── JSONC Comment & Trailing-Comma Stripper (preserves URLs/strings) ───
 strip_jsonc() {
   awk '
-    BEGIN { in_str=0; in_block=0 }
+    BEGIN { in_str=0; in_block=0; buf="" }
     {
       line = $0; out = ""; n = length(line); i = 1
       while (i <= n) {
@@ -612,7 +625,35 @@ strip_jsonc() {
         if (c == "/" && nx == "*") { in_block = 1; i += 2; continue }
         out = out c; i++
       }
-      print out
+      buf = buf out "\n"
+    }
+    END {
+      # Second pass: drop trailing commas before } or ] outside quoted strings
+      res = ""; s = 0; len = length(buf); i = 1
+      while (i <= len) {
+        c = substr(buf, i, 1)
+        if (s) {
+          res = res c
+          if (c == "\\" && i < len) { res = res substr(buf, i + 1, 1); i += 2; continue }
+          if (c == "\"") { s = 0 }
+          i++; continue
+        }
+        if (c == "\"") { s = 1; res = res c; i++; continue }
+        if (c == ",") {
+          j = i + 1
+          while (j <= len) {
+            nc = substr(buf, j, 1)
+            if (nc != " " && nc != "\t" && nc != "\r" && nc != "\n") break
+            j++
+          }
+          if (j <= len) {
+            nc = substr(buf, j, 1)
+            if (nc == "}" || nc == "]") { i++; continue }
+          }
+        }
+        res = res c; i++
+      }
+      printf "%s", res
     }
   ' "$1"
 }
@@ -623,10 +664,55 @@ jq_read() {
   if jq "$@" 2>/dev/null; then
     return 0
   fi
-  # Fallback: strip JSONC comments and feed jq via stdin
+  # Fallback: strip JSONC comments & trailing commas and feed jq via stdin
   local args=("$@")
   unset "args[${#args[@]}-1]"
   strip_jsonc "$f" | jq "${args[@]}"
+}
+
+# Push a snapshot onto the 20-step undo history ring (and keep legacy UNDO_FILE synced)
+_HISTORY_MAX=20
+_push_undo_snapshot() {
+  [ -f "$CONFIG_FILE" ] || return 0
+  mkdir -p "$HISTORY_DIR" "$REDO_DIR"
+  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  local stamp=""
+  stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo "0")
+  local seq=0
+  shopt -s nullglob
+  local existing=("$HISTORY_DIR"/*.jsonc)
+  shopt -u nullglob
+  seq=$(( ${#existing[@]} + 1 ))
+  local snap=""
+  printf -v snap '%s/%s-%04d-%d.jsonc' "$HISTORY_DIR" "$stamp" "$seq" "$$"
+  cp -f "$CONFIG_FILE" "$snap" 2>/dev/null || true
+  rm -f "$REDO_DIR"/*.jsonc 2>/dev/null || true
+  # Prune oldest beyond _HISTORY_MAX
+  shopt -s nullglob
+  local all=("$HISTORY_DIR"/*.jsonc)
+  shopt -u nullglob
+  local total=${#all[@]}
+  if [ "$total" -gt "$_HISTORY_MAX" ]; then
+    local drop=$(( total - _HISTORY_MAX )) i=0
+    for ((i=0; i<drop; i++)); do
+      rm -f "${all[$i]}" 2>/dev/null || true
+    done
+  fi
+  return 0
+}
+
+_undo_depth() {
+  shopt -s nullglob
+  local all=("$HISTORY_DIR"/*.jsonc)
+  shopt -u nullglob
+  echo "${#all[@]}"
+}
+
+_redo_depth() {
+  shopt -s nullglob
+  local all=("$REDO_DIR"/*.jsonc)
+  shopt -u nullglob
+  echo "${#all[@]}"
 }
 
 # Atomic jq writer with automatic undo snapshot & empty-file guard
@@ -634,7 +720,7 @@ _SKIP_UNDO=0
 jq_apply() {
   mkdir -p "$CONFIG_DIR"
   if [ "$_SKIP_UNDO" -eq 0 ] && [ -f "$CONFIG_FILE" ]; then
-    cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+    _push_undo_snapshot
   fi
   local tmp
   tmp=$(mktemp "$CONFIG_DIR/.config.XXXXXX")
@@ -653,7 +739,68 @@ jq_apply() {
   die "Failed updating $CONFIG_FILE (invalid JSON/JSONC syntax - run 'ff doctor --fix')"
 }
 
+list_undo_history() {
+  mkdir -p "$HISTORY_DIR" "$REDO_DIR"
+  shopt -s nullglob
+  local all=("$HISTORY_DIR"/*.jsonc)
+  local rfiles=("$REDO_DIR"/*.jsonc)
+  shopt -u nullglob
+  if [ "${#all[@]}" -eq 0 ]; then
+    echo "No undo history recorded yet."
+  else
+    echo "Undo history (most recent first, ${#all[@]}/${_HISTORY_MAX}):"
+    local i=0 step=1
+    for ((i=${#all[@]}-1; i>=0; i--)); do
+      local f="${all[$i]}"
+      local b="${f##*/}"; b="${b%.jsonc}"
+      printf '  %2d) %-28s (%s)\n' "$step" "$b" "$(stat_mtime_str "$f")"
+      step=$((step + 1))
+    done
+  fi
+  if [ "${#rfiles[@]}" -gt 0 ]; then
+    echo "Redo available: ${#rfiles[@]} step(s) (run 'ff redo')"
+  fi
+}
+
 undo_last() {
+  local arg="${1:-}"
+  if [ "$arg" = "list" ] || [ "$arg" = "history" ]; then
+    list_undo_history
+    return 0
+  fi
+  mkdir -p "$HISTORY_DIR" "$REDO_DIR"
+  shopt -s nullglob
+  local all=("$HISTORY_DIR"/*.jsonc)
+  shopt -u nullglob
+  local steps=1
+  if [ -n "$arg" ]; then
+    if is_numeric "$arg" && [ "$arg" -ge 1 ]; then
+      steps="$arg"
+    else
+      echo "Usage: fastfetch-config undo [list|N]"
+      return 1
+    fi
+  fi
+  if [ "${#all[@]}" -gt 0 ]; then
+    [ "$steps" -gt "${#all[@]}" ] && steps="${#all[@]}"
+    local target_idx=$(( ${#all[@]} - steps ))
+    local target="${all[$target_idx]}"
+    local stamp=""
+    stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo "0")
+    local rsnap=""
+    printf -v rsnap '%s/%s-%04d-%d.jsonc' "$REDO_DIR" "$stamp" "$(( $(_redo_depth) + 1 ))" "$$"
+    [ -f "$CONFIG_FILE" ] && cp -f "$CONFIG_FILE" "$rsnap" 2>/dev/null || true
+    cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+    cp -f "$target" "$CONFIG_FILE"
+    local k=0
+    for ((k=target_idx; k<${#all[@]}; k++)); do
+      rm -f "${all[$k]}" 2>/dev/null || true
+    done
+    rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
+    local rem; rem=$(_undo_depth)
+    ok "Undid ${steps} step(s) (${rem} remaining; run 'ff redo' to restore)"
+    return 0
+  fi
   if [ ! -f "$UNDO_FILE" ]; then
     echo "Nothing to undo yet."
     return 0
@@ -665,7 +812,29 @@ undo_last() {
   cp -f "$UNDO_FILE" "$CONFIG_FILE"
   mv -f "$tmp" "$UNDO_FILE"
   rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
-  ok "Undid last config change (run 'ff undo' again to redo)"
+  ok "Undid last config change"
+}
+
+redo_last() {
+  mkdir -p "$HISTORY_DIR" "$REDO_DIR"
+  shopt -s nullglob
+  local rfiles=("$REDO_DIR"/*.jsonc)
+  shopt -u nullglob
+  if [ "${#rfiles[@]}" -eq 0 ]; then
+    echo "Nothing to redo."
+    return 0
+  fi
+  local target="${rfiles[${#rfiles[@]}-1]}"
+  local stamp=""
+  stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo "0")
+  local hsnap=""
+  printf -v hsnap '%s/%s-%04d-%d.jsonc' "$HISTORY_DIR" "$stamp" "$(( $(_undo_depth) + 1 ))" "$$"
+  [ -f "$CONFIG_FILE" ] && cp -f "$CONFIG_FILE" "$hsnap" 2>/dev/null || true
+  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  cp -f "$target" "$CONFIG_FILE"
+  rm -f "$target" 2>/dev/null || true
+  rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
+  ok "Redid config change ($(_redo_depth) redo remaining)"
 }
 
 # ── Output colors ──────────────────────────────────────────────
@@ -687,10 +856,12 @@ warn()  { echo -e "${C_YELLOW}::${C_RST} $1"; }
 err()   { echo -e "${C_RED}::${C_RST} $1" >&2; }
 ok()    { echo -e "${C_GREEN}::${C_RST} $1"; }
 
-# ── Fast Pure-Bash Zero-Fork TUI Helpers (Flicker-Free + Mouse) ─
-TUI_W=59
-_TUI_BAR_D="═════════════════════════════════════════════════════════"
-_TUI_BAR_S="─────────────────────────────────────────────────────────"
+# ── Fast Pure-Bash Zero-Fork TUI Helpers (Breathable + Flicker-Free + Mouse) ─
+TUI_W=68
+_TUI_LM="  "
+_TUI_LM_W=2
+_TUI_BAR_D="══════════════════════════════════════════════════════════════════"
+_TUI_BAR_S="──────────────────────────────────────────────────────────────────"
 _VLEN=0
 _FRAME=""
 _FRAME_ROW=1
@@ -704,7 +875,7 @@ _vis_len() {
   local str=""
   printf -v str '%b' "$1"
   local esc=$'\033'
-  while [[ "$str" =~ ${esc}\[[0-9\;]*[a-zA-Z] ]]; do
+  while [[ "$str" =~ ${esc}\[[0-9\;\?]*[a-zA-Z] ]]; do
     str="${str//${BASH_REMATCH[0]}/}"
   done
   _VLEN=${#str}
@@ -730,15 +901,26 @@ _hit_test() {
 }
 
 _frame_begin() {
-  _FRAME=$'\033[H'
-  _FRAME_ROW=1
+  _FRAME=$'\033[H\033[K\n'
+  _FRAME_ROW=2
   _HIT_R=()
   _HIT_X1=()
   _HIT_X2=()
   _HIT_VAL=()
 }
-_frame_add()   { _FRAME+="$1"$'\033[K\n'; _FRAME_ROW=$((_FRAME_ROW + 1)); }
+_frame_add()   { _FRAME+="${_TUI_LM}$1"$'\033[K\n'; _FRAME_ROW=$((_FRAME_ROW + 1)); }
 _frame_flush() { printf '\033[?2026h%b\033[J\033[?2026l' "$_FRAME"; _FRAME=""; }
+
+# Breathable rounded frame borders & section dividers
+_f_top()     { _frame_add "${C_CYAN}╭${_TUI_BAR_S}╮${C_RST}"; }
+_f_bot()     { _frame_add "${C_CYAN}╰${_TUI_BAR_S}╯${C_RST}"; }
+_f_sep()     { _frame_add "${C_DIM}├${_TUI_BAR_S}┤${C_RST}"; }
+_f_blank()   { _f_gpad ""; }
+_f_section() {
+  local title="$1"
+  _f_gpad ""
+  _f_gpad " ${C_CYAN_B}${C_BOLD}${title}${C_RST}"
+}
 
 # Dynamic-width box helpers (used by YouTube Search & wide TUI views)
 _dyn_bar() {
@@ -752,7 +934,7 @@ _f_dyn_row() {
   _vis_len "$text"
   local pad=$(( w - 2 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${C_CYAN_B}║${C_RST}%b%*s${C_CYAN_B}║${C_RST}" "$text" "$pad" ""
+  printf -v line "${_TUI_LM}${C_CYAN_B}│${C_RST}%b%*s${C_CYAN_B}│${C_RST}" "$text" "$pad" ""
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -764,82 +946,42 @@ _f_dyn_center() {
   [ "$lp" -lt 0 ] && lp=0
   local rp=$(( inner - _VLEN - lp ))
   [ "$rp" -lt 0 ] && rp=0
-  printf -v line "${C_CYAN_B}║${C_RST}%*s%b%*s${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" ""
+  printf -v line "${_TUI_LM}${C_CYAN_B}│${C_RST}%*s%b%*s${C_CYAN_B}│${C_RST}" "$lp" "" "$text" "$rp" ""
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 
-_tui_line() {
-  if [ "${1:-═}" = "─" ]; then
-    printf "${C_CYAN_B}╔%s╗${C_RST}\n" "$_TUI_BAR_S"
-  else
-    printf "${C_CYAN_B}╔%s╗${C_RST}\n" "$_TUI_BAR_D"
-  fi
-}
-_tui_bot() {
-  if [ "${1:-═}" = "─" ]; then
-    printf "${C_CYAN_B}╚%s╝${C_RST}\n" "$_TUI_BAR_S"
-  else
-    printf "${C_CYAN_B}╚%s╝${C_RST}\n" "$_TUI_BAR_D"
-  fi
-}
-_tui_sep() {
-  if [ "${1:-─}" = "═" ]; then
-    printf "${C_CYAN_B}╠%s╣${C_RST}\n" "$_TUI_BAR_D"
-  else
-    printf "${C_CYAN_B}╠%s╣${C_RST}\n" "$_TUI_BAR_S"
-  fi
-}
-
-_tui_center_str() {
-  local text="$1"
-  _vis_len "$text"
-  local inner=$(( TUI_W - 2 ))
-  local lp=$(( (inner - _VLEN) / 2 ))
-  [ "$lp" -lt 0 ] && lp=0
-  local rp=$(( inner - _VLEN - lp ))
-  [ "$rp" -lt 0 ] && rp=0
-  printf "${C_CYAN_B}║${C_RST}%*s%b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" "" "$TUI_W"
-}
-_tui_center() { _tui_center_str "$1"; printf '\n'; }
-
-_gpad_str() {
-  local vis="$1"
-  _vis_len "$vis"
-  local pad=$(( 55 - _VLEN ))
-  [ "$pad" -lt 0 ] && pad=0
-  printf "${C_CYAN_B}║${C_RST} %b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$vis" "$pad" "" "$TUI_W"
-}
-_gpad() { _gpad_str "$1"; printf '\n'; }
-
-# True zero-fork direct-append helpers (auto-track _FRAME_ROW & click hitboxes)
+# True zero-fork direct-append helpers (auto-track _FRAME_ROW & dynamic hitboxes)
 _f_row() {
   local text="$1" line=""
+  local rcol=$(( TUI_W + _TUI_LM_W ))
   _vis_len "$text"
   local pad=$(( TUI_W - 2 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${C_CYAN_B}║${C_RST}%b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$text" "$pad" "" "$TUI_W"
+  printf -v line "${_TUI_LM}${C_CYAN}│${C_RST}%b%*s\033[%dG${C_CYAN}│${C_RST}" "$text" "$pad" "" "$rcol"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_center() {
   local text="$1" line=""
+  local rcol=$(( TUI_W + _TUI_LM_W ))
   _vis_len "$text"
   local inner=$(( TUI_W - 2 ))
   local lp=$(( (inner - _VLEN) / 2 ))
   [ "$lp" -lt 0 ] && lp=0
   local rp=$(( inner - _VLEN - lp ))
   [ "$rp" -lt 0 ] && rp=0
-  printf -v line "${C_CYAN_B}║${C_RST}%*s%b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$lp" "" "$text" "$rp" "" "$TUI_W"
+  printf -v line "${_TUI_LM}${C_CYAN}│${C_RST}%*s%b%*s\033[%dG${C_CYAN}│${C_RST}" "$lp" "" "$text" "$rp" "" "$rcol"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_gpad() {
   local vis="$1" line=""
+  local rcol=$(( TUI_W + _TUI_LM_W ))
   _vis_len "$vis"
-  local pad=$(( 55 - _VLEN ))
+  local pad=$(( TUI_W - 4 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${C_CYAN_B}║${C_RST} %b%*s\033[%dG${C_CYAN_B}║${C_RST}" "$vis" "$pad" "" "$TUI_W"
+  printf -v line "${_TUI_LM}${C_CYAN}│${C_RST} %b%*s\033[%dG${C_CYAN}│${C_RST}" "$vis" "$pad" "" "$rcol"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -849,46 +991,47 @@ _f_item() {
   [ "$is_danger" -eq 1 ] && kcol="$C_RED_B"
   [ "$is_danger" -eq 2 ] && kcol="$C_YELLOW_B"
   [ "$is_danger" -eq 3 ] && kcol="$C_CYAN_B"
-  local max_t=$(( TUI_W - 8 - ${#key_lbl} ))
+  local rcol=$(( TUI_W + _TUI_LM_W ))
+  local max_t=$(( TUI_W - 10 - ${#key_lbl} ))
   [ "${#text}" -gt "$max_t" ] && text="${text:0:$((max_t - 3))}..."
-  local pad=$(( TUI_W - 6 - ${#key_lbl} - ${#text} ))
+  local pad=$(( TUI_W - 8 - ${#key_lbl} - ${#text} ))
   [ "$pad" -lt 0 ] && pad=0
   local sp=""
   printf -v sp '%*s' "$pad" ""
-  _hit_add "$_FRAME_ROW" 1 "$TUI_W" "item:${idx}"
+  _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) "$rcol" "item:${idx}"
   if [ "$idx" -eq "$sel" ]; then
-    _FRAME+="${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${text}${sp}${C_RST}"$'\033[K\n'
+    _FRAME+="${_TUI_LM}${C_CYAN}│${C_RST}${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${text}${sp}${C_RST}\033[${rcol}G${C_CYAN}│${C_RST}"$'\033[K\n'
   else
-    _FRAME+="   ${kcol}${key_lbl})${C_RST}  ${text}"$'\033[K\n'
+    _FRAME+="${_TUI_LM}${C_CYAN}│${C_RST}   ${kcol}${key_lbl})${C_RST}  ${text}${sp}\033[${rcol}G${C_CYAN}│${C_RST}"$'\033[K\n'
   fi
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
-_f_2col() {
-  local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
-  local l_ptr=" " r_ptr=" " l_fmt="$l_txt" r_fmt="$r_txt"
-  _hit_add "$_FRAME_ROW" 1 28 "item:${l_idx}"
-  _hit_add "$_FRAME_ROW" 29 64 "item:${r_idx}"
-  if [ "$sel" -eq "$l_idx" ]; then
-    l_ptr="${C_CYAN_B}▸${C_RST}"
-    l_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${l_txt} ${C_RST}"
+_f_menu_item() {
+  local idx="$1" sel="$2" key_lbl="$3" title="$4" desc="${5:-}" kcol="${6:-$C_GREEN_B}"
+  local rcol=$(( TUI_W + _TUI_LM_W ))
+  local title_w=24
+  local tcut="$title"
+  [ "${#tcut}" -gt "$title_w" ] && tcut="${tcut:0:$((title_w - 3))}..."
+  local tpad=$(( title_w - ${#tcut} ))
+  [ "$tpad" -lt 1 ] && tpad=1
+  local tsp=""
+  printf -v tsp '%*s' "$tpad" ""
+  local max_d=$(( TUI_W - 12 - ${#key_lbl} - title_w ))
+  local dcut="$desc"
+  [ "${#dcut}" -gt "$max_d" ] && dcut="${dcut:0:$((max_d - 3))}..."
+  _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) "$rcol" "item:${idx}"
+  if [ "$idx" -eq "$sel" ]; then
+    _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${tcut}${C_RST}${C_SEL_BG}${tsp}${C_CYAN}${dcut}${C_RST}"
+  else
+    _f_gpad "  ${kcol}${key_lbl})${C_RST}  ${C_WHITE}${tcut}${C_RST}${tsp}${C_DIM}${dcut}${C_RST}"
   fi
-  if [ "$sel" -eq "$r_idx" ]; then
-    r_ptr="${C_CYAN_B}▸${C_RST}"
-    r_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${r_txt} ${C_RST}"
-  fi
-  local pad_len=$(( 20 - ${#l_txt} ))
-  [ "$sel" -eq "$l_idx" ] && pad_len=$(( pad_len - 2 ))
-  [ "$pad_len" -lt 1 ] && pad_len=1
-  local spaces=""
-  printf -v spaces '%*s' "$pad_len" ""
-  _FRAME+=" ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"$'\033[K\n'
-  _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 _f_2col_box() {
   local sel="$1" l_idx="$2" l_key="$3" l_txt="$4" r_idx="$5" r_key="$6" r_txt="$7" r_color="${8:-$C_GREEN_B}" l_color="${9:-$C_GREEN_B}"
   local l_ptr=" " r_ptr=" " l_fmt="$l_txt" r_fmt="$r_txt"
-  _hit_add "$_FRAME_ROW" 1 28 "item:${l_idx}"
-  _hit_add "$_FRAME_ROW" 29 64 "item:${r_idx}"
+  local half=$(( TUI_W / 2 ))
+  _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((half + _TUI_LM_W)) "item:${l_idx}"
+  _hit_add "$_FRAME_ROW" $((half + 1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "item:${r_idx}"
   if [ "$sel" -eq "$l_idx" ]; then
     l_ptr="${C_CYAN_B}▸${C_RST}"
     l_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${l_txt} ${C_RST}"
@@ -897,12 +1040,12 @@ _f_2col_box() {
     r_ptr="${C_CYAN_B}▸${C_RST}"
     r_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${r_txt} ${C_RST}"
   fi
-  local pad_len=$(( 20 - ${#l_txt} ))
+  local pad_len=$(( half - 9 - ${#l_txt} ))
   [ "$sel" -eq "$l_idx" ] && pad_len=$(( pad_len - 2 ))
   [ "$pad_len" -lt 1 ] && pad_len=1
   local spaces=""
   printf -v spaces '%*s' "$pad_len" ""
-  _f_row " ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"
+  _f_row "  ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"
 }
 
 # ── Keyboard + SGR Mouse Input Helper ────────────────────────
@@ -1755,6 +1898,27 @@ set_logo_position() {
   esac
 }
 
+set_logo_preset() {
+  local p="${1:-}"
+  case "$p" in
+    compact)
+      jq_apply '.logo.position = "left" | .logo.padding = {top: 0, right: 2, left: 1}'
+      ok "Applied logo layout preset: compact (left, tight padding)" ;;
+    balanced)
+      jq_apply '.logo.position = "left" | .logo.padding = {top: 1, right: 4, left: 2}'
+      ok "Applied logo layout preset: balanced (left, airy padding)" ;;
+    cinematic)
+      jq_apply '.logo.position = "left" | .logo.padding = {top: 2, right: 6, left: 3}'
+      ok "Applied logo layout preset: cinematic (left, generous stage margins)" ;;
+    banner)
+      jq_apply '.logo.position = "top" | .logo.padding = {top: 1, right: 0, left: 2}'
+      ok "Applied logo layout preset: banner (top-aligned, ideal for narrow panes)" ;;
+    *)
+      echo "Usage: fastfetch-config logo preset <compact|balanced|cinematic|banner>"
+      return 1 ;;
+  esac
+}
+
 # Cached measurement of fastfetch info text width (single awk pass, no extra sed fork)
 _measure_info_width() {
   local cols="$1" mtime="" w="" cached_key="" cached_w=""
@@ -2357,14 +2521,14 @@ set_logo_size() {
 
 # ── Display settings ─────────────────────────────────────────
 manage_display() {
-  local sub="${1:-}" val="${2:-}"
+  local sub="${1:-}" val="${2:-}" val2="${3:-}"
   case "$sub" in
     ""|show|status)
       echo "Display settings:"
-      jq_read -r '.display // {} | "  separator: \(.separator // ": ")\n  key color: \(.color.keys // "default")\n  title color: \(.color.title // "default")\n  compact: \(.disableLinewrap // false)"' "$CONFIG_FILE" ;;
+      jq_read -r '.display // {} | "  separator: \(.separator // ": ")\n  key color: \(.color.keys // "default")\n  title color: \(.color.title // "default")\n  key width: \(.key.width // "auto")\n  key icons: \(.key.type // "string")\n  percent bars: \(if (.percent.type // 0) == 2 or (.percent.type // 0) == 3 then "on (width " + ((.bar.width // 10) | tostring) + ")" else "off" end)\n  compact: \(.disableLinewrap // false)"' "$CONFIG_FILE" ;;
     separator|sep)
       [ -z "$val" ] && { echo "Usage: fastfetch-config display separator <str|reset>"; return 1; }
-      if [ "$val" = "reset" ]; then
+      if [ "$val" = "reset" ] || [ "$val" = "auto" ]; then
         jq_apply 'del(.display.separator)'
         echo "Display separator reset to default"
       else
@@ -2372,14 +2536,17 @@ manage_display() {
         echo "Display separator set to: '$val'"
       fi ;;
     color|keycolor)
-      [ -z "$val" ] && { echo "Usage: fastfetch-config display color <color|reset>"; return 1; }
-      if [ "$val" = "reset" ]; then
+      [ -z "$val" ] && { echo "Usage: fastfetch-config display color <color|reset> [title-color]"; return 1; }
+      if [ "$val" = "reset" ] || [ "$val" = "auto" ]; then
         jq_apply 'del(.display.color)'
         echo "Display colors reset to default"
       else
-        local hex; hex=$(resolve_color "$val")
-        jq_apply --arg c "$hex" '.display = ((.display // {}) + {color: ((.display.color // {}) + {keys: $c, title: $c})})'
-        echo "Display key & title color set to: $hex"
+        local hex="" thex=""
+        hex=$(resolve_color "$val")
+        thex="$hex"
+        [ -n "$val2" ] && thex=$(resolve_color "$val2")
+        jq_apply --arg c "$hex" --arg t "$thex" '.display = ((.display // {}) + {color: ((.display.color // {}) + {keys: $c, title: $t})})'
+        echo "Display colors set: keys=$hex title=$thex"
       fi ;;
     compact)
       case "$val" in
@@ -2392,11 +2559,90 @@ manage_display() {
         *)
           echo "Usage: fastfetch-config display compact <on|off>" ;;
       esac ;;
+    bars|bar)
+      case "$val" in
+        on|blocks|block)
+          jq_apply '.display = ((.display // {}) + {percent: {type: 3}, bar: {char: {elapsed: "█", total: "░"}, width: 10}})'
+          ok "Progress bars enabled (blocks: █░, width 10)" ;;
+        line|slim)
+          jq_apply '.display = ((.display // {}) + {percent: {type: 3}, bar: {char: {elapsed: "━", total: "─"}, width: 12}})'
+          ok "Progress bars enabled (slim line: ━─, width 12)" ;;
+        pill|segment)
+          jq_apply '.display = ((.display // {}) + {percent: {type: 3}, bar: {char: {elapsed: "▰", total: "▱"}, width: 10}})'
+          ok "Progress bars enabled (segments: ▰▱, width 10)" ;;
+        dots|dot)
+          jq_apply '.display = ((.display // {}) + {percent: {type: 3}, bar: {char: {elapsed: "●", total: "○"}, width: 10}})'
+          ok "Progress bars enabled (dots: ●○, width 10)" ;;
+        width)
+          is_numeric "$val2" && [ "$val2" -ge 4 ] && [ "$val2" -le 30 ] || { echo "Usage: fastfetch-config display bars width <4-30>"; return 1; }
+          jq_apply --argjson w "$val2" '.display = ((.display // {}) + {percent: {type: 3}, bar: ((.display.bar // {}) + {width: $w})})'
+          ok "Progress bar width set to $val2" ;;
+        off|none|reset)
+          jq_apply 'del(.display.percent, .display.bar)'
+          ok "Progress bars disabled" ;;
+        *)
+          echo "Usage: fastfetch-config display bars <on|blocks|line|pill|dots|width N|off>" ;;
+      esac ;;
+    keywidth|kw)
+      if [ "$val" = "auto" ] || [ "$val" = "reset" ]; then
+        jq_apply 'del(.display.key.width)'
+        ok "Key column width reset to auto"
+      elif is_numeric "$val" && [ "$val" -ge 4 ] && [ "$val" -le 40 ]; then
+        jq_apply --argjson w "$val" '.display = ((.display // {}) + {key: ((.display.key // {}) + {width: $w})})'
+        ok "Key column width aligned to $val cols"
+      else
+        echo "Usage: fastfetch-config display keywidth <4-40|auto>"
+        return 1
+      fi ;;
+    icons|icon)
+      case "$val" in
+        nerd|both)
+          jq_apply '.display = ((.display // {}) + {key: ((.display.key // {}) + {type: "both"})})'
+          ok "Module key style: Nerd Font icon + label" ;;
+        icon-only|only)
+          jq_apply '.display = ((.display // {}) + {key: ((.display.key // {}) + {type: "icon"})})'
+          ok "Module key style: icon only" ;;
+        ascii|string|text)
+          jq_apply '.display = ((.display // {}) + {key: ((.display.key // {}) + {type: "string"})})'
+          ok "Module key style: clean text labels" ;;
+        none|off)
+          jq_apply '.display = ((.display // {}) + {key: ((.display.key // {}) + {type: "none"})})'
+          ok "Module key labels hidden" ;;
+        *)
+          echo "Usage: fastfetch-config display icons <nerd|icon-only|ascii|none>"
+          return 1 ;;
+      esac ;;
+    frame)
+      case "$val" in
+        rounded)
+          jq_apply '.display = ((.display // {}) + {separator: " │ ", key: ((.display.key // {}) + {width: 14})})'
+          set_module_text separator "─" >/dev/null 2>&1 || true
+          ok "Applied display frame style: rounded" ;;
+        sharp)
+          jq_apply '.display = ((.display // {}) + {separator: " ┃ ", key: ((.display.key // {}) + {width: 14})})'
+          set_module_text separator "━" >/dev/null 2>&1 || true
+          ok "Applied display frame style: sharp" ;;
+        double)
+          jq_apply '.display = ((.display // {}) + {separator: " ║ ", key: ((.display.key // {}) + {width: 14})})'
+          set_module_text separator "═" >/dev/null 2>&1 || true
+          ok "Applied display frame style: double" ;;
+        minimal)
+          jq_apply '.display = ((.display // {}) + {separator: "  ", key: ((.display.key // {}) + {width: 12})})'
+          set_module_text separator "·" >/dev/null 2>&1 || true
+          ok "Applied display frame style: minimal" ;;
+        none|reset)
+          jq_apply 'del(.display.separator, .display.key.width)'
+          set_module_text separator "auto" >/dev/null 2>&1 || true
+          ok "Reset display frame style to default" ;;
+        *)
+          echo "Usage: fastfetch-config display frame <rounded|sharp|double|minimal|none>"
+          return 1 ;;
+      esac ;;
     reset)
       jq_apply 'del(.display)'
       echo "All display settings reset to default" ;;
     *)
-      echo "Usage: fastfetch-config display <show|separator|color|compact|reset> [value]" ;;
+      echo "Usage: fastfetch-config display <show|separator|color|compact|bars|keywidth|icons|frame|reset> [value]" ;;
   esac
 }
 
@@ -3896,43 +4142,232 @@ set_color() {
   echo -e "Logo color $slot set to: $(_hex_swatch "$color_val") $color_val"
 }
 
+# Unified Color Theme Registry (single source of truth for CLI, TUI, and Live Preview)
+# Format: name<TAB>c1 c2 c3 c4 c5 c6
+_theme_registry() {
+  cat <<'THEMES'
+nord	#88C0D0 #81A1C1 #5E81AC #8FBCBB #A3BE8C #B48EAD
+catppuccin	#CBA6F7 #89B4FA #94E2D5 #F5C2E7 #FAB387 #A6E3A1
+dracula	#BD93F9 #FF79C6 #8BE9FD #50FA7B #FFB86C #FF5555
+gruvbox	#FABD2F #FE8019 #FB4934 #B8BB26 #83A598 #D3869B
+tokyonight	#7AA2F7 #7DCFFF #BB9AF7 #9ECE6A #E0AF68 #F7768E
+rosepine	#EBBCBA #C4A7E7 #9CCFD8 #F6C177 #31748F #EB6F92
+monokai	#A6E22E #F92672 #66D9EF #FD971F #AE81FF #E6DB74
+everforest	#A7C080 #83C092 #7FBBB3 #DBBC7F #E69875 #D699B6
+kanagawa	#7E9CD8 #7FB4CA #957FB8 #98BB6C #E6C384 #E46876
+onedark	#61AFEF #C678DD #56B6C2 #98C379 #E5C07B #E06C75
+solarized	#268BD2 #2AA198 #859900 #B58900 #CB4B16 #D33682
+ayu	#FFB454 #59C2FF #AAD94C #F29668 #D2A6FF #F07178
+material	#82AAFF #C792EA #89DDFF #C3E88D #FFCB6B #F07178
+synthwave	#FF7EDB #36F9F6 #FEDE5D #72F1B8 #FE4450 #B893CE
+gruvbox-light	#B57614 #AF3A03 #9D0006 #79740E #427B58 #8F3F71
+matrix	#00FF7F #32CD32 #228B22 #006400 #7CFC00 #98FB98
+sunset	#FF6347 #FF8C00 #FFD700 #DC143C #FF1493 #FF7F50
+ocean	#00FFFF #00BFFF #1E90FF #40E0D0 #4169E1 #7FFFD4
+THEMES
+}
+
+_sync_fx_theme_accents() {
+  local hex1="$1" hex2="${2:-$1}" tname="${3:-}"
+  command -v python3 &>/dev/null || return 0
+  python3 - "$CONFIG_DIR/.fx_prefs.json" "$hex1" "$hex2" "$tname" << 'PYFXSYNC' 2>/dev/null || true
+import json, os, sys
+p, h1, h2 = sys.argv[1], sys.argv[2].lstrip("#"), sys.argv[3].lstrip("#")
+tname = sys.argv[4] if len(sys.argv) > 4 else ""
+if len(h1) != 6 or len(h2) != 6:
+    sys.exit(0)
+rgb1 = [int(h1[i:i+2], 16) for i in (0, 2, 4)]
+rgb2 = [int(h2[i:i+2], 16) for i in (0, 2, 4)]
+d = {}
+if os.path.isfile(p):
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+    except Exception:
+        d = {}
+d["theme_accent_rgb"] = rgb1
+d["theme_secondary_rgb"] = rgb2
+if tname:
+    d["theme_name"] = tname
+os.makedirs(os.path.dirname(p), exist_ok=True)
+with open(p, "w", encoding="utf-8") as fh:
+    json.dump(d, fh, indent=2)
+PYFXSYNC
+}
+
 apply_color_theme() {
   local theme="${1:-}"
-  if [ "$theme" = "random" ] || [ "$theme" = "rand" ]; then
-    local all_themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
-    theme="${all_themes[$(( RANDOM % ${#all_themes[@]} ))]}"
-  fi
   case "$theme" in
-    nord)
-      jq_apply '.logo.color = {"1":"#88C0D0","2":"#81A1C1","3":"#5E81AC","4":"#8FBCBB","5":"#A3BE8C","6":"#B48EAD"}' ;;
-    catppuccin|mocha)
-      jq_apply '.logo.color = {"1":"#CBA6F7","2":"#89B4FA","3":"#94E2D5","4":"#F5C2E7","5":"#FAB387","6":"#A6E3A1"}' ;;
-    dracula)
-      jq_apply '.logo.color = {"1":"#BD93F9","2":"#FF79C6","3":"#8BE9FD","4":"#50FA7B","5":"#FFB86C","6":"#FF5555"}' ;;
-    gruvbox)
-      jq_apply '.logo.color = {"1":"#FABD2F","2":"#FE8019","3":"#FB4934","4":"#B8BB26","5":"#83A598","6":"#D3869B"}' ;;
-    tokyonight|tokyo)
-      jq_apply '.logo.color = {"1":"#7AA2F7","2":"#7DCFFF","3":"#BB9AF7","4":"#9ECE6A","5":"#E0AF68","6":"#F7768E"}' ;;
-    rosepine|rose)
-      jq_apply '.logo.color = {"1":"#EBBCBA","2":"#C4A7E7","3":"#9CCFD8","4":"#F6C177","5":"#31748F","6":"#EB6F92"}' ;;
-    monokai)
-      jq_apply '.logo.color = {"1":"#A6E22E","2":"#F92672","3":"#66D9EF","4":"#FD971F","5":"#AE81FF","6":"#E6DB74"}' ;;
-    matrix|hacker)
-      jq_apply '.logo.color = {"1":"#00FF7F","2":"#32CD32","3":"#228B22","4":"#006400","5":"#7CFC00"}' ;;
-    sunset|fire)
-      jq_apply '.logo.color = {"1":"#FF6347","2":"#FF8C00","3":"#FFD700","4":"#DC143C","5":"#FF1493"}' ;;
-    ocean|cyan)
-      jq_apply '.logo.color = {"1":"#00FFFF","2":"#00BFFF","3":"#1E90FF","4":"#40E0D0","5":"#4169E1"}' ;;
-    everforest|forest)
-      jq_apply '.logo.color = {"1":"#A7C080","2":"#83C092","3":"#7FBBB3","4":"#DBBC7F","5":"#E69875","6":"#D699B6"}' ;;
-    kanagawa|wave)
-      jq_apply '.logo.color = {"1":"#7E9CD8","2":"#7FB4CA","3":"#957FB8","4":"#98BB6C","5":"#E6C384","6":"#E46876"}' ;;
-    *)
-      echo "Unknown color theme: $theme"
-      echo "Available: nord, catppuccin, dracula, gruvbox, tokyonight, rosepine, monokai, matrix, sunset, ocean, everforest, kanagawa, random"
-      return 1 ;;
+    list)
+      echo "Available color themes:"
+      local _tn="" _tc="" _c="" _sw=""
+      while IFS=$'\t' read -r _tn _tc; do
+        _sw=""
+        for _c in $_tc; do _sw+="$(_hex_swatch "$_c") "; done
+        printf "  %-15s %b\n" "$_tn" "$_sw"
+      done < <(_theme_registry)
+      return 0 ;;
+    mocha) theme="catppuccin" ;;
+    tokyo) theme="tokyonight" ;;
+    rose) theme="rosepine" ;;
+    hacker) theme="matrix" ;;
+    fire) theme="sunset" ;;
+    cyan) theme="ocean" ;;
+    forest) theme="everforest" ;;
+    wave) theme="kanagawa" ;;
+    random|rand)
+      local -a all_themes=()
+      local _tn=""
+      while IFS=$'\t' read -r _tn _; do
+        [ -n "$_tn" ] && all_themes+=("$_tn")
+      done < <(_theme_registry)
+      theme="${all_themes[$(( RANDOM % ${#all_themes[@]} ))]}" ;;
   esac
-  echo "Applied logo color theme: $theme"
+  local cols=""
+  cols=$(_theme_registry | awk -F'\t' -v t="$theme" '$1 == t { print $2; exit }')
+  if [ -z "$cols" ]; then
+    echo "Unknown color theme: $theme"
+    echo "Available: $(_theme_registry | cut -f1 | tr '\n' ' ')random"
+    return 1
+  fi
+  local c1="" c2="" c3="" c4="" c5="" c6=""
+  read -r c1 c2 c3 c4 c5 c6 <<< "$cols"
+  jq_apply --arg c1 "$c1" --arg c2 "$c2" --arg c3 "$c3" --arg c4 "$c4" --arg c5 "$c5" --arg c6 "$c6" \
+    '.logo.color = {"1":$c1,"2":$c2,"3":$c3,"4":$c4,"5":$c5,"6":$c6}'
+  _sync_fx_theme_accents "$c1" "$c2" "$theme"
+  echo -e "Applied color theme: ${C_BOLD}${theme}${C_RST} $(_hex_swatch "$c1")$(_hex_swatch "$c2")$(_hex_swatch "$c3")$(_hex_swatch "$c4")"
+}
+
+# WCAG 2.1 Terminal Contrast Auditor & Auto-Fixer
+audit_colors() {
+  local fix=0 bg_mode="auto" arg=""
+  for arg in "$@"; do
+    case "$arg" in
+      --fix|-f) fix=1 ;;
+      --light)  bg_mode="light" ;;
+      --dark)   bg_mode="dark" ;;
+    esac
+  done
+  command -v python3 &>/dev/null || { warn "python3 is required for color contrast audit"; return 1; }
+  local raw=""
+  raw=$(strip_jsonc "$CONFIG_FILE" 2>/dev/null || cat "$CONFIG_FILE")
+  local fixed_json=""
+  fixed_json=$(FF_AUDIT_RAW="$raw" COLORFGBG="${COLORFGBG:-}" python3 - "$bg_mode" "$fix" << 'PYAUDIT'
+import json, os, sys
+
+bg_mode = sys.argv[1]
+do_fix = sys.argv[2] == "1"
+try:
+    cfg = json.loads(os.environ.get("FF_AUDIT_RAW", "{}"))
+except Exception as e:
+    sys.stderr.write(f"Invalid JSON in config: {e}\n")
+    sys.exit(2)
+
+if bg_mode == "auto":
+    fgbg = os.environ.get("COLORFGBG", "")
+    bg_is_light = False
+    if ";" in fgbg:
+        try:
+            bg_idx = int(fgbg.split(";")[-1])
+            if bg_idx in (7, 15):
+                bg_is_light = True
+        except Exception:
+            pass
+    bg_rgb = (246, 246, 248) if bg_is_light else (18, 20, 26)
+    bg_label = "light" if bg_is_light else "dark"
+else:
+    bg_is_light = (bg_mode == "light")
+    bg_rgb = (246, 246, 248) if bg_is_light else (18, 20, 26)
+    bg_label = bg_mode
+
+def rel_lum(r, g, b):
+    def ch(v):
+        x = v / 255.0
+        return x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+def contrast(c1, c2):
+    l1, l2 = rel_lum(*c1), rel_lum(*c2)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
+
+def parse_hex(val):
+    if not isinstance(val, str):
+        return None
+    s = val.strip().lstrip("#")
+    if len(s) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in s):
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    return None
+
+def adjust_contrast(rgb, target_bg, min_ratio=4.5):
+    r, g, b = rgb
+    for step in range(1, 22):
+        t = step / 22.0
+        if bg_is_light:
+            cand = (int(r * (1.0 - t)), int(g * (1.0 - t)), int(b * (1.0 - t)))
+        else:
+            cand = (int(r + (255 - r) * t), int(g + (255 - g) * t), int(b + (255 - b) * t))
+        if contrast(cand, target_bg) >= min_ratio:
+            return cand
+    return (24, 24, 28) if bg_is_light else (235, 240, 250)
+
+def to_hex(rgb):
+    return "#%02X%02X%02X" % rgb
+
+targets = []
+lcols = (cfg.get("logo") or {}).get("color") or {}
+if isinstance(lcols, dict):
+    for k in sorted(lcols.keys()):
+        targets.append(("logo.color." + str(k), lcols, k))
+dcols = (cfg.get("display") or {}).get("color") or {}
+if isinstance(dcols, dict):
+    for k in ("keys", "title"):
+        if k in dcols:
+            targets.append(("display.color." + k, dcols, k))
+
+sys.stderr.write(f"WCAG 2.1 Color Contrast Audit (terminal bg: {bg_label})\n")
+low_count = 0
+checked = 0
+changed = 0
+for label, container, key in targets:
+    val = container.get(key)
+    rgb = parse_hex(val)
+    if rgb is None:
+        continue
+    checked += 1
+    ratio = contrast(rgb, bg_rgb)
+    status = "PASS" if ratio >= 4.5 else ("AA-Large" if ratio >= 3.0 else "LOW")
+    if ratio < 4.5:
+        low_count += 1
+        if do_fix:
+            new_rgb = adjust_contrast(rgb, bg_rgb, 4.8)
+            new_hex = to_hex(new_rgb)
+            new_ratio = contrast(new_rgb, bg_rgb)
+            container[key] = new_hex
+            changed += 1
+            sys.stderr.write(f"  [FIXED] {label:<18} {val} ({ratio:.2f}:1) -> {new_hex} ({new_ratio:.2f}:1)\n")
+        else:
+            sys.stderr.write(f"  [{status:<8}] {label:<18} {val} ({ratio:.2f}:1 - recommend >= 4.5:1)\n")
+    else:
+        sys.stderr.write(f"  [PASS    ] {label:<18} {val} ({ratio:.2f}:1)\n")
+
+if checked == 0:
+    sys.stderr.write("  No hex colors set in logo.color or display.color (using terminal defaults).\n")
+elif low_count == 0:
+    sys.stderr.write(f"All {checked} hex color(s) pass WCAG AA contrast.\n")
+elif not do_fix:
+    sys.stderr.write(f"{low_count}/{checked} color(s) below 4.5:1. Run 'ff color audit --fix' to harmonize.\n")
+
+if do_fix and changed > 0:
+    print(json.dumps(cfg, indent=2))
+PYAUDIT
+  )
+  if [ "$fix" -eq 1 ] && [ -n "$fixed_json" ]; then
+    _push_undo_snapshot
+    printf '%s\n' "$fixed_json" > "$CONFIG_FILE"
+    rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
+    ok "Harmonized low-contrast colors (run 'ff undo' to revert)"
+  fi
 }
 
 reset_colors() { jq_apply '.logo.color = {}'; echo "All logo color overrides cleared"; }
@@ -4316,6 +4751,55 @@ add_module() {
       || jq_apply --arg n "$name" '.modules += [$n]'
   fi
   echo "Added module: $name"
+}
+
+# Custom static label module (e.g. ff module custom "Quote" "Stay curious")
+add_custom_module() {
+  local key="${1:-}" fmt="${2:-}"
+  if [ -z "$key" ] || [ -z "$fmt" ]; then
+    echo "Usage: fastfetch-config module custom <label> <text>"
+    return 1
+  fi
+  jq_apply --arg k "$key" --arg f "$fmt" '.modules += [{type: "custom", key: $k, format: $f}]'
+  ok "Added custom module '$key' -> '$fmt'"
+}
+
+# Dynamic shell-command module (e.g. ff module cmd "Git" "git rev-parse --abbrev-ref HEAD 2>/dev/null || echo none")
+add_command_module() {
+  local key="${1:-}" cmd_text="${2:-}"
+  if [ -z "$key" ] || [ -z "$cmd_text" ]; then
+    echo "Usage: fastfetch-config module cmd <label> \"<shell-command>\""
+    return 1
+  fi
+  jq_apply --arg k "$key" --arg t "$cmd_text" '.modules += [{type: "command", key: $k, text: $t}]'
+  ok "Added dynamic command module '$key'"
+}
+
+# Direct JSONC dot-path getter / setter with automatic undo snapshot
+get_config_path() {
+  local path="${1:-.}"
+  [[ "$path" != .* ]] && path=".$path"
+  jq_read -r "$path" "$CONFIG_FILE"
+}
+
+set_config_path() {
+  local path="${1:-}" val="${2:-}"
+  if [ -z "$path" ] || [ $# -lt 2 ]; then
+    echo "Usage: fastfetch-config set <dot.path> <value>"
+    return 1
+  fi
+  [[ "$path" != .* ]] && path=".$path"
+  case "$val" in
+    true|false|null)
+      jq_apply --argjson v "$val" "$path = \$v" ;;
+    *)
+      if [[ "$val" =~ ^-?[0-9]+$ ]] || [[ "$val" =~ ^[\{\[] ]]; then
+        jq_apply --argjson v "$val" "$path = \$v" 2>/dev/null || jq_apply --arg v "$val" "$path = \$v"
+      else
+        jq_apply --arg v "$val" "$path = \$v"
+      fi ;;
+  esac
+  ok "Set $path = $val"
 }
 
 remove_module() {
@@ -6610,6 +7094,12 @@ preset_modules() {
       printf '%s' '["title",{"type":"os","key":"os"},"host","kernel","uptime","packages","memory"]' ;;
     neofetch)
       printf '%s' '["title","separator",{"type":"os","keyIcon":"\uf17c"},"host","kernel","uptime","packages","shell","display","de","wm","wmtheme","theme","icons","terminal","terminalfont","cpu","gpu","memory","break","colors"]' ;;
+    dev|developer)
+      printf '%s' '["title","separator",{"type":"os","keyIcon":"\uf17c"},"kernel","uptime","packages","shell","editor","terminal","terminalfont","cpu","gpu","memory",{"type":"disk","folders":"/"},"localip","break","colors"]' ;;
+    laptop|mobile)
+      printf '%s' '["title","separator",{"type":"os","keyIcon":"\uf17c"},"host","kernel","uptime","shell","display","cpu","gpu","memory","battery","poweradapter","brightness","wifi","bluetooth","break","colors"]' ;;
+    compact-nerd|nerd)
+      printf '%s' '["title","separator",{"type":"os","key":"󰣇 OS"},{"type":"kernel","key":" Ker"},{"type":"uptime","key":"󰅐 Up"},{"type":"packages","key":"󰏖 Pkg"},{"type":"shell","key":" Sh"},{"type":"cpu","key":" CPU"},{"type":"memory","key":"󰍛 RAM"},{"type":"disk","folders":"/","key":"󰋊 Dsk"},"break","colors"]' ;;
     hardware)
       printf '%s' '["title","separator",{"type":"os","keyIcon":"\uf17c"},"host","board","bios","kernel","cpu","gpu","vulkan","memory","swap",{"type":"disk","folders":"/"},"battery","power","break","colors"]' ;;
     server)
@@ -6633,9 +7123,9 @@ preset_modules() {
 apply_preset() {
   local name="${1:-}" mods count
   case "$name" in
-    default|minimal|pfetch|neofetch|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) ;;
-    "") echo "Usage: fastfetch-config preset <default|minimal|pfetch|neofetch|hardware|server|full|logo-only>"; return 1 ;;
-    *) echo "Unknown preset: $name"; echo "Presets: default, minimal, pfetch, neofetch, hardware, server, full, logo-only (or player/none)"; return 1 ;;
+    default|minimal|pfetch|neofetch|dev|developer|laptop|mobile|compact-nerd|nerd|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) ;;
+    "") echo "Usage: fastfetch-config preset <default|minimal|pfetch|neofetch|dev|laptop|compact-nerd|hardware|server|full|logo-only>"; return 1 ;;
+    *) echo "Unknown preset: $name"; echo "Presets: default, minimal, pfetch, neofetch, dev, laptop, compact-nerd, hardware, server, full, logo-only"; return 1 ;;
   esac
   mods=$(preset_modules "$name")
   [ -n "$mods" ] || { echo "Couldn't build the '$name' preset"; return 1; }
@@ -6672,7 +7162,7 @@ _find_real_bin() {
 run_fetch_style() {
   local style="${1:-}"
   case "$style" in
-    default|minimal|pfetch|neofetch|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) shift ;;
+    default|minimal|pfetch|neofetch|dev|developer|laptop|mobile|compact-nerd|nerd|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) shift ;;
     *)
       auto_logo_mode
       check_update_quiet
@@ -8097,9 +8587,10 @@ nf_gallery() {
           while true; do
             _cursor_show
             printf '\033[2J\033[H'
-            _tui_line
-            _gpad "${C_BOLD}Neofetch Preview ($((idx + 1))/${total}): ${C_CYAN_B}${logos[$idx]}${C_RST}"
-            _tui_sep "═"
+            in_kitty && printf '\033_Ga=d,d=A\033\\' || true
+            echo -e "\n  ${C_CYAN}╭${_TUI_BAR_S}╮${C_RST}"
+            echo -e "  ${C_CYAN}│${C_RST} ${C_BOLD}Neofetch Preview ($((idx + 1))/${total}):${C_RST} ${C_CYAN_B}${logos[$idx]}${C_RST}"
+            echo -e "  ${C_CYAN}╰${_TUI_BAR_S}╯${C_RST}\n"
             if [ -n "$real_nf" ]; then
               if [ "$mode" = "custom" ]; then
                 "$real_nf" --source "$LOGOS_DIR/${logos[$idx]}" 2>&1 || true
@@ -8113,7 +8604,7 @@ nf_gallery() {
                 fastfetch --config "$CONFIG_FILE" --logo-type builtin --logo "${logos[$idx]}" --pipe false 2>&1 || true
               fi
             fi
-            _tui_bot
+            echo -e "\n  ${C_DIM}${_TUI_BAR_S}${C_RST}"
             echo -e "  ${C_DIM}[y/Enter] Apply to neofetch  [←/→] Prev/Next  [x] Random  [q/Esc] Gallery${C_RST}"
             echo -n "$(echo -e "${C_CYAN_B}▸${C_RST} ")"
             _read_key
@@ -8593,9 +9084,28 @@ run_neofetch_compat() {
   run_fetch_style neofetch "${ff_args[@]}"
 }
 
-# ── Named Profiles ───────────────────────────────────────────
+# Portable unified diff helper (safe on GNU diff, BSD/macOS diff, and busybox)
+_safe_diff() {
+  local f1="$1" f2="$2"
+  if command -v diff &>/dev/null; then
+    if diff --color=auto -u /dev/null /dev/null >/dev/null 2>&1; then
+      diff --color=auto -u "$f1" "$f2" || true
+    else
+      diff -u "$f1" "$f2" || true
+    fi
+  else
+    echo "diff not found - install diffutils to see a proper diff"
+    echo "--- $f1"
+    cat "$f1"
+    echo ""
+    echo "+++ $f2"
+    cat "$f2"
+  fi
+}
+
+# ── Named Profiles (save, load, clone, rename, diff, export, delete) ────
 manage_profile() {
-  local sub="${1:-}" name="${2:-}"
+  local sub="${1:-}" name="${2:-}" arg3="${3:-}"
   mkdir -p "$PROFILES_DIR"
   case "$sub" in
     list|"")
@@ -8605,57 +9115,127 @@ manage_profile() {
         echo "Save one with: ff profile save <name>"
         return 0
       fi
-      echo "Saved profiles:"
+      echo "Saved profiles (${#files[@]}):"
       for f in "${files[@]}"; do
-        printf '  %-24s (%s)\n' "$(basename "$f" .jsonc)" "$(stat_mtime_str "$f")"
+        local pmods=""
+        pmods=$(jq_read -r '(.modules // []) | length' "$f" 2>/dev/null || echo "?")
+        printf '  %-24s  (%2s mods, %s)\n' "$(basename "$f" .jsonc)" "$pmods" "$(stat_mtime_str "$f")"
       done ;;
     save|create)
       [ -z "$name" ] && { echo "Usage: fastfetch-config profile save <name>"; return 1; }
-      cp -f "$CONFIG_FILE" "$PROFILES_DIR/$name.jsonc"
-      ok "Saved profile '$name'" ;;
+      local slug=""
+      slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
+      cp -f "$CONFIG_FILE" "$PROFILES_DIR/$slug.jsonc"
+      ok "Saved profile '$slug'" ;;
     load|use|apply)
       [ -z "$name" ] && { echo "Usage: fastfetch-config profile load <name>"; return 1; }
-      local src="$PROFILES_DIR/$name.jsonc"
-      [ ! -f "$src" ] && { echo "Profile '$name' not found"; return 1; }
-      cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+      local slug=""
+      slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
+      local src="$PROFILES_DIR/$slug.jsonc"
+      [ ! -f "$src" ] && { echo "Profile '$slug' not found"; return 1; }
+      _push_undo_snapshot
       cp -f "$src" "$CONFIG_FILE"
       rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
-      ok "Loaded profile '$name'" ;;
+      ok "Loaded profile '$slug'" ;;
+    clone|cp|copy)
+      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: fastfetch-config profile clone <src> <dest>"; return 1; }
+      local s1="" s2=""
+      s1=$(_safe_slug "$name") || { err "Invalid source profile name"; return 1; }
+      s2=$(_safe_slug "$arg3") || { err "Invalid destination profile name"; return 1; }
+      [ ! -f "$PROFILES_DIR/$s1.jsonc" ] && { echo "Profile '$s1' not found"; return 1; }
+      cp -f "$PROFILES_DIR/$s1.jsonc" "$PROFILES_DIR/$s2.jsonc"
+      ok "Cloned profile '$s1' -> '$s2'" ;;
+    rename|mv)
+      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: fastfetch-config profile rename <old> <new>"; return 1; }
+      local s1="" s2=""
+      s1=$(_safe_slug "$name") || { err "Invalid source profile name"; return 1; }
+      s2=$(_safe_slug "$arg3") || { err "Invalid new profile name"; return 1; }
+      [ ! -f "$PROFILES_DIR/$s1.jsonc" ] && { echo "Profile '$s1' not found"; return 1; }
+      mv -f "$PROFILES_DIR/$s1.jsonc" "$PROFILES_DIR/$s2.jsonc"
+      ok "Renamed profile '$s1' -> '$s2'" ;;
+    diff)
+      [ -z "$name" ] && { echo "Usage: fastfetch-config profile diff <name> [other]"; return 1; }
+      local s1="" s2="" f1="" f2="$CONFIG_FILE"
+      s1=$(_safe_slug "$name") || { err "Invalid profile name"; return 1; }
+      f1="$PROFILES_DIR/$s1.jsonc"
+      [ ! -f "$f1" ] && { echo "Profile '$s1' not found"; return 1; }
+      if [ -n "$arg3" ]; then
+        s2=$(_safe_slug "$arg3") || { err "Invalid second profile name"; return 1; }
+        f2="$PROFILES_DIR/$s2.jsonc"
+        [ ! -f "$f2" ] && { echo "Profile '$s2' not found"; return 1; }
+      fi
+      _safe_diff "$f1" "$f2" ;;
+    export)
+      [ -z "$name" ] && { echo "Usage: fastfetch-config profile export <name> [out.ffpack]"; return 1; }
+      local s1=""
+      s1=$(_safe_slug "$name") || { err "Invalid profile name"; return 1; }
+      local src="$PROFILES_DIR/$s1.jsonc"
+      [ ! -f "$src" ] && { echo "Profile '$s1' not found"; return 1; }
+      local out="${arg3:-${s1}.ffpack}"
+      local saved_cfg="$CONFIG_FILE"
+      CONFIG_FILE="$src"
+      export_config "$out"
+      local rc=$?
+      CONFIG_FILE="$saved_cfg"
+      return "$rc" ;;
     delete|remove|rm)
       [ -z "$name" ] && { echo "Usage: fastfetch-config profile delete <name>"; return 1; }
-      local src="$PROFILES_DIR/$name.jsonc"
-      [ ! -f "$src" ] && { echo "Profile '$name' not found"; return 1; }
+      local slug=""
+      slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
+      local src="$PROFILES_DIR/$slug.jsonc"
+      [ ! -f "$src" ] && { echo "Profile '$slug' not found"; return 1; }
       rm -f "$src"
-      echo "Deleted profile '$name'" ;;
+      echo "Deleted profile '$slug'" ;;
     *)
-      echo "Usage: fastfetch-config profile <list|save|load|delete> [name]" ;;
+      echo "Usage: fastfetch-config profile <list|save|load|clone|rename|diff|export|delete> [name] [arg]" ;;
   esac
 }
 
+# Shared concise config summary helper (used by status, stats, and diag)
+_print_config_summary() {
+  local logo_type="" logo_src="" mod_count="0"
+  IFS=$'\t' read -r logo_type logo_src mod_count < <(jq_read -r '[.logo.type // "auto", (.logo.source // ""), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t\t0')
+  local img_mode="disabled"
+  is_image_type "$logo_type" && img_mode="enabled ($logo_type)"
+  echo "  Version:    $VERSION"
+  echo "  Config:     $CONFIG_FILE"
+  echo "  Logo:       ${logo_src:-auto} ($logo_type)"
+  echo "  Image:      $img_mode"
+  echo "  OS name:    $(get_osname)"
+  echo "  Modules:    $mod_count"
+  mkdir -p "$BACKUP_DIR" "$PROFILES_DIR"
+  shopt -s nullglob
+  local baks=("$BACKUP_DIR"/*.jsonc)
+  local profs=("$PROFILES_DIR"/*.jsonc)
+  shopt -u nullglob
+  echo "  Backups:    ${#baks[@]}  |  Profiles: ${#profs[@]}  |  Undo depth: $(_undo_depth)"
+}
+
 show_diag() {
-  local r=""; r="$r$(command -v jq &>/dev/null && echo "jq: $(jq --version 2>/dev/null || echo '?')" || echo "jq: NOT FOUND")"
+  local r=""
+  r="$r$(command -v jq &>/dev/null && echo "jq: $(jq --version 2>/dev/null || echo '?')" || echo "jq: NOT FOUND")"
   r="$r\nfastfetch: $(fastfetch --version 2>/dev/null | head -n 1 || echo 'NOT FOUND')"
   r="$r\nBash: ${BASH_VERSION:-?}"
-  r="$r\nConfig: $CONFIG_FILE ($([ -f "$CONFIG_FILE" ] && echo 'exists' || echo 'MISSING'))"
+  r="$r\nShell: ${SHELL:-?} / Terminal: ${TERM:-?} (COLORTERM=${COLORTERM:-none})"
   r="$r\nLogos: $LOGOS_DIR ($([ -d "$LOGOS_DIR" ] && echo "$(ls "$LOGOS_DIR" 2>/dev/null | wc -l | tr -d ' ') files" || echo 'MISSING'))"
-  r="$r\nBackups: $BACKUP_DIR ($([ -d "$BACKUP_DIR" ] && echo "$(ls "$BACKUP_DIR" 2>/dev/null | wc -l | tr -d ' ') files" || echo 'MISSING'))"
-  r="$r\nProfiles: $PROFILES_DIR ($([ -d "$PROFILES_DIR" ] && echo "$(ls "$PROFILES_DIR" 2>/dev/null | wc -l | tr -d ' ') files" || echo '0 files'))"
   r="$r\nLogo cache: $([ -f "$LOGOS_CACHE" ] && echo "warm ($(($(wc -l < "$LOGOS_CACHE" | tr -d ' ') - 1)) logos)" || echo "cold")"
-  r="$r\nShell: ${SHELL:-?} / Terminal: ${TERM:-?}"
-  if command -v jq &>/dev/null && [ -f "$CONFIG_FILE" ]; then
-    r="$r\nCurrent logo: $(get_logo)"
-    r="$r\nCurrent OS name: $(get_osname)"
-    r="$r\nImage: $(get_image)"
-    r="$r\nModules: $(list_modules | tr '\n' ' ')"
-  fi
   echo -e "$r"
+  if command -v jq &>/dev/null && [ -f "$CONFIG_FILE" ]; then
+    echo "Config summary:"
+    _print_config_summary
+    echo "  Active mods: $(list_modules | tr '\n' ' ')"
+  fi
 }
 
 # ── Backup / Restore ─────────────────────────────────────────
 backup_config() {
   local name="${1:-}"
   mkdir -p "$BACKUP_DIR"
-  [ -z "$name" ] && name="backup-$(date +%Y%m%d-%H%M%S)"
+  if [ -z "$name" ]; then
+    name="backup-$(date +%Y%m%d-%H%M%S)"
+  else
+    name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
+  fi
   local dest="$BACKUP_DIR/$name.jsonc"
   if [ -f "$dest" ]; then
     echo -n "Backup '$name' already exists. Overwrite? (y/N): "
@@ -8697,9 +9277,10 @@ list_backups() {
 restore_config() {
   local name="${1:-}"
   [ -z "$name" ] && { echo "Canceled (no backup name specified)"; return 0; }
+  name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   local src="$BACKUP_DIR/$name.jsonc"
   [ ! -f "$src" ] && { echo "Backup '$name' not found"; echo "Use 'ff backup list' to see available backups"; return 0; }
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
   cp -f "$src" "$CONFIG_FILE"
   rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
   echo "Restored backup: $name"
@@ -8708,6 +9289,7 @@ restore_config() {
 remove_backup() {
   local name="${1:-}"
   [ -z "$name" ] && { echo "Usage: fastfetch-config backup remove <name>"; return 0; }
+  name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   local file="$BACKUP_DIR/$name.jsonc"
   [ ! -f "$file" ] && { echo "Backup '$name' not found"; return 0; }
   rm "$file"
@@ -8741,45 +9323,23 @@ diff_config() {
     [ ${#files[@]} -eq 0 ] && { echo "No backups available for diff"; return 0; }
     last="${files[${#files[@]}-1]}"
     name=$(basename "$last" .jsonc)
+  else
+    name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   fi
   local src="$BACKUP_DIR/$name.jsonc"
   [ ! -f "$src" ] && { echo "Backup '$name' not found"; return 0; }
-  if command -v diff &>/dev/null; then
-    diff --color=auto -u "$src" "$CONFIG_FILE" || true
-  else
-    echo "diff not found - install diffutils to see a proper diff"
-    echo "--- $name -------------------------------------------------------------------------"
-    cat "$src"
-    echo
-    echo "+++ current ---------------------------------------------------------------------"
-    cat "$CONFIG_FILE"
-  fi
+  _safe_diff "$src" "$CONFIG_FILE"
 }
 
 # ── Quick stats ────────────────────────────────────────────────
 show_stats() {
-  local logo_type="" logo_src=""
-  IFS=$'\t' read -r logo_type logo_src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
-  local img_mode=""; is_image_type "$logo_type" && img_mode=" ($logo_type)" || true
   echo -e "${C_BOLD}System info:${C_RST}"
   if command -v fastfetch &>/dev/null; then
     fastfetch --logo-type none --pipe 2>/dev/null | head -12 || echo "  (fastfetch unavailable)"
   fi
   echo
   echo -e "${C_BOLD}Config:${C_RST}"
-  echo "  Version:    $VERSION"
-  echo "  Config:     $CONFIG_FILE"
-  echo "  Logo:       ${logo_src:-auto}${img_mode}"
-  echo "  OS name:    $(get_osname)"
-  local mod_count; mod_count=$(list_modules | wc -l | tr -d '[:space:]')
-  echo "  Modules:    $mod_count"
-  mkdir -p "$BACKUP_DIR" "$PROFILES_DIR"
-  shopt -s nullglob
-  local baks=("$BACKUP_DIR"/*.jsonc)
-  local profs=("$PROFILES_DIR"/*.jsonc)
-  shopt -u nullglob
-  echo "  Backups:    ${#baks[@]}"
-  echo "  Profiles:   ${#profs[@]}"
+  _print_config_summary
 }
 
 # ── Search config ──────────────────────────────────────────────
@@ -8858,7 +9418,7 @@ search_config() {
   fi
 }
 
-# ── Open config in $EDITOR with post-edit validation ─────────
+# ── Open config in $EDITOR with post-edit validation & auto-revert ─────────
 edit_config() {
   local ed="${VISUAL:-${EDITOR:-}}"
   if [ -z "$ed" ]; then
@@ -8867,14 +9427,29 @@ edit_config() {
     done
   fi
   [ -z "$ed" ] && die "No editor found - set \$EDITOR"
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
-  "$ed" "$CONFIG_FILE"
-  if jq_read . "$CONFIG_FILE" >/dev/null 2>&1; then
-    rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
-    ok "Config saved and validated"
-  else
-    warn "Warning: $CONFIG_FILE has invalid JSON syntax! Run 'ff undo' to revert."
-  fi
+  _push_undo_snapshot
+  while true; do
+    "$ed" "$CONFIG_FILE"
+    if jq_read . "$CONFIG_FILE" >/dev/null 2>&1; then
+      rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
+      ok "Config saved and validated"
+      return 0
+    fi
+    warn "Invalid JSON/JSONC syntax detected in $CONFIG_FILE!"
+    if [ -t 0 ]; then
+      local ans=""
+      read -r -p "[r] Re-edit, [u] Auto-revert to previous, or [k] Keep anyway? [r/U/k]: " ans </dev/tty 2>/dev/null || ans="u"
+      case "$ans" in
+        r|R) continue ;;
+        k|K) warn "Kept broken config (run 'ff undo' to revert)"; return 1 ;;
+        *)   undo_last >/dev/null 2>&1 || true; ok "Auto-reverted to previous valid config"; return 1 ;;
+      esac
+    else
+      undo_last >/dev/null 2>&1 || true
+      warn "Non-interactive shell - auto-reverted broken config"
+      return 1
+    fi
+  done
 }
 
 # ── Self-update ──────────────────────────────────────────────
@@ -9415,6 +9990,55 @@ shuffle_setup() {
 }
 
 bench_fastfetch() {
+  if [ "${1:-}" = "--modules" ] || [ "${1:-}" = "modules" ] || [ "${1:-}" = "-m" ]; then
+    command -v fastfetch &>/dev/null || die "fastfetch is not installed"
+    command -v python3 &>/dev/null || die "python3 is required for per-module latency profiling"
+    local -a active_mods=()
+    local m=""
+    while IFS= read -r m; do
+      case "$m" in
+        ""|break|separator|custom|command) continue ;;
+        *) active_mods+=("$m") ;;
+      esac
+    done < <(list_modules)
+    [ "${#active_mods[@]}" -eq 0 ] && { echo "No built-in modules active to profile."; return 0; }
+    echo "Profiling ${#active_mods[@]} active module(s) individually..."
+    python3 - "$CONFIG_FILE" "${active_mods[@]}" << 'PYMODPROF'
+import subprocess, sys, time
+
+cfg = sys.argv[1]
+mods = sys.argv[2:]
+results = []
+for m in mods:
+    t0 = time.perf_counter()
+    try:
+        subprocess.run(
+            ["fastfetch", "--config", cfg, "--logo-type", "none", "--structure", m, "--pipe"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
+        )
+    except Exception:
+        pass
+    ms = (time.perf_counter() - t0) * 1000.0
+    results.append((ms, m))
+
+results.sort(reverse=True)
+max_ms = max([r[0] for r in results] + [1.0])
+total_ms = sum(r[0] for r in results)
+print(f"\n  {'Module':<16} {'Latency':>9}   Bar")
+print("  " + "-" * 48)
+for ms, m in results:
+    bar_w = max(1, int(round((ms / max_ms) * 20)))
+    flag = "  [SLOW]" if ms >= 80.0 else ""
+    bar = "#" * bar_w
+    print(f"  {m:<16} {ms:7.1f} ms   {bar}{flag}")
+print("  " + "-" * 48)
+print(f"  Sum of individual module calls: {total_ms:.1f} ms")
+if results and results[0][0] >= 80.0:
+    print(f"  Tip: Removing slow module '{results[0][1]}' with 'ff {results[0][1]} off' speeds up startup.")
+PYMODPROF
+    return 0
+  fi
+
   local runs="${1:-5}"
   is_numeric "$runs" || runs=5
   [ "$runs" -lt 1 ] && runs=1
@@ -9445,6 +10069,503 @@ bench_fastfetch() {
   done
   local avg=$(( sum / runs ))
   echo "Summary: min=${min}ms  avg=${avg}ms  max=${max}ms"
+  echo "Tip: Run 'ff bench --modules' to rank individual module latencies."
+}
+
+# ── Export Fetch Snapshot (SVG Terminal Card / ANSI / Markdown / Plain Text) ──
+export_snapshot() {
+  local fmt="${1:-svg}" out="${2:-}"
+  case "$fmt" in
+    svg|ansi|md|markdown|txt|text) ;;
+    *)
+      echo "Usage: fastfetch-config snapshot <svg|ansi|md|txt> [output-file]"
+      return 1 ;;
+  esac
+  [ "$fmt" = "markdown" ] && fmt="md"
+  [ "$fmt" = "text" ] && fmt="txt"
+  if [ -z "$out" ]; then
+    out="fastfetch-snapshot-$(date +%Y%m%d-%H%M%S).${fmt}"
+  fi
+  local raw=""
+  if command -v fastfetch &>/dev/null; then
+    raw=$(fastfetch --config "$CONFIG_FILE" --pipe false 2>/dev/null || fastfetch --config "$CONFIG_FILE" 2>/dev/null || true)
+  fi
+  if [ -z "$raw" ]; then
+    raw=$(printf '\033[1;36mfastfetch-config %s\033[0m\nConfig: %s\nLogo: %s\nOS: %s\nModules: %s\n' \
+      "$VERSION" "$CONFIG_FILE" "$(get_logo 2>/dev/null || echo auto)" "$(get_osname 2>/dev/null || echo auto)" "$(list_modules 2>/dev/null | wc -l | tr -d ' ')")
+  fi
+  case "$fmt" in
+    ansi)
+      printf '%s\n' "$raw" > "$out"
+      ok "Saved raw ANSI snapshot -> $out" ;;
+    txt)
+      printf '%s\n' "$raw" | sed -E 's/\x1B\[[0-9;?]*[a-zA-Z]//g' > "$out"
+      ok "Saved plain-text snapshot -> $out" ;;
+    md)
+      {
+        echo '```text'
+        printf '%s\n' "$raw" | sed -E 's/\x1B\[[0-9;?]*[a-zA-Z]//g'
+        echo '```'
+      } > "$out"
+      ok "Saved Markdown snapshot -> $out" ;;
+    svg)
+      command -v python3 &>/dev/null || die "python3 is required for SVG snapshot rendering"
+      FF_SNAP_RAW="$raw" python3 - "$out" "$VERSION" << 'PYSVG'
+import html, os, re, sys
+
+out_path = sys.argv[1]
+ver = sys.argv[2]
+raw_text = os.environ.get("FF_SNAP_RAW", "")
+
+# Strip non-SGR escape sequences (OSC, cursor moves, etc.)
+raw_text = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', '', raw_text)
+raw_text = re.sub(r'\x1b\[[0-9;?]*[A-LN-Za-ln-z]', '', raw_text)
+lines = raw_text.splitlines() or ["(empty)"]
+
+PAL16 = {
+    30: "#1e222a", 31: "#e06c75", 32: "#98c379", 33: "#e5c07b",
+    34: "#61afef", 35: "#c678dd", 36: "#56b6c2", 37: "#dcdfe4",
+    90: "#5c6370", 91: "#ff7a85", 92: "#a6e3a1", 93: "#f9e2af",
+    94: "#89b4fa", 95: "#cba6f7", 96: "#94e2d5", 97: "#ffffff",
+}
+
+def idx256_hex(n):
+    if n < 16:
+        base = [
+            "#1e222a","#e06c75","#98c379","#e5c07b","#61afef","#c678dd","#56b6c2","#dcdfe4",
+            "#5c6370","#ff7a85","#a6e3a1","#f9e2af","#89b4fa","#cba6f7","#94e2d5","#ffffff"
+        ]
+        return base[n]
+    if n < 232:
+        n -= 16
+        r, g, b = n // 36, (n % 36) // 6, n % 6
+        vals = [0, 95, 135, 175, 215, 255]
+        return "#%02x%02x%02x" % (vals[r], vals[g], vals[b])
+    v = 8 + (n - 232) * 10
+    return "#%02x%02x%02x" % (v, v, v)
+
+sgr_re = re.compile(r'\x1b\[([0-9;]*)m')
+default_fg = "#d8dee9"
+parsed_lines = []
+max_cols = 40
+
+for ln in lines:
+    fg = default_fg
+    bold = False
+    dim = False
+    spans = []
+    pos = 0
+    vis_len = 0
+    for m in sgr_re.finditer(ln):
+        chunk = ln[pos:m.start()]
+        if chunk:
+            spans.append((chunk, fg, bold, dim))
+            vis_len += len(chunk)
+        codes = [int(x) for x in m.group(1).split(";") if x.isdigit()] if m.group(1) else [0]
+        i = 0
+        while i < len(codes):
+            c = codes[i]
+            if c == 0:
+                fg = default_fg; bold = False; dim = False
+            elif c == 1:
+                bold = True
+            elif c == 2:
+                dim = True
+            elif c == 22:
+                bold = False; dim = False
+            elif c in PAL16:
+                fg = PAL16[c]
+            elif c == 39:
+                fg = default_fg
+            elif c == 38 and i + 1 < len(codes):
+                if codes[i + 1] == 5 and i + 2 < len(codes):
+                    fg = idx256_hex(codes[i + 2] % 256)
+                    i += 2
+                elif codes[i + 1] == 2 and i + 4 < len(codes):
+                    fg = "#%02x%02x%02x" % (codes[i + 2] & 255, codes[i + 3] & 255, codes[i + 4] & 255)
+                    i += 4
+            i += 1
+        pos = m.end()
+    tail = ln[pos:]
+    if tail:
+        spans.append((tail, fg, bold, dim))
+        vis_len += len(tail)
+    max_cols = max(max_cols, vis_len)
+    parsed_lines.append(spans)
+
+char_w = 8.4
+line_h = 19
+pad_x = 24
+header_h = 38
+pad_y = 20
+width = int(max(520, min(1400, max_cols * char_w + pad_x * 2)))
+height = int(header_h + pad_y * 2 + len(parsed_lines) * line_h)
+
+svg = [
+    f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+    '  <defs>',
+    '    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">',
+    '      <stop offset="0%" stop-color="#141821"/>',
+    '      <stop offset="100%" stop-color="#1b2230"/>',
+    '    </linearGradient>',
+    '  </defs>',
+    f'  <rect width="{width}" height="{height}" rx="12" fill="url(#bg)" stroke="#2e384d" stroke-width="1.2"/>',
+    f'  <rect x="0" y="0" width="{width}" height="{header_h}" rx="12" fill="#10141c"/>',
+    f'  <rect x="0" y="{header_h - 10}" width="{width}" height="10" fill="#10141c"/>',
+    f'  <line x1="0" y1="{header_h}" x2="{width}" y2="{header_h}" stroke="#252e40" stroke-width="1"/>',
+    '  <circle cx="22" cy="19" r="5.5" fill="#ff5f56"/>',
+    '  <circle cx="40" cy="19" r="5.5" fill="#ffbd2e"/>',
+    '  <circle cx="58" cy="19" r="5.5" fill="#27c93f"/>',
+    f'  <text x="{width // 2}" y="23" text-anchor="middle" fill="#7c8aa5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fastfetch-config {html.escape(ver)}</text>',
+    '  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,Liberation Mono,monospace" font-size="13.5" xml:space="preserve">',
+]
+
+y = header_h + pad_y + 12
+for spans in parsed_lines:
+    if not spans:
+        y += line_h
+        continue
+    parts = [f'    <text x="{pad_x}" y="{y}">']
+    for txt, fg, bold, dim in spans:
+        esc = html.escape(txt)
+        attrs = [f'fill="{fg}"']
+        if bold:
+            attrs.append('font-weight="700"')
+        if dim:
+            attrs.append('opacity="0.65"')
+        parts.append(f'<tspan {" ".join(attrs)}>{esc}</tspan>')
+    parts.append('</text>')
+    svg.append("".join(parts))
+    y += line_h
+
+svg.append('  </g>')
+svg.append('</svg>')
+with open(out_path, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(svg) + "\n")
+PYSVG
+      ok "Rendered SVG terminal card -> $out" ;;
+  esac
+}
+
+# ── Config Linter & 0-100 Health Score ─────────────────────────
+lint_config() {
+  local fix=0
+  [ "${1:-}" = "--fix" ] || [ "${1:-}" = "-f" ] && fix=1
+  local score=100 issues=0 fixed=0
+  echo -e "${C_CYAN_B}${C_BOLD}Fastfetch Config Linter${C_RST}  ${C_DIM}(${CONFIG_FILE})${C_RST}"
+  echo ""
+
+  # 1. File existence & JSONC validity
+  if [ ! -f "$CONFIG_FILE" ]; then
+    err "Config file missing: $CONFIG_FILE"
+    if [ "$fix" -eq 1 ]; then
+      gen_default_config > "$CONFIG_FILE"
+      ok "Created default config.jsonc"
+      fixed=$((fixed + 1))
+    else
+      echo "Health Score: 0/100"
+      return 1
+    fi
+  fi
+
+  if jq empty "$CONFIG_FILE" 2>/dev/null; then
+    ok "[PASS] Strict JSON syntax valid"
+  elif strip_jsonc "$CONFIG_FILE" | jq empty 2>/dev/null; then
+    warn "[INFO] JSONC comments/trailing commas present (valid via stripper)"
+    if [ "$fix" -eq 1 ]; then
+      _push_undo_snapshot
+      local clean_tmp=""
+      clean_tmp=$(mktemp "$CONFIG_DIR/.lint.XXXXXX")
+      CLEANUP_FILES+=("$clean_tmp")
+      strip_jsonc "$CONFIG_FILE" | jq '.' > "$clean_tmp" && mv -f "$clean_tmp" "$CONFIG_FILE"
+      ok "  Normalized JSONC to strict JSON"
+      fixed=$((fixed + 1))
+    fi
+  else
+    err "[FAIL] Invalid JSON/JSONC syntax (-40 pts)"
+    score=$((score - 40))
+    issues=$((issues + 1))
+    echo "Health Score: ${score}/100"
+    return 1
+  fi
+
+  # 2. Custom logo file existence
+  local ltype="" lsrc=""
+  IFS=$'\t' read -r ltype lsrc < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE")
+  if is_image_type "$ltype" || [ "$ltype" = "file" ]; then
+    if [ -n "$lsrc" ] && [ ! -f "$lsrc" ] && [ ! -f "$LOGOS_DIR/$lsrc" ]; then
+      warn "[WARN] Logo file not found: $lsrc (-20 pts)"
+      score=$((score - 20))
+      issues=$((issues + 1))
+      if [ "$fix" -eq 1 ]; then
+        jq_apply '.logo.type = "auto" | .logo.source = ""'
+        ok "  Reset missing logo source back to auto"
+        fixed=$((fixed + 1))
+      fi
+    else
+      ok "[PASS] Logo source resolves cleanly (${lsrc:-auto})"
+    fi
+  else
+    ok "[PASS] Logo mode: ${ltype} (${lsrc:-auto})"
+  fi
+
+  # 3. Terminal compatibility check for logo.type
+  local cap_proto="ansi"
+  _detect_term_caps 0 0 2>/dev/null || true
+  cap_proto="${CAP_PROTO:-ansi}"
+  if [[ "$ltype" == kitty* ]] && [ "$cap_proto" != "kitty" ]; then
+    warn "[WARN] logo.type='$ltype' but terminal protocol is '${cap_proto:-ansi}' (-15 pts)"
+    score=$((score - 15))
+    issues=$((issues + 1))
+    if [ "$fix" -eq 1 ]; then
+      local fallback_type="chafa"
+      command -v chafa &>/dev/null || fallback_type="auto"
+      jq_apply --arg t "$fallback_type" '.logo.type = $t'
+      ok "  Switched logo.type -> $fallback_type for terminal compatibility"
+      fixed=$((fixed + 1))
+    fi
+  else
+    ok "[PASS] Renderer '$ltype' compatible with terminal (${cap_proto:-ansi})"
+  fi
+
+  # 4. Duplicate modules check
+  local dup_list=""
+  dup_list=$(list_modules | grep -vE '^(break|separator|custom|command)$' | sort | uniq -d || true)
+  if [ -n "$dup_list" ]; then
+    local dup_inline=""
+    dup_inline=$(printf '%s' "$dup_list" | tr '\n' ' ')
+    warn "[WARN] Duplicate modules detected: ${dup_inline} (-10 pts)"
+    score=$((score - 10))
+    issues=$((issues + 1))
+    if [ "$fix" -eq 1 ] && command -v python3 &>/dev/null; then
+      local deduped=""
+      deduped=$(strip_jsonc "$CONFIG_FILE" | python3 -c '
+import json, sys
+cfg = json.load(sys.stdin)
+seen = set()
+out = []
+for m in cfg.get("modules", []):
+    t = m if isinstance(m, str) else (m.get("type", "") if isinstance(m, dict) else "")
+    if t in ("break", "separator", "custom", "command") or t not in seen:
+        if t:
+            seen.add(t)
+        out.append(m)
+cfg["modules"] = out
+print(json.dumps(cfg, indent=2))
+' 2>/dev/null || true)
+      if [ -n "$deduped" ]; then
+        _push_undo_snapshot
+        printf '%s\n' "$deduped" > "$CONFIG_FILE"
+        ok "  Removed duplicate module entries"
+        fixed=$((fixed + 1))
+      fi
+    fi
+  else
+    ok "[PASS] No duplicate module entries"
+  fi
+
+  # 5. Slow network/external modules hint
+  if list_modules | grep -qE '^(publicip|weather)$'; then
+    warn "[HINT] Network module (publicip/weather) active - may add 150-500ms latency (-5 pts)"
+    score=$((score - 5))
+  fi
+
+  [ "$score" -lt 0 ] && score=0
+  echo ""
+  local scol="$C_GREEN_B"
+  [ "$score" -lt 85 ] && scol="$C_YELLOW_B"
+  [ "$score" -lt 60 ] && scol="$C_RED_B"
+  echo -e "Health Score: ${scol}${score}/100${C_RST}  (issues: ${issues}, auto-fixed: ${fixed})"
+  [ "$issues" -gt 0 ] && [ "$fix" -eq 0 ] && echo "Run 'ff lint --fix' to repair automatically."
+  return 0
+}
+
+# ── Media & Cache Disk Usage Manager ───────────────────────────
+manage_cache() {
+  local sub="${1:-status}"
+  local yt_cache="$CONFIG_DIR/.yt_cache"
+  _dir_kb() {
+    [ -e "$1" ] || { echo 0; return 0; }
+    du -sk "$1" 2>/dev/null | awk '{print $1}' || echo 0
+  }
+  _fmt_kb() {
+    local kb="${1:-0}"
+    if [ "$kb" -ge 1024 ]; then
+      awk -v k="$kb" 'BEGIN{printf "%.1f MB", k/1024}'
+    else
+      printf "%d KB" "$kb"
+    fi
+  }
+  case "$sub" in
+    status|""|info)
+      local k_logos=0 k_yt=0 k_bak=0 k_hist=0 k_tmp=0
+      k_logos=$(_dir_kb "$LOGOS_DIR")
+      k_yt=$(_dir_kb "$yt_cache")
+      k_bak=$(_dir_kb "$BACKUP_DIR")
+      k_hist=$(( $(_dir_kb "$HISTORY_DIR") + $(_dir_kb "$REDO_DIR") ))
+      for f in "$LOGOS_CACHE" "$FIT_CACHE" "$SCALED_CACHE" "$SCALED_META" "$FAST_META"; do
+        [ -f "$f" ] && k_tmp=$(( k_tmp + $(_dir_kb "$f") ))
+      done
+      local total=$(( k_logos + k_yt + k_bak + k_hist + k_tmp ))
+      echo -e "${C_CYAN_B}${C_BOLD}Fastfetch Cache & Storage Overview${C_RST}"
+      printf "  %-22s %s\n" "Custom Logos & Media:" "$(_fmt_kb "$k_logos")"
+      printf "  %-22s %s\n" "YouTube/Media Cache:" "$(_fmt_kb "$k_yt")"
+      printf "  %-22s %s\n" "Config Backups:" "$(_fmt_kb "$k_bak")"
+      printf "  %-22s %s\n" "Undo/Redo History:" "$(_fmt_kb "$k_hist")"
+      printf "  %-22s %s\n" "Runtime Fit Caches:" "$(_fmt_kb "$k_tmp")"
+      printf "  %-22s %s\n" "Total:" "$(_fmt_kb "$total")"
+      echo ""
+      echo "Run 'ff cache prune' to safely clear temporary caches, thumbnails & old backups." ;;
+    prune|clean|clear)
+      rm -f "$LOGOS_CACHE" "$FIT_CACHE" "$SCALED_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
+      rm -rf "$yt_cache" 2>/dev/null || true
+      clean_backups 30 >/dev/null 2>&1 || true
+      ok "Pruned runtime caches, YouTube temp cache, and backups older than 30 days (logos & config preserved)" ;;
+    *)
+      echo "Usage: fastfetch-config cache <status|prune>"
+      return 1 ;;
+  esac
+}
+
+# ── Shell Startup Integration Manager (Interactive-Safe, NixOS-Safe) ──
+manage_autostart() {
+  local sub="${1:-status}"
+  local sh_name="${SHELL##*/}" rc_file=""
+  case "$sh_name" in
+    bash) rc_file="$HOME/.bashrc" ;;
+    zsh)  rc_file="$HOME/.zshrc" ;;
+    fish) rc_file="$HOME/.config/fish/config.fish" ;;
+    *)    rc_file="$HOME/.bashrc"; sh_name="bash" ;;
+  esac
+  local mark_start="# >>> fastfetch-config autostart >>>"
+  local mark_end="# <<< fastfetch-config autostart <<<"
+
+  case "$sub" in
+    status|"")
+      if [ -f "$rc_file" ] && grep -qF "$mark_start" "$rc_file" 2>/dev/null; then
+        ok "Shell autostart is ENABLED in $rc_file"
+      else
+        info "Shell autostart is OFF ($rc_file)"
+        echo "  Enable with: ff autostart on   (or: ff autostart live)"
+      fi ;;
+    on|enable|live)
+      local rc_target=""
+      [ -L "$rc_file" ] && rc_target=$(readlink -f "$rc_file" 2>/dev/null || readlink "$rc_file" 2>/dev/null || echo "")
+      if [[ "$rc_target" == /nix/store/* ]] || { { [ -e "$rc_file" ] || [ -L "$rc_file" ]; } && [ ! -w "$rc_file" ]; }; then
+        warn "$rc_file is read-only (managed by NixOS/Home Manager)."
+        info "Add manually to your shell init: [ -t 1 ] && command -v ff >/dev/null && ff"
+        return 1
+      fi
+      mkdir -p "$(dirname "$rc_file")"
+      [ ! -f "$rc_file" ] && touch "$rc_file"
+      # Remove any prior block cleanly
+      if grep -qF "$mark_start" "$rc_file" 2>/dev/null; then
+        local tmp_rc=""
+        tmp_rc=$(mktemp "${TMPDIR:-/tmp}/ff-rc.XXXXXX")
+        CLEANUP_FILES+=("$tmp_rc")
+        awk -v s="$mark_start" -v e="$mark_end" '
+          $0 == s { skip=1; next }
+          $0 == e { skip=0; next }
+          !skip { print }
+        ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
+      fi
+      local ff_cmd="ff"
+      [ "$sub" = "live" ] && ff_cmd="ff --live"
+      {
+        echo ""
+        echo "$mark_start"
+        if [ "$sh_name" = "fish" ]; then
+          echo "if status is-interactive; and isatty stdout; and type -q ff"
+          echo "  $ff_cmd"
+          echo "end"
+        else
+          echo "if [ -t 1 ] && [[ \$- == *i* ]] && command -v ff >/dev/null 2>&1; then"
+          echo "  $ff_cmd"
+          echo "fi"
+        fi
+        echo "$mark_end"
+      } >> "$rc_file"
+      ok "Enabled guarded interactive autostart ('$ff_cmd') in $rc_file" ;;
+    off|disable|remove)
+      if [ ! -f "$rc_file" ] || ! grep -qF "$mark_start" "$rc_file" 2>/dev/null; then
+        info "Shell autostart is already off in $rc_file"
+        return 0
+      fi
+      [ ! -w "$rc_file" ] && { warn "$rc_file is read-only"; return 1; }
+      local tmp_rc=""
+      tmp_rc=$(mktemp "${TMPDIR:-/tmp}/ff-rc.XXXXXX")
+      CLEANUP_FILES+=("$tmp_rc")
+      awk -v s="$mark_start" -v e="$mark_end" '
+        $0 == s { skip=1; next }
+        $0 == e { skip=0; next }
+        !skip { print }
+      ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
+      ok "Removed autostart block from $rc_file" ;;
+    *)
+      echo "Usage: fastfetch-config autostart <status|on|live|off>"
+      return 1 ;;
+  esac
+}
+
+# ── Lightweight Zero-Flicker Watch Mode (ideal for tmux sidebars) ──
+run_watch_mode() {
+  local sec="${1:-2}"
+  if ! [[ "$sec" =~ ^[0-9]+([.][0-9]+)?$ ]]; then sec="2"; fi
+  command -v fastfetch &>/dev/null || die "fastfetch is not installed"
+  local prev_int=""
+  prev_int=$(trap -p INT 2>/dev/null || true)
+  local stop_watch=0
+  trap 'stop_watch=1' INT TERM
+  _alt_enter
+  _cursor_hide
+  while [ "$stop_watch" -eq 0 ]; do
+    local out=""
+    out=$(fastfetch --config "$CONFIG_FILE" --pipe false 2>&1 || true)
+    printf '\033[H\033[?2026h\n  \033[1;36mfastfetch watch\033[0m \033[2m(every %ss | %s | [q] quit)\033[0m\033[K\n\033[K\n' "$sec" "$(date +%H:%M:%S)"
+    printf '%s\n' "$out" | sed 's/^/  /; s/$/\x1b[K/'
+    printf '\033[J\033[?2026l'
+    local k=""
+    if IFS= read -rsn1 -t "$sec" k </dev/tty 2>/dev/null; then
+      case "$k" in
+        q|Q|$'\x1b') break ;;
+      esac
+    fi
+  done
+  _cursor_show
+  _alt_leave
+  if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+}
+
+# ── Clean Dotfiles Export Helper ───────────────────────────────
+manage_dotfiles() {
+  local sub="${1:-export}" dest="${2:-$HOME/dotfiles/fastfetch}"
+  case "$sub" in
+    export|sync)
+      dest=$(_expand_path "$dest")
+      mkdir -p "$dest/logos"
+      if strip_jsonc "$CONFIG_FILE" | jq '.' > "$dest/config.jsonc" 2>/dev/null; then
+        :
+      else
+        cp -f "$CONFIG_FILE" "$dest/config.jsonc"
+      fi
+      local copied=0
+      shopt -s nullglob
+      for f in "$LOGOS_DIR"/*; do
+        [ -f "$f" ] || continue
+        local sz=""
+        sz=$(stat -c %s "$f" 2>/dev/null || stat -f %z "$f" 2>/dev/null || echo 0)
+        # Keep dotfiles lean: skip huge >5MB video files automatically
+        if [ "$sz" -le 5242880 ]; then
+          cp -f "$f" "$dest/logos/" 2>/dev/null && copied=$((copied + 1))
+        fi
+      done
+      shopt -u nullglob
+      ok "Exported clean config.jsonc + ${copied} logo asset(s) -> $dest"
+      echo "  Restore on any machine: cp -r \"$dest\"/* ~/.config/fastfetch/" ;;
+    *)
+      echo "Usage: fastfetch-config dotfiles export [dir]"
+      return 1 ;;
+  esac
 }
 
 # ── Interactive Logo FX, 3D Extrusion, Logo Arcade Games & Interactive Output Sandbox ──
@@ -14424,7 +15545,7 @@ def _load_yt_playlist(cfg_path):
 
 def run_live_engine():
     """Unified Live Audio-Reactive Media & Real-Time Telemetry Dashboard (--live)."""
-    global resized_flag
+    global resized_flag, clean_mode
     diff = DiffScreen()
 
     media_path = os.environ.get("FF_LIVE_MEDIA", "").strip()
@@ -14780,6 +15901,26 @@ def run_live_engine():
                         fx_prefs["live_thermal_bind"] = thermal_bind
                         save_fx_prefs()
                         set_toast("Thermal/Load Color Binding: " + ("ON" if thermal_bind else "OFF"))
+                    elif k in ("h", "H"):
+                        clean_mode = not clean_mode
+                        diff.invalidate()
+                        set_toast("Zen Header: " + ("MINIMAL" if clean_mode else "FULL"))
+                    elif k in ("p", "P"):
+                        try:
+                            ts = time.strftime("%Y%m%d-%H%M%S")
+                            sp = os.path.join(cfg_dir, f"live-snapshot-{ts}.md")
+                            snap_now = telemetry.get_snapshot()
+                            with open(sp, "w", encoding="utf-8") as sfh:
+                                sfh.write(f"# Fastfetch Live Telemetry Snapshot ({ts})\n\n")
+                                sfh.write(f"- CPU: {snap_now.get('cpu_total', 0.0):.1f}%\n")
+                                sfh.write(f"- RAM: {snap_now.get('ram_pct', 0.0):.1f}% ({snap_now.get('ram_used_gb', 0.0):.1f}/{snap_now.get('ram_total_gb', 0.0):.1f} GB)\n")
+                                if snap_now.get("gpu_load") is not None:
+                                    sfh.write(f"- GPU: {snap_now.get('gpu_load'):.0f}% ({snap_now.get('gpu_temp') or 0:.0f}C)\n")
+                                sfh.write(f"- Net: Rx {snap_now.get('net_rx_kbs', 0.0):.1f} KB/s | Tx {snap_now.get('net_tx_kbs', 0.0):.1f} KB/s\n")
+                                sfh.write(f"- Layer: {layer_cycle[layer_idx]} | Preset: {active_preset}\n")
+                            set_toast(f"Saved snapshot -> {os.path.basename(sp)}")
+                        except Exception:
+                            set_toast("Snapshot write failed")
                     elif k in ("TAB", "DOWN", "j"):
                         sel_hw = (sel_hw + 1) % len(hw_modules)
                     elif k in ("UP", "k"):
@@ -14953,7 +16094,7 @@ def run_live_engine():
                 if toast_msg and time.monotonic() < toast_until:
                     frame_lines.append(f" \x1b[1;32m* {toast_msg}\x1b[0m")
                 else:
-                    frame_lines.append(f" \x1b[2m[Tab/Arrows] Select {hw_modules[sel_hw]}  [Enter/d] Top-Procs  [1-9] Preset  [s] Shader  [t] Thermal\x1b[0m")
+                    frame_lines.append(f" \x1b[2m[Tab/Arrows] {hw_modules[sel_hw]}  [Enter/d] Procs  [1-9] Preset  [s] Shader  [t] Thermal  [h] Zen  [p] Snap\x1b[0m")
                 frame_lines.append("\x1b[48;5;235m\x1b[1;36m [Space]\x1b[0m\x1b[48;5;235m Play/Pause \x1b[1;33m[[/]]\x1b[0m\x1b[48;5;235m Seek \x1b[1;32m[v]\x1b[0m\x1b[48;5;235m Layer \x1b[1;35m[+/-]\x1b[0m\x1b[48;5;235m Vol \x1b[1;36m[</>/1-9]\x1b[0m\x1b[48;5;235m Track/Preset \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit")
 
             diff.render(frame_lines, cols, rows)
@@ -15587,10 +16728,14 @@ _ff_complete() {
       local _ldir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/logos"
       local _lfiles=""
       [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
-      COMPREPLY=( $(compgen -W "fit preview install remove random width height size padding position auto none ${_lfiles}" -- "$cur") ); return ;;
-    color)     COMPREPLY=( $(compgen -W "list names search theme reset" -- "$cur") ); return ;;
-    theme)     COMPREPLY=( $(compgen -W "nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa random" -- "$cur") ); return ;;
-    display)   COMPREPLY=( $(compgen -W "tui show separator color compact reset" -- "$cur") ); return ;;
+      COMPREPLY=( $(compgen -W "preset fit preview install remove random width height size padding position auto none ${_lfiles}" -- "$cur") ); return ;;
+    color)     COMPREPLY=( $(compgen -W "list names search theme audit reset" -- "$cur") ); return ;;
+    theme)     COMPREPLY=( $(compgen -W "list nord catppuccin dracula gruvbox gruvbox-light tokyonight rosepine monokai matrix sunset ocean everforest kanagawa onedark solarized ayu material synthwave random" -- "$cur") ); return ;;
+    audit)     COMPREPLY=( $(compgen -W "--fix --dark --light" -- "$cur") ); return ;;
+    display)   COMPREPLY=( $(compgen -W "tui show separator color bars keywidth icons frame compact reset" -- "$cur") ); return ;;
+    bars|bar)  COMPREPLY=( $(compgen -W "on blocks line pill dots width off" -- "$cur") ); return ;;
+    icons|icon) COMPREPLY=( $(compgen -W "nerd icon-only ascii none" -- "$cur") ); return ;;
+    frame)     COMPREPLY=( $(compgen -W "rounded sharp double minimal none" -- "$cur") ); return ;;
     chafa)     COMPREPLY=( $(compgen -W "on off raw fit size" -- "$cur") ); return ;;
     kitty)     COMPREPLY=( $(compgen -W "on icat direct protocol off size" -- "$cur") ); return ;;
     gif|video)
@@ -15604,16 +16749,23 @@ _ff_complete() {
     fetch)     COMPREPLY=( $(compgen -W "tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style help" -- "$cur") ); return ;;
     neofetch)  COMPREPLY=( $(compgen -W "tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell" -- "$cur") ); return ;;
     image)     COMPREPLY=( $(compgen -W "on raw off" -- "$cur") ); return ;;
-    module|var|variable) COMPREPLY=( $(compgen -W "list add remove move set eset reset show toggle" -- "$cur") ); return ;;
-    preset)    COMPREPLY=( $(compgen -W "default minimal logo-only player pfetch neofetch hardware server full" -- "$cur") ); return ;;
-    profile)   COMPREPLY=( $(compgen -W "list save load delete" -- "$cur") ); return ;;
+    module|var|variable) COMPREPLY=( $(compgen -W "list add custom cmd remove clear move set eset reset show toggle" -- "$cur") ); return ;;
+    preset)    COMPREPLY=( $(compgen -W "default minimal dev laptop compact-nerd logo-only player pfetch neofetch hardware server full" -- "$cur") ); return ;;
+    profile)   COMPREPLY=( $(compgen -W "list save load clone rename diff export delete" -- "$cur") ); return ;;
+    snapshot|snap) COMPREPLY=( $(compgen -W "svg ansi md txt" -- "$cur") ); return ;;
+    lint)      COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
+    bench|benchmark) COMPREPLY=( $(compgen -W "--modules 3 5 10" -- "$cur") ); return ;;
+    cache)     COMPREPLY=( $(compgen -W "status prune" -- "$cur") ); return ;;
+    autostart) COMPREPLY=( $(compgen -W "status on live off" -- "$cur") ); return ;;
+    dotfiles)  COMPREPLY=( $(compgen -W "export" -- "$cur") ); return ;;
+    undo)      COMPREPLY=( $(compgen -W "list 1 2 3 5" -- "$cur") ); return ;;
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
     fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status live canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks pulse sysmon matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
     game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--live --yt --start --duration --live-mode --visualizer --sync-theme --audio --once --no-loop --volume --speed --static --chafa --fps --fx --3d --hand --vortex --fireworks --pulse --matrix --rainbow --glitch --gravity --game --doom --snake --tetris --invaders --pong --2048 --interact live sync-theme caps logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--live --yt --start --duration --live-mode --visualizer --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact live sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -15628,15 +16780,15 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--live --yt --start --duration --live-mode --visualizer --sync-theme --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact live sync-theme caps logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench undo edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(--live --yt --start --duration --live-mode --visualizer --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact live sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
   fi
   case "${words[2]}" in
-    logo)      _values 'logo' fit preview install remove random width height size padding position auto none ;;
-    color)     _values 'color' list names search theme reset ;;
-    display)   _values 'display' tui show separator color compact reset auto off on ;;
+    logo)      _values 'logo' preset fit preview install remove random width height size padding position auto none ;;
+    color)     _values 'color' list names search theme audit reset ;;
+    display)   _values 'display' tui show separator color bars keywidth icons frame compact reset auto off on ;;
     chafa)     _values 'chafa' on off raw fit size ;;
     kitty)     _values 'kitty' on icat direct protocol off size ;;
     gif|video) _values 'gif' play --audio --fps --speed --start --duration --once --no-loop --volume ;;
@@ -15646,9 +16798,16 @@ _ff() {
     fetch)     _values 'fetch' tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style ;;
     neofetch)  _values 'neofetch' tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell ;;
     image)     _values 'image' on raw off ;;
-    module|var|variable) _values 'module' list add remove move set eset reset show toggle ;;
-    preset)    _values 'preset' default minimal logo-only player pfetch neofetch hardware server full ;;
-    profile)   _values 'profile' list save load delete ;;
+    module|var|variable) _values 'module' list add custom cmd remove clear move set eset reset show toggle ;;
+    preset)    _values 'preset' default minimal dev laptop compact-nerd logo-only player pfetch neofetch hardware server full ;;
+    profile)   _values 'profile' list save load clone rename diff export delete ;;
+    snapshot|snap) _values 'snapshot' svg ansi md txt ;;
+    lint)      _values 'lint' --fix ;;
+    bench|benchmark) _values 'bench' --modules 3 5 10 ;;
+    cache)     _values 'cache' status prune ;;
+    autostart) _values 'autostart' status on live off ;;
+    dotfiles)  _values 'dotfiles' export ;;
+    undo)      _values 'undo' list 1 2 3 5 ;;
     fx|effect|effects) _values 'fx' tui list toggle on off set status live canvas hand grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire random ;;
     game|games|play|arcade) _values 'game' tui list doom snake breakout tetris invaders pong 2048 flappy life random ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
@@ -15665,7 +16824,7 @@ EOF
 #   ff completions fish | source
 # or install automatically with: ff completions install fish
 complete -c ff -f
-complete -c ff -n '__fish_use_subcommand' -a logo -d 'Set the logo'
+complete -c ff -n '__fish_use_subcommand' -a logo -d 'Set the logo or layout preset'
 complete -c ff -n '__fish_use_subcommand' -a os -d 'Set the OS name'
 complete -c ff -n '__fish_use_subcommand' -a osname -d 'Set the OS name'
 complete -c ff -n '__fish_use_subcommand' -a youtube -d 'Set logo & OS name from a YouTube URL'
@@ -15681,8 +16840,8 @@ complete -c ff -n '__fish_use_subcommand' -a kernel -d 'Set or reset Kernel outp
 complete -c ff -n '__fish_use_subcommand' -a uptime -d 'Set or reset Uptime output'
 complete -c ff -n '__fish_use_subcommand' -a shell -d 'Set or reset Shell output'
 complete -c ff -n '__fish_use_subcommand' -a list-logos -d 'List built-in logos'
-complete -c ff -n '__fish_use_subcommand' -a color -d 'Logo colors & themes'
-complete -c ff -n '__fish_use_subcommand' -a display -d 'Separator, key colors, compact mode'
+complete -c ff -n '__fish_use_subcommand' -a color -d 'Logo colors, 18 themes & WCAG contrast audit'
+complete -c ff -n '__fish_use_subcommand' -a display -d 'Bars, frames, icons, key width, separator, colors'
 complete -c ff -n '__fish_use_subcommand' -a chafa -d 'chafa image mode'
 complete -c ff -n '__fish_use_subcommand' -a kitty -d 'Kitty image mode'
 complete -c ff -n '__fish_use_subcommand' -a gif -d 'Set or play an animated GIF logo'
@@ -15690,22 +16849,33 @@ complete -c ff -n '__fish_use_subcommand' -a video -d 'Set or play a video logo 
 complete -c ff -n '__fish_use_subcommand' -a image -d 'Image rendering'
 complete -c ff -n '__fish_use_subcommand' -a status -d 'Show current settings'
 complete -c ff -n '__fish_use_subcommand' -a stats -d 'Quick system info'
+complete -c ff -n '__fish_use_subcommand' -a lint -d 'Lint config with 0-100 health score & --fix'
+complete -c ff -n '__fish_use_subcommand' -a cache -d 'Inspect or prune cache & old backups'
+complete -c ff -n '__fish_use_subcommand' -a autostart -d 'Configure guarded interactive shell startup'
+complete -c ff -n '__fish_use_subcommand' -a watch -d 'Zero-flicker auto-refreshing fetch monitor'
+complete -c ff -n '__fish_use_subcommand' -a snapshot -d 'Export SVG terminal card, ANSI, Markdown, or text'
+complete -c ff -n '__fish_use_subcommand' -a snap -d 'Alias for snapshot'
+complete -c ff -n '__fish_use_subcommand' -a dotfiles -d 'Export clean git/stow dotfiles folder'
+complete -c ff -n '__fish_use_subcommand' -a workspace -d 'Open Workspace, Profiles & Export Hub'
+complete -c ff -n '__fish_use_subcommand' -a get -d 'Read any dot-path value from config.jsonc'
+complete -c ff -n '__fish_use_subcommand' -a set -d 'Set any dot-path value in config.jsonc'
 complete -c ff -n '__fish_use_subcommand' -a clean -d 'Remove old backups'
 complete -c ff -n '__fish_use_subcommand' -a diff -d 'Diff against a backup'
 complete -c ff -n '__fish_use_subcommand' -a search -d 'Search modules and colors'
-complete -c ff -n '__fish_use_subcommand' -a module -d 'Manage modules'
-complete -c ff -n '__fish_use_subcommand' -a preset -d 'Apply a module preset'
-complete -c ff -n '__fish_use_subcommand' -a profile -d 'Save/load named config profiles'
+complete -c ff -n '__fish_use_subcommand' -a module -d 'Manage modules (add, custom, cmd, toggle, move)'
+complete -c ff -n '__fish_use_subcommand' -a preset -d 'Apply a module preset (dev, laptop, minimal, ...)'
+complete -c ff -n '__fish_use_subcommand' -a profile -d 'Save, load, clone, rename, diff & export profiles'
 complete -c ff -n '__fish_use_subcommand' -a random -d 'Random logo + color theme combo'
-complete -c ff -n '__fish_use_subcommand' -a bench -d 'Benchmark fastfetch startup time'
-complete -c ff -n '__fish_use_subcommand' -a undo -d 'Undo last config change'
-complete -c ff -n '__fish_use_subcommand' -a edit -d 'Edit config in $EDITOR'
+complete -c ff -n '__fish_use_subcommand' -a bench -d 'Benchmark startup or profile per-module latency (--modules)'
+complete -c ff -n '__fish_use_subcommand' -a undo -d 'Multi-step undo history (list or N steps)'
+complete -c ff -n '__fish_use_subcommand' -a redo -d 'Redo previously undone change'
+complete -c ff -n '__fish_use_subcommand' -a edit -d 'Edit config in $EDITOR with validation'
 complete -c ff -n '__fish_use_subcommand' -a preview -d 'Run fastfetch preview'
 complete -c ff -n '__fish_use_subcommand' -a reset -d 'Reset config or module'
 complete -c ff -n '__fish_use_subcommand' -a backup -d 'Back up the config'
 complete -c ff -n '__fish_use_subcommand' -a restore -d 'Restore a backup'
-complete -c ff -n '__fish_use_subcommand' -a export -d 'Export the config'
-complete -c ff -n '__fish_use_subcommand' -a import -d 'Import a config'
+complete -c ff -n '__fish_use_subcommand' -a export -d 'Export .ffpack bundle or config'
+complete -c ff -n '__fish_use_subcommand' -a import -d 'Import .ffpack bundle or config'
 complete -c ff -n '__fish_use_subcommand' -a config-path -d 'Print the config path'
 complete -c ff -n '__fish_use_subcommand' -a doctor -d 'Check or repair setup'
 complete -c ff -n '__fish_use_subcommand' -a diag -d 'Show diagnostics'
@@ -15723,6 +16893,7 @@ complete -c ff -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c ff -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
 complete -c ff -n '__fish_use_subcommand' -l live -d 'Launch Live Audio-Reactive Media & Telemetry Dashboard'
 complete -c ff -n '__fish_use_subcommand' -l yt -d 'Route a YouTube query or URL directly into live mode'
+complete -c ff -n '__fish_use_subcommand' -l watch -d 'Zero-flicker auto-refreshing fetch monitor'
 complete -c ff -n '__fish_use_subcommand' -l start -d 'Trim/start timestamp for video or live playback (sec or MM:SS)'
 complete -c ff -n '__fish_use_subcommand' -l duration -d 'Loop duration for video or live playback (seconds)'
 complete -c ff -n '__fish_use_subcommand' -l sync-theme -d 'Sync palette from wallpaper, terminal, or YouTube thumbnail'
@@ -15736,9 +16907,9 @@ complete -c ff -n '__fish_use_subcommand' -l no-fx -d 'Run normal fastfetch with
 complete -c ff -n '__fish_use_subcommand' -l toggle-fx -d 'Toggle startup FX on normal ff'
 complete -c ff -n '__fish_use_subcommand' -l chafa -d 'Force chafa rendering for this run'
 complete -c ff -n '__fish_seen_subcommand_from fx' -a 'toggle on off set status list live hand 3d gravity vortex laser chomp fireworks pulse sysmon matrix rainbow glitch fire wave canvas'
-complete -c ff -n '__fish_seen_subcommand_from logo' -a 'fit preview install remove random width height size padding position auto none'
-complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme reset'
-complete -c ff -n '__fish_seen_subcommand_from display' -a 'tui show separator color compact reset auto off on'
+complete -c ff -n '__fish_seen_subcommand_from logo' -a 'preset fit preview install remove random width height size padding position auto none'
+complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme audit reset'
+complete -c ff -n '__fish_seen_subcommand_from display' -a 'tui show separator color bars keywidth icons frame compact reset auto off on'
 complete -c ff -n '__fish_seen_subcommand_from chafa' -a 'on off raw fit size'
 complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on icat direct protocol off size'
 complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio --fps --speed --start --duration --once --no-loop --volume'
@@ -15746,9 +16917,16 @@ complete -c ff -n '__fish_seen_subcommand_from youtube yt' -a 'search cookies --
 complete -c ff -n '__fish_seen_subcommand_from fetch' -a 'tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style'
 complete -c ff -n '__fish_seen_subcommand_from neofetch' -a 'tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell'
 complete -c ff -n '__fish_seen_subcommand_from image' -a 'on raw off'
-complete -c ff -n '__fish_seen_subcommand_from module' -a 'list add remove move set eset reset show toggle'
-complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal logo-only player pfetch neofetch hardware server full'
-complete -c ff -n '__fish_seen_subcommand_from profile' -a 'list save load delete'
+complete -c ff -n '__fish_seen_subcommand_from module' -a 'list add custom cmd remove clear move set eset reset show toggle'
+complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal dev laptop compact-nerd logo-only player pfetch neofetch hardware server full'
+complete -c ff -n '__fish_seen_subcommand_from profile' -a 'list save load clone rename diff export delete'
+complete -c ff -n '__fish_seen_subcommand_from snapshot snap' -a 'svg ansi md txt'
+complete -c ff -n '__fish_seen_subcommand_from lint' -a '--fix'
+complete -c ff -n '__fish_seen_subcommand_from bench benchmark' -a '--modules 3 5 10'
+complete -c ff -n '__fish_seen_subcommand_from cache' -a 'status prune'
+complete -c ff -n '__fish_seen_subcommand_from autostart' -a 'status on live off'
+complete -c ff -n '__fish_seen_subcommand_from dotfiles' -a 'export'
+complete -c ff -n '__fish_seen_subcommand_from undo' -a 'list 1 2 3 5'
 complete -c ff -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish install'
 complete -c ff -n '__fish_seen_subcommand_from update' -a 'check testing --force'
 complete -c ff -n '__fish_seen_subcommand_from doctor' -a '--fix'
@@ -15798,23 +16976,41 @@ usage() {
   cat <<EOF
 Usage: fastfetch-config <command> [args]
 
-Configuration:
-  status                Show current settings
-  stats|info            Show quick system info and config overview
+Configuration, History & Direct Edit:
+  status                Show current settings and config overview
+  stats|info            Show quick system info and config summary
   config-path           Show config file path
-  undo                  Undo (or redo) the most recent config change
-  edit                  Open config in \$EDITOR and validate on close
+  get <dot.path>        Read any dot-path from config.jsonc (e.g. ff get logo.width)
+  set <dot.path> <val>  Set any dot-path in config.jsonc (auto-typed JSON + undo safe)
+  undo [list|N]         Multi-step undo history (up to 20 steps; 'undo list' shows timeline)
+  redo                  Redo a previously undone config change
+  edit                  Open config in \$EDITOR with post-edit validation & auto-revert
   preview               Run fastfetch immediately with current config
   reset [name]          Reset config or individual module to default
-  export [file.ffpack]  Export portable .ffpack bundle (config+logos+FX+YT) or raw .jsonc
-  import <file|url>     Import validated .ffpack bundle (with auto-backup & cap fallback) or .jsonc
-  sync-theme [src]      Extract WCAG contrast-checked palette from wallpaper, terminal, or yt:<id>
-  caps                  Print detected Terminal Capability & Auto-Fallback Matrix
   search <term>         Search modules and colors for a term
   diff [backup]         Diff current config against a backup
 
-Logo:
+Diagnostics, Profiling & Maintenance:
+  lint [--fix]          Config health score (0-100): syntax, paths, caps, dupes (--fix repairs)
+  bench [runs|--modules] Benchmark startup time or profile per-module ms latency (--modules)
+  caps                  Print detected Terminal Capability & Auto-Fallback Matrix
+  cache [status|prune]  Inspect disk usage or safely prune stale caches & old backups
+  doctor [--fix]        Check environment & binaries (pass --fix to auto-repair)
+  diag                  Show full diagnostics report
+  watch [sec]           Zero-flicker auto-refreshing terminal monitor (alias: --watch)
+  autostart <status|on|live|off>  Configure guarded interactive-shell startup hook
+
+Share, Export & Profiles:
+  snapshot <svg|ansi|md|txt> [out]  Render a truecolor SVG terminal card, ANSI, Markdown, or text
+  export [file.ffpack]  Export portable .ffpack bundle (config+logos+FX+YT) or raw .jsonc
+  import <file|url>     Import validated .ffpack bundle (auto-backup & cap fallback) or .jsonc
+  dotfiles export [dir] Export clean, git/stow-ready config + lightweight logos folder
+  profile <list|save|load|clone|rename|diff|export|delete> [args]  Manage named profiles
+  workspace             Open Workspace, Profiles & Export TUI Hub
+
+Logo & Colors:
   logo [name|fit|random|auto|none]  Show/set logo, "fit", "random", "auto", or "none"
+  logo preset <compact|balanced|cinematic|banner>  Apply proportioned logo size & padding
   logo install          Install bundled ASCII art logos
   logo remove <name>    Delete a custom logo or saved YouTube video from logos/
   logo preview          Show logo details
@@ -15823,112 +17019,62 @@ Logo:
   logo padding [t] [r] [l]  Set logo padding (or single right padding / "reset")
   logo position <p>     Set logo position: left, top, or right
   color <slot> <c>      Set logo color slot (1-9), e.g. ff color 1 blue
-  color theme <name>    Apply theme: nord, catppuccin, dracula, gruvbox, tokyonight,
-                        rosepine, monokai, matrix, sunset, ocean, everforest, kanagawa, random
-  color list            Show logo color overrides
-  color names           List all available color names
-  color search <term>   Search for a color name (with live color swatches)
-  color reset           Clear all logo color overrides
+  color theme <name|list|random>  Apply one of 18 themes (also syncs 3D FX accents)
+  color audit [--fix] [--light|--dark]  WCAG 2.1 contrast ratio audit & auto-harmonizer
+  sync-theme [src]      Extract contrast-checked palette from wallpaper, terminal, or yt:<id>
+  color list|names|search|reset   Inspect, search with swatches, or reset logo colors
   random|shuffle        Roll a random logo + color theme combo and preview it
-  bench [runs]          Benchmark fastfetch startup time (default: 5 runs)
   list-logos            List available built-in and custom logos
-  gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty!)
-                        Supports --start <sec|MM:SS> --duration <sec> --audio --fps N
-                        Playback: [Space]/[p] Pause  [[/]] Speed  [r] Restart  [c] Snapshot  [q] Exit
-  youtube|yt search [q] Interactive YouTube Search TUI (Video Loop, Live 3D Visualizer, Lyrics, Sync Theme)
-  youtube|yt <url>      Download YouTube video as logo (named after title) & set OS name
-  ff --live             Launch Live Audio-Reactive Media & Real-Time Telemetry Dashboard
-                        Controls: [Space] Play/Pause [[/]] Seek [</>] Track [v] Layer [+/-] Vol
-                                  [Tab/Arrows] Module [Enter/d] Top-Procs [1-9] Preset [s] Shader [t] Thermal [q] Quit
-  ff --yt "<q-or-url>"  Stream/launch YouTube directly in --live (--visualizer, --video, --start, --duration)
-  ff --sync-theme [src] Auto-sync palette from active wallpaper, terminal, image, or yt:<id>
-  ff --audio            Run fastfetch and play audio along with your video logo
-  ff --once|--no-loop   Play video logo once and exit without looping
-  ff --volume <0-100>   Set audio playback volume percentage (default: 100)
-  ff --speed <0.5-2.0>  Set video playback speed multiplier (default: 1)
-  ff --fps <N>          Set target video FPS (1-60; default auto up to 60 in Kitty)
-  ff --static           Render an animated/video logo as a single static frame
-  kitty [on|icat|direct|off|size] [file]  Show/set native Kitty image rendering
-  chafa [on|off|raw|fit|size] [file]      Show/set chafa image rendering mode
-  image [on|raw|off]    Alias for "chafa" image rendering
+  gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty)
+  youtube|yt search [q] Interactive YouTube Search TUI (Video Loop, Visualizer, Lyrics)
+  youtube|yt <url>      Download YouTube video as logo & set OS name
+  kitty|chafa|image     Configure native Kitty or chafa image rendering
+
+Live Media & Telemetry:
+  live|--live [opts]    Live Audio-Reactive Media & Real-Time Telemetry Dashboard
+                        Controls: [Space] Play/Pause [[/]] Seek [v] Layer [+/-] Vol
+                                  [h] Zen Header [p] Save Snapshot [1-9] Preset [q] Quit
+  ff --yt "<q-or-url>"  Stream/launch YouTube directly in --live (--visualizer, --video)
+  ff --audio|--once|--volume N|--speed X|--fps N|--static  Video playback flags
 
 Display, OS & Quick Module Setters:
-  <module> "<text>"     Quick-set any module output! e.g. ff cpu "butt", ff gpu "RTX 9090",
-                        ff ram "64TB", ff kernel "6.9-nice", ff host "toaster",
-                        ff separator "===", ff colors circle
+  <module> "<text>"     Quick-set any module output! e.g. ff cpu "Core X", ff gpu "RTX"
   <module> auto|off|on  Reset a module to real detection, hide/remove it, or enable it
-                        (works on all modules: ff os off, ff title off, ff terminalfont off,
-                        ff colors off, ff separator off, ff all off)
-  logo-only|player      Remove all info modules so only your logo or YouTube video shows
-  display [tui|show]    Open interactive Display Settings TUI or show current settings
+  logo-only|player      Remove all info modules so only your logo or video shows
+  display [tui|show]    Open Display & Header TUI or show current settings
+  display bars <on|blocks|line|pill|dots|width N|off>  Configure usage percentage bars
+  display frame <rounded|sharp|double|minimal|none>    Apply clean box borders around info
+  display keywidth <4-40|auto>    Align module keys to a fixed column width
+  display icons <nerd|icon-only|ascii|none>  Switch Nerd Font / ASCII / plain key style
   display separator <s> Set key-value separator string (e.g. " -> " or "reset")
-  display color <c>     Set global key & title color (name, hex, or "reset")
+  display color <k> [t] Set key color (and optional separate title color, or "reset")
   display compact <on|off>  Toggle compact spacing
   os|osname [name|random|auto|off|on] Show/set OS name, roll random, reset auto, or hide
-  osname-logo <n> [l]     Set OS name and logo (one arg sets both)
+  osname-logo <n> [l]   Set OS name and logo (one arg sets both)
 
-Fetch (areofyl/fetch 3D) & Neofetch Config Support:
-  fetch tui|gallery     Open Fetch 3D Config TUI or Spinning 3D Logo Gallery
-                        (edits ~/.config/fetch/config & ~/.config/fetch/logo.txt)
-  fetch logo <name>     Set any distro or custom ASCII art as your spinning 3D logo
-  fetch speed|spin|size|depth|light|shading|box|color ...  Edit ~/.config/fetch/config
-  fetch <field> "<txt>" Set a custom field in fetch (e.g. fetch cpu "butt" | auto | off)
-  neofetch tui|gallery  Open Neofetch Config TUI or Logo Gallery
-                        (edits ~/.config/neofetch/config.conf directly!)
-  neofetch logo <name>  Set ascii_distro or image_source in ~/.config/neofetch/config.conf
-  neofetch <mod> "<txt>" Edit print_info() in config.conf (e.g. neofetch cpu "butt" | auto)
-  neofetch import [f]   Import ~/.config/neofetch/config.conf into Fastfetch (ff)
+Modules & Presets:
+  module list|add|remove|clear|toggle|move|set|eset|show|reset
+  module custom <label> <text>    Add a static custom label/note module
+  module cmd <label> "<command>"  Add a dynamic shell command module
+  preset <name>         default, minimal, dev, laptop, compact-nerd, pfetch, neofetch,
+                        hardware, server, full, logo-only
 
-Interactive Logo FX, 3D Extrusion, Arcade Games & Live Sandbox:
-  live [opts]           Live Audio-Reactive Media & Real-Time Telemetry Dashboard (alias: ff --live)
-  fx|effect [tui|name]  Open tabbed Arcade & FX Studio or run a 60fps interactive effect:
-                        hand (logo hand grabs/throws output lines), 3d (3D extruded spinning logo),
-                        gravity (2D sand/debris collision physics + stacking + [g] flip + [r] rewind),
-                        vortex (black hole gravitational lensing), laser (24-bit plasma laser),
-                        chomp (Pac-Man eats specs), fireworks (24-bit logo fireworks),
-                        pulse (live CPU/RAM/Load spectrum monitor),
-                        matrix, rainbow, glitch, fire, wave (press [m] to cycle shaders), random
-  fx set <name|off>     Set a persistent startup effect for 'ff' (or 'ff fx off' to reset)
-  fx toggle | toggle-fx Toggle interactive FX on normal 'ff' ON/OFF (remembers your last FX)
-  grab|3d|gravity|vortex|laser|chomp|fireworks|pulse|matrix|rainbow|glitch|fire|wave
-                        Direct terminal shortcuts for every interactive logo effect
-  game|play|arcade [n]  Play a working 60fps game right inside your Fastfetch logo area:
-                        doom (3D raycaster with textured walls, shotgun, demons & radar map),
-                        snake (24-bit arcade snake; [u] slithers out to eat your system specs!),
-                        breakout (logo brick-breaker with power-ups & particles),
-                        tetris (24-bit bevel blocks with Next, Hold [c] & Combo HUD),
-                        invaders (Space Invaders defending your specs), pong (Neon Arcade Pong),
-                        2048 (24-bit tile puzzle), flappy (Flappy Arcade), life (Conway's Life)
-  doom|snake|breakout|tetris|invaders|pong|2048|flappy|life
-                        Direct terminal shortcuts for every playable logo game
-  interact|sandbox      Open the Unified Interactive Canvas & Multi-FX Stage
-                        (click/arrows to select lines, [Enter/e] edit, [[/]] move, [s] shaders,
-                        [g/3/b/l/c/p/v/w] FX, [Tab] cycle all 13 FX, [1-9,0] play all 9 games)
-
-Modules & Profiles:
-  module|variable|var   List all modules
-  module add <name>     Add a module (inserted at default pos)
-  module remove <name>  Remove a module (or "all" for logo-only mode)
-  module clear          Remove all info modules (logo-only / YouTube player mode)
-  module toggle <name>  Toggle a module on or off
-  module move <name> <pos> Move a module to position (1-based)
-  module set <n> <k> <v> Set a property on a module (auto-types bools/ints)
-  module eset <n> <f>   Set key+format in one go ("Kernel" "MyOS")
-  module reset <all|n>  Reset all modules or one module to default
-  preset <name>         Swap modules: default, minimal, pfetch, neofetch, hardware, server, full, logo-only
-  profile <list|save|load|delete> [name]  Manage named full config profiles
+FX, Arcade, Fetch 3D & Neofetch:
+  fx|effect [tui|name|toggle|set|off]  3D shaders, physics FX & startup FX toggle
+  game|play|arcade [n]  Playable logo arcade games (doom, snake, tetris, breakout, ...)
+  interact|sandbox      Unified Interactive Canvas & Multi-FX Stage
+  fetch tui|gallery     Fetch 3D Config TUI & Spinning 3D Logo Gallery
+  neofetch tui|gallery|import  Neofetch Config TUI, Gallery & Fastfetch Importer
 
 Other:
   backup [name|list|remove <n>]  Create, list, or remove config backups
   clean [days]          Remove backups older than N days (default: 30)
   restore <name>        Restore a backup
-  doctor [--fix]        Check setup (pass --fix to auto-repair)
   update [check|testing|--force]  Check for / install stable or testing updates
-  version               Show version
-  gallery|browse        Browse built-in & custom logos (mouse click + arrow keys + [d] delete)
-  tui|interactive|menu  Open interactive TUI menu (mouse click + scroll + arrow keys + hotkeys)
+  gallery|browse        Browse built-in & custom logos
+  tui|interactive|menu  Open interactive TUI menu
   completions <shell|install>  Print or install bash, zsh, or fish completions
-  help                  Show this help
+  version|help          Show version or this help
 EOF
 }
 
@@ -16019,7 +17165,7 @@ tui_module_studio() {
     elif [ "$tab" -eq 2 ]; then
       total="$cat_total"
     else
-      total=11
+      total=12
     fi
     if [ "$total" -gt 0 ]; then
       [ "$sel" -ge "$total" ] && sel=$((total - 1))
@@ -16028,28 +17174,31 @@ tui_module_studio() {
       sel=0
     fi
 
-    local t1="${C_DIM}  Active Order  ${C_RST}"
-    local t2="${C_DIM}  40+ Catalog   ${C_RST}"
-    local t3="${C_DIM}  Presets & UI  ${C_RST}"
-    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Active Order  ${C_RST}"
-    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ 40+ Catalog   ${C_RST}"
-    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸ Presets & UI  ${C_RST}"
+    local t1="${C_DIM}  Active Order   ${C_RST}"
+    local t2="${C_DIM}  40+ Catalog    ${C_RST}"
+    local t3="${C_DIM}  Presets & UI   ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Active Order   ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ 40+ Catalog    ${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸ Presets & UI   ${C_RST}"
 
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Module, Catalog & Layout Studio  ${C_DIM}(${active_total} active)${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_top
+    _f_blank
+    _f_center "${C_CYAN_B}${C_BOLD}Module, Catalog & Layout Studio${C_RST}   ${C_DIM}(${active_total} active)${C_RST}"
+    _f_blank
+    _f_sep
     local tab_row="$_FRAME_ROW"
-    _hit_add "$tab_row" 2  19 "tab:1"
-    _hit_add "$tab_row" 20 37 "tab:2"
-    _hit_add "$tab_row" 38 57 "tab:3"
-    _f_row "  ${t1} ${t2} ${t3}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _hit_add "$tab_row" 4  23 "tab:1"
+    _hit_add "$tab_row" 24 44 "tab:2"
+    _hit_add "$tab_row" 45 68 "tab:3"
+    _f_row "   ${t1}  ${t2}  ${t3}"
+    _f_sep
+    _f_blank
 
     if [ "$tab" -eq 1 ]; then
       if [ "$active_total" -eq 0 ]; then
-        _f_gpad "${C_YELLOW_B}0 active modules - Logo-Only / YouTube Player mode!${C_RST}"
-        _f_gpad "${C_DIM}Press [Tab] for 40+ Catalog, [a] Add, or [0] Defaults${C_RST}"
+        _f_gpad "${C_YELLOW_B}0 active modules - Logo-Only / Media Player mode${C_RST}"
+        _f_gpad "${C_DIM}Press [Tab] for 40+ Catalog, [a] Add, [+] Custom, or [0] Defaults${C_RST}"
         local j=0
         for ((j=2; j<win; j++)); do
           _f_gpad ""
@@ -16066,16 +17215,16 @@ tui_module_studio() {
         for ((i=start; i<=end; i++)); do
           local num="" fdisp="" mtxt="${mods[$i]}"
           printf -v num "%2d" $((i + 1))
-          [ "${#mtxt}" -gt 16 ] && mtxt="${mtxt:0:13}..."
-          local pad_m=$(( 16 - ${#mtxt} ))
+          [ "${#mtxt}" -gt 18 ] && mtxt="${mtxt:0:15}..."
+          local pad_m=$(( 18 - ${#mtxt} ))
           local spm=""
           printf -v spm '%*s' "$pad_m" ""
           if [ -n "${mod_fmts[$i]}" ]; then
             fdisp="${mod_fmts[$i]}"
-            [ "${#fdisp}" -gt 24 ] && fdisp="${fdisp:0:21}..."
+            [ "${#fdisp}" -gt 30 ] && fdisp="${fdisp:0:27}..."
             fdisp=" -> \"${fdisp}\""
           fi
-          _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+          _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "row:${i}"
           if [ "$i" -eq "$sel" ]; then
             _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}. ${C_WHITE}${C_BOLD}${mtxt}${C_RST}${C_SEL_BG}${spm}${C_YELLOW_B}${fdisp}${C_RST}"
           else
@@ -16105,22 +17254,22 @@ tui_module_studio() {
         local mark="${C_DIM}[ ]${C_RST}"
         [ "$st" -eq 1 ] && mark="${C_GREEN_B}[✓]${C_RST}"
         local nmd="$nm"
-        [ "${#nmd}" -gt 13 ] && nmd="${nmd:0:10}..."
-        local pad_n=$(( 14 - ${#nmd} ))
+        [ "${#nmd}" -gt 14 ] && nmd="${nmd:0:11}..."
+        local pad_n=$(( 15 - ${#nmd} ))
         [ "$pad_n" -lt 1 ] && pad_n=1
         local sp=""
         printf -v sp '%*s' "$pad_n" ""
         local vdisp=""
         if [ -n "$vl" ] && [ "$st" -eq 1 ]; then
           local vcut="$vl"
-          [ "${#vcut}" -gt 31 ] && vcut="${vcut:0:28}..."
+          [ "${#vcut}" -gt 38 ] && vcut="${vcut:0:35}..."
           vdisp="${C_YELLOW_B}\"${vcut}\"${C_RST}"
         else
           local dcut="$ds"
-          [ "${#dcut}" -gt 34 ] && dcut="${dcut:0:31}..."
+          [ "${#dcut}" -gt 40 ] && dcut="${dcut:0:37}..."
           vdisp="${C_DIM}${dcut}${C_RST}"
         fi
-        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+        _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "row:${i}"
         if [ "$i" -eq "$sel" ]; then
           _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${mark}${C_SEL_BG} ${C_WHITE}${C_BOLD}${nmd}${C_RST}${C_SEL_BG}${sp}${vdisp}${C_RST}"
         else
@@ -16128,43 +17277,45 @@ tui_module_studio() {
         fi
       done
     else
-      local -a p_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "Y" "0")
+      local -a p_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "0")
       local -a p_lbls=(
-        "Default     (18 balanced modules)"
-        "Minimal     (11 core essentials)"
-        "Pfetch      (ultra-compact 6 lines)"
-        "Neofetch    (classic neofetch layout)"
-        "Hardware    (CPU, GPU, Vulkan, disks, power)"
-        "Server      (IP, loadavg, procs, users)"
-        "Full        (45+ comprehensive modules)"
-        "Logo-Only   (0 modules - Player mode!)"
-        "Profiles    (save / load / delete config)"
-        "Display UI  (separator, key color, compact)"
+        "Default       (18 balanced modules)"
+        "Minimal       (11 core essentials)"
+        "Dev           (editor, shell, terminal, CPU/GPU/RAM)"
+        "Laptop        (battery, power, brightness, Wi-Fi/BT)"
+        "Compact Nerd  (crisp Nerd Font icons & tight alignment)"
+        "Pfetch        (ultra-compact 6 lines)"
+        "Neofetch      (classic neofetch layout)"
+        "Hardware      (CPU, GPU, Vulkan, disks, power)"
+        "Server        (IP, loadavg, procs, users)"
+        "Full          (45+ comprehensive modules)"
+        "Logo-Only     (0 modules - media player mode)"
         "Back to Main Menu"
       )
-      local -a p_cols=("$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_CYAN_B" "$C_YELLOW_B" "$C_MAGENTA_B" "$C_RED_B")
+      local -a p_cols=("$C_GREEN_B" "$C_GREEN_B" "$C_CYAN_B" "$C_CYAN_B" "$C_CYAN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_GREEN_B" "$C_YELLOW_B" "$C_MAGENTA_B" "$C_RED_B")
       local pi=0
-      for ((pi=0; pi<11; pi++)); do
-        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${pi}"
+      for ((pi=0; pi<12; pi++)); do
+        _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "row:${pi}"
         if [ "$pi" -eq "$sel" ]; then
           _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${p_cols[$pi]}${p_keys[$pi]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${p_lbls[$pi]}${C_RST}"
         else
           _f_gpad "  ${p_cols[$pi]}${p_keys[$pi]})${C_RST}  ${p_lbls[$pi]}"
         fi
       done
-      _f_gpad ""
-      _f_gpad ""
+      _f_blank
     fi
 
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _f_blank
+    _f_bot
+    _frame_add ""
     if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+      _frame_add " ${C_GREEN_B}${toast}${C_RST}"
     elif [ "$tab" -eq 1 ]; then
-      _frame_add "  ${C_DIM}[Enter/e] Text  [[/]] Move  [x] Rm  [m] Prop  [a] Add  [c] Clear  [Tab] Cat  [v] View  [q] Back${C_RST}"
+      _frame_add " ${C_DIM}[Enter] Edit  [[/]] Move  [a] Add  [+] Custom  [!] Shell Cmd  [x] Rm  [q] Back${C_RST}"
     elif [ "$tab" -eq 2 ]; then
-      _frame_add "  ${C_DIM}[Space/Click] Toggle  [Enter/e] Text  [r] Auto  [c] Clear  [0] Defaults  [Tab] Presets  [v] View${C_RST}"
+      _frame_add " ${C_DIM}[Space] Toggle  [Enter] Custom Text  [r] Auto  [c] Clear  [Tab] Presets  [q] Back${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Apply  [y] Display Settings  [v] Preview  [z] Undo  [Tab] Active  [q] Back${C_RST}"
+      _frame_add " ${C_DIM}[Enter] Apply Preset  [y] Display & Bars  [v] Preview  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -16280,6 +17431,24 @@ tui_module_studio() {
             dirty=1
           fi
           printf '\033[2J\033[H' ;;
+        "+")
+          _cursor_show
+          local ck="" cf=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Custom module label (e.g. Quote, Role, Location): ")" ck </dev/tty
+          if [ -n "$ck" ]; then
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display text for '${ck}': ")" cf </dev/tty
+            [ -n "$cf" ] && { add_custom_module "$ck" "$cf" >/dev/null 2>&1 || true; toast="Added custom module: ${ck}"; dirty=1; }
+          fi
+          printf '\033[2J\033[H' ;;
+        "!")
+          _cursor_show
+          local dk="" dcmd=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Dynamic command label (e.g. Git, Docker, Weather): ")" dk </dev/tty
+          if [ -n "$dk" ]; then
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Shell command for '${dk}': ")" dcmd </dev/tty
+            [ -n "$dcmd" ] && { add_command_module "$dk" "$dcmd" >/dev/null 2>&1 || true; toast="Added dynamic command module: ${dk}"; dirty=1; }
+          fi
+          printf '\033[2J\033[H' ;;
         x|X|SPACE|BACKSPACE|DELETE)
           if [ "$active_total" -gt 0 ]; then
             local rem="${mods[$sel]}"
@@ -16335,7 +17504,7 @@ tui_module_studio() {
           dirty=1 ;;
         c|C)
           clear_all_modules >/dev/null 2>&1 || true
-          toast="Cleared all modules (Logo-Only / YouTube Player mode!)"
+          toast="Cleared all modules (Logo-Only mode)"
           dirty=1 ;;
         d|D|0)
           apply_preset default >/dev/null 2>&1 || true
@@ -16346,95 +17515,51 @@ tui_module_studio() {
       case "$_KEY" in
         ENTER)
           case "$sel" in
-            0) act=1 ;; 1) act=2 ;; 2) act=3 ;; 3) act=4 ;; 4) act=5 ;;
-            5) act=6 ;; 6) act=7 ;; 7) act=8 ;; 8) act=9 ;; 9) act="y" ;; 10) act=0 ;;
+            0) act="1" ;; 1) act="2" ;; 2) act="3" ;; 3) act="4" ;; 4) act="5" ;;
+            5) act="6" ;; 6) act="7" ;; 7) act="8" ;; 8) act="9" ;; 9) act="a" ;;
+            10) act="b" ;; 11) act="0" ;;
           esac ;;
-        1|2|3|4|5|6|7|8|9|0) act="$_KEY" ;;
+        1|2|3|4|5|6|7|8|9|a|A|b|B|0) act="$_KEY" ;;
       esac
       case "$act" in
         1) apply_preset default >/dev/null 2>&1 || true; toast="Applied preset: default"; dirty=1 ;;
         2) apply_preset minimal >/dev/null 2>&1 || true; toast="Applied preset: minimal"; dirty=1 ;;
-        3) apply_preset pfetch >/dev/null 2>&1 || true; toast="Applied preset: pfetch"; dirty=1 ;;
-        4) apply_preset neofetch >/dev/null 2>&1 || true; toast="Applied preset: neofetch"; dirty=1 ;;
-        5) apply_preset hardware >/dev/null 2>&1 || true; toast="Applied preset: hardware"; dirty=1 ;;
-        6) apply_preset server >/dev/null 2>&1 || true; toast="Applied preset: server"; dirty=1 ;;
-        7) apply_preset full >/dev/null 2>&1 || true; toast="Applied preset: full"; dirty=1 ;;
-        8) apply_preset logo-only >/dev/null 2>&1 || true; toast="Logo-Only / YouTube Player mode active!"; dirty=1 ;;
-        9)
-          _cursor_show
-          printf '\033[2J\033[H'
-          manage_profile list
-          echo ""
-          local pcmd="" pname=""
-          read -r -p "Action (save / load / delete): " pcmd </dev/tty
-          if [ -n "$pcmd" ]; then
-            read -r -p "Profile name: " pname </dev/tty
-            [ -n "$pname" ] && manage_profile "$pcmd" "$pname" || true
-            _tui_pause
-            dirty=1
-          fi
-          printf '\033[2J\033[H' ;;
-        y) tui_display; dirty=1; printf '\033[2J\033[H' ;;
+        3) apply_preset dev >/dev/null 2>&1 || true; toast="Applied preset: dev"; dirty=1 ;;
+        4) apply_preset laptop >/dev/null 2>&1 || true; toast="Applied preset: laptop"; dirty=1 ;;
+        5) apply_preset compact-nerd >/dev/null 2>&1 || true; toast="Applied preset: compact-nerd"; dirty=1 ;;
+        6) apply_preset pfetch >/dev/null 2>&1 || true; toast="Applied preset: pfetch"; dirty=1 ;;
+        7) apply_preset neofetch >/dev/null 2>&1 || true; toast="Applied preset: neofetch"; dirty=1 ;;
+        8) apply_preset hardware >/dev/null 2>&1 || true; toast="Applied preset: hardware"; dirty=1 ;;
+        9) apply_preset server >/dev/null 2>&1 || true; toast="Applied preset: server"; dirty=1 ;;
+        a|A) apply_preset full >/dev/null 2>&1 || true; toast="Applied preset: full"; dirty=1 ;;
+        b|B) apply_preset logo-only >/dev/null 2>&1 || true; toast="Logo-Only / Media Player mode active"; dirty=1 ;;
         0) _cursor_show; break ;;
       esac
     fi
   done
 }
 
-# ── TUI Unified System, Backups & Recovery Hub ────────────────
-tui_system_hub() {
+# ── TUI Workspace, Profiles, .ffpack, Snapshot & Shell Hub ───
+tui_workspace_hub() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
   local sel=0 dirty=1 toast=""
-  local st_cfg="" st_logo="" st_img="" st_os="" st_ldir="" st_mods="" st_mcnt="0"
-  local -a st_crows=()
-  local -a b_files=()
-  local b_total=0
+  local -a p_files=()
+  local p_total=0
 
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
-      st_cfg="$CONFIG_FILE"
-      [ "${#st_cfg}" -gt 43 ] && st_cfg="...${st_cfg:$((${#st_cfg}-40))}"
-      IFS=$'\t' read -r st_logo st_img st_os st_mcnt st_mods < <(
-        jq_read -r '[
-          (if (.logo.source // "") == "" then "auto" else .logo.source end),
-          (if (.logo.type // "auto") | IN("kitty","kitty-direct","kitty-icat","chafa","chafaRaw","iterm","sixel") then .logo.type else "disabled" end),
-          (([.modules[]? | select(type == "object" and .type == "custom" and .key == "OS") | .format][0]) // "auto"),
-          ((.modules // []) | length | tostring),
-          (([.modules[]? | if type == "string" then . else (.type // "custom") end] | join(" ")))
-        ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tdisabled\tauto\t0\t'
-      )
-      st_logo="${st_logo##*/}"
-      [ "${#st_logo}" -gt 24 ] && st_logo="${st_logo:0:21}..."
-      [ "${#st_img}" -gt 16 ] && st_img="${st_img:0:13}..."
-      [ "${#st_os}" -gt 43 ] && st_os="${st_os:0:40}..."
-      st_ldir="$LOGOS_DIR"
-      [ "${#st_ldir}" -gt 43 ] && st_ldir="...${st_ldir:$((${#st_ldir}-40))}"
-      [ "${#st_mods}" -gt 38 ] && st_mods="${st_mods:0:35}..."
-
-      st_crows=()
-      local cols="" line=""
-      cols=$(get_colors 2>/dev/null || true)
-      if [ -n "$cols" ]; then
-        local sw_line=""
-        while IFS= read -r line; do
-          local slot="${line%%:*}"
-          local val="${line#*: }"
-          sw_line+="${slot}:$(_hex_swatch "$val") "
-        done <<< "$cols"
-        st_crows=("$sw_line")
-      fi
-
-      mkdir -p "$BACKUP_DIR"
-      shopt -s nullglob; b_files=("$BACKUP_DIR"/*.jsonc); shopt -u nullglob
-      b_total=${#b_files[@]}
+      mkdir -p "$PROFILES_DIR"
+      shopt -s nullglob; p_files=("$PROFILES_DIR"/*.jsonc); shopt -u nullglob
+      p_total=${#p_files[@]}
       dirty=0
     fi
 
     local total=6
-    [ "$tab" -eq 2 ] && total="$b_total"
+    [ "$tab" -eq 1 ] && total="$p_total"
+    [ "$tab" -eq 3 ] && total=6
     if [ "$total" -gt 0 ]; then
       [ "$sel" -ge "$total" ] && sel=$((total - 1))
       [ "$sel" -lt 0 ] && sel=0
@@ -16442,149 +17567,100 @@ tui_system_hub() {
       sel=0
     fi
 
-    local t1="${C_DIM}  Status/Doctor ${C_RST}"
-    local t2="${C_DIM}  Backups/Diff  ${C_RST}"
-    local t3="${C_DIM}  Reset & Undo  ${C_RST}"
-    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Status/Doctor ${C_RST}"
-    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ Backups/Diff  ${C_RST}"
-    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_RED_B}${C_BOLD}▸ Reset & Undo  ${C_RST}"
+    local t1="${C_DIM}  Profiles (${p_total})   ${C_RST}"
+    local t2="${C_DIM}  Export & Card  ${C_RST}"
+    local t3="${C_DIM}  Shell & Tools  ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Profiles (${p_total})   ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸ Export & Card  ${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ Shell & Tools  ${C_RST}"
 
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}System, Backups & Recovery Hub  ${C_DIM}${VERSION}${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_top
+    _f_blank
+    _f_center "${C_CYAN_B}${C_BOLD}Workspace, Profiles & Portable Export${C_RST}"
+    _f_blank
+    _f_sep
     local tab_row="$_FRAME_ROW"
-    _hit_add "$tab_row" 2  19 "tab:1"
-    _hit_add "$tab_row" 20 37 "tab:2"
-    _hit_add "$tab_row" 38 57 "tab:3"
-    _f_row "  ${t1} ${t2} ${t3}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _hit_add "$tab_row" 4  23 "tab:1"
+    _hit_add "$tab_row" 24 44 "tab:2"
+    _hit_add "$tab_row" 45 68 "tab:3"
+    _f_row "   ${t1}  ${t2}  ${t3}"
+    _f_sep
+    _f_blank
 
     if [ "$tab" -eq 1 ]; then
-      _f_gpad "${C_DIM}Config:${C_RST}    ${st_cfg}"
-      _f_gpad "${C_DIM}Logo:${C_RST}      ${C_WHITE}${st_logo}${C_RST} ${C_DIM}(${st_img})${C_RST}"
-      _f_gpad "${C_DIM}OS Name:${C_RST}   ${st_os}"
-      _f_gpad "${C_DIM}Logos Dir:${C_RST} ${st_ldir}"
-      if [ "${#st_crows[@]}" -gt 0 ]; then
-        _f_gpad "${C_DIM}Colors:${C_RST}    ${st_crows[0]}"
-      else
-        _f_gpad "${C_DIM}Colors:${C_RST}    ${C_DIM}(default logo palette)${C_RST}"
-      fi
-      _f_gpad "${C_DIM}Mods (${st_mcnt}):${C_RST} ${st_mods:-"(none - Logo-Only)"}"
-      _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-      local -a d_keys=("d" "f" "e" "b" "v" "0")
-      local -a d_lbls=(
-        "Run Doctor Diagnostics (ff doctor)"
-        "Run Doctor Auto-Repair (ff doctor --fix)"
-        "Edit config.jsonc in \$EDITOR (validated)"
-        "Benchmark Fastfetch Startup Speed"
-        "Live Fastfetch Preview"
-        "Back to Main Menu"
-      )
-      local -a d_cols=("$C_CYAN_B" "$C_GREEN_B" "$C_YELLOW_B" "$C_MAGENTA_B" "$C_CYAN_B" "$C_RED_B")
-      local di=0
-      for ((di=0; di<6; di++)); do
-        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${di}"
-        if [ "$di" -eq "$sel" ]; then
-          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${d_cols[$di]}${d_keys[$di]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${d_lbls[$di]}${C_RST}"
-        else
-          _f_gpad "  ${d_cols[$di]}${d_keys[$di]})${C_RST}  ${d_lbls[$di]}"
-        fi
-      done
-    elif [ "$tab" -eq 2 ]; then
-      local win=10
-      if [ "$b_total" -eq 0 ]; then
-        _f_gpad "${C_DIM}No backups yet - press [c] to create one${C_RST}"
+      local win=9
+      if [ "$p_total" -eq 0 ]; then
+        _f_gpad "${C_DIM}No saved profiles yet.${C_RST}"
+        _f_gpad "${C_DIM}Press [s] to save your current config as a named profile.${C_RST}"
         local j=0
-        for ((j=1; j<win; j++)); do
-          _f_gpad ""
-        done
+        for ((j=2; j<win; j++)); do _f_blank; done
       else
         local start=0 end=0 i=0
-        if [ "$b_total" -gt "$win" ]; then
+        if [ "$p_total" -gt "$win" ]; then
           start=$(( sel - win / 2 ))
           [ "$start" -lt 0 ] && start=0
-          [ $((start + win)) -gt "$b_total" ] && start=$((b_total - win))
+          [ $((start + win)) -gt "$p_total" ] && start=$((p_total - win))
         fi
         end=$(( start + win - 1 ))
-        [ "$end" -ge "$b_total" ] && end=$((b_total - 1))
+        [ "$end" -ge "$p_total" ] && end=$((p_total - 1))
         for ((i=start; i<=end; i++)); do
-          local bn="${b_files[$i]##*/}"
-          bn="${bn%.jsonc}"
-          [ "${#bn}" -gt 46 ] && bn="${bn:0:43}..."
+          local pn="${p_files[$i]##*/}"; pn="${pn%.jsonc}"
+          [ "${#pn}" -gt 48 ] && pn="${pn:0:45}..."
           local num=""
           printf -v num "%2d" $((i + 1))
-          _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+          _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "row:${i}"
           if [ "$i" -eq "$sel" ]; then
-            _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${C_WHITE}${C_BOLD}${bn}${C_RST}"
+            _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${C_WHITE}${C_BOLD}${pn}${C_RST}"
           else
-            _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${bn}"
+            _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${pn}"
           fi
         done
-        local pad_rows=$(( win - (end - start + 1) ))
-        local j=0
-        for ((j=0; j<pad_rows; j++)); do
-          _f_gpad ""
-        done
+        local pad_r=$(( win - (end - start + 1) )) j=0
+        for ((j=0; j<pad_r; j++)); do _f_blank; done
       fi
-      _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-      local act_r="$_FRAME_ROW"
-      _hit_add "$act_r" 2 12  "act:c"
-      _hit_add "$act_r" 13 28 "act:r"
-      _hit_add "$act_r" 29 38 "act:d"
-      _hit_add "$act_r" 39 48 "act:x"
-      _hit_add "$act_r" 49 58 "act:l"
-      _f_gpad "${C_GREEN_B}c${C_RST}) Create   ${C_GREEN_B}r/Enter${C_RST}) Restore   ${C_CYAN_B}d${C_RST}) Diff   ${C_RED_B}x${C_RST}) Del   ${C_YELLOW_B}l${C_RST}) Clean"
+      _f_blank
+      _f_sep
+      _f_gpad "${C_GREEN_B}s${C_RST}) Save  ${C_CYAN_B}Enter${C_RST}) Load  ${C_YELLOW_B}c${C_RST}) Clone  ${C_YELLOW_B}n${C_RST}) Rename  ${C_CYAN_B}d${C_RST}) Diff  ${C_MAGENTA_B}e${C_RST}) .ffpack  ${C_RED_B}x${C_RST}) Del"
+    elif [ "$tab" -eq 2 ]; then
+      _f_menu_item 0 "$sel" "1" "Export .ffpack Bundle"   "config + logos + FX + YT presets" "$C_GREEN_B"
+      _f_menu_item 1 "$sel" "2" "Import .ffpack / .jsonc" "validated with auto-backup"       "$C_CYAN_B"
+      _f_blank
+      _f_menu_item 2 "$sel" "3" "Render SVG Card"         "standalone README terminal card"  "$C_MAGENTA_B"
+      _f_menu_item 3 "$sel" "4" "Export Markdown / Text"  "clean .md or .txt snapshot"       "$C_CYAN_B"
+      _f_blank
+      _f_menu_item 4 "$sel" "5" "Export Clean Dotfiles"   "strip local caches to a dir"      "$C_YELLOW_B"
+      _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     else
-      local -a r_keys=("1" "2" "3" "4" "5" "0")
-      local -a r_lbls=(
-        "Undo / Redo Last Config Change (instant)"
-        "Reset a Single Module to Auto-Detect"
-        "Reset All Modules to Default Layout"
-        "Reset Entire Config to Factory Default"
-        "Auto-Repair Config & Setup (doctor --fix)"
-        "Back to Main Menu"
-      )
-      local -a r_cols=("$C_CYAN_B" "$C_YELLOW_B" "$C_YELLOW_B" "$C_RED_B" "$C_GREEN_B" "$C_RED_B")
-      local ri=0
-      for ((ri=0; ri<6; ri++)); do
-        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${ri}"
-        if [ "$ri" -eq "$sel" ]; then
-          _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${r_cols[$ri]}${r_keys[$ri]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${r_lbls[$ri]}${C_RST}"
-        else
-          _f_gpad "  ${r_cols[$ri]}${r_keys[$ri]})${C_RST}  ${r_lbls[$ri]}"
-        fi
-      done
-      local j=0
-      for ((j=0; j<6; j++)); do
-        _f_gpad ""
-      done
+      _f_menu_item 0 "$sel" "1" "Shell Autostart: Normal" "guarded interactive ff on login"  "$C_GREEN_B"
+      _f_menu_item 1 "$sel" "2" "Shell Autostart: Live"   "launch ff --live on login"        "$C_CYAN_B"
+      _f_menu_item 2 "$sel" "3" "Shell Autostart: Off"    "remove startup block cleanly"     "$C_YELLOW_B"
+      _f_blank
+      _f_menu_item 3 "$sel" "4" "Watch Mode (Sidebar)"    "lightweight auto-refresh loop"    "$C_MAGENTA_B"
+      _f_menu_item 4 "$sel" "5" "Direct JSONC Get / Set"  "inspect or patch any dot.path"    "$C_CYAN_B"
+      _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     fi
 
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _f_blank
+    _f_bot
+    _frame_add ""
     if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    elif [ "$tab" -eq 1 ]; then
-      _frame_add "  ${C_DIM}[d] Doctor  [f] Fix  [e] Edit JSON  [b] Bench  [v] Preview  [Tab] Backups  [q] Back${C_RST}"
-    elif [ "$tab" -eq 2 ]; then
-      _frame_add "  ${C_DIM}[c] Create  [Enter/r] Restore  [d] Diff  [x] Del  [l] Clean  [Tab] Reset  [q] Back${C_RST}"
+      _frame_add " ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Run  [1-5] Shortcut  [z] Instant Undo  [Tab] Status  [q] Back${C_RST}"
+      _frame_add " ${C_DIM}[Tab] Switch Section  [Enter] Select  [v] Preview  [q/Esc] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
-    local act=""
     if [ "$_KEY" = "MOUSE_CLICK" ]; then
       if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
         case "$_HIT_MATCH" in
           tab:*) tab="${_HIT_MATCH#tab:}"; sel=0; continue ;;
-          act:*) _KEY="${_HIT_MATCH#act:}" ;;
-          row:*)
-            local crow="${_HIT_MATCH#row:}"
-            if [ "$tab" -eq 2 ]; then
-              if [ "$crow" -eq "$sel" ]; then _KEY="r"; else sel="$crow"; continue; fi
+          item:*|row:*)
+            local crow="${_HIT_MATCH#*:}"
+            if [ "$tab" -eq 1 ]; then
+              if [ "$crow" -eq "$sel" ]; then _KEY="ENTER"; else sel="$crow"; continue; fi
             else
               sel="$crow"; _KEY="ENTER"
             fi ;;
@@ -16596,131 +17672,125 @@ tui_system_hub() {
 
     case "$_KEY" in
       RESIZE) continue ;;
-      TAB) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
-      SHIFT_TAB) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
-      LEFT|h) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
-      RIGHT) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      TAB|RIGHT|l) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      SHIFT_TAB|LEFT|h) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
       UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )); continue ;;
       DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )); continue ;;
-      HOME|g) sel=0; continue ;;
-      END|G)  [ "$total" -gt 0 ] && sel=$((total - 1)); continue ;;
-      z|Z)
-        if [ -f "$UNDO_FILE" ]; then
-          undo_last >/dev/null 2>&1 || true
-          toast="Undid last config change (press [z] again to redo)"
-          dirty=1
-        else
-          toast="Nothing to undo yet"
-        fi
-        continue ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
       MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
     esac
 
     if [ "$tab" -eq 1 ]; then
+      local cur_pn=""
+      if [ "$p_total" -gt 0 ]; then
+        cur_pn="${p_files[$sel]##*/}"; cur_pn="${cur_pn%.jsonc}"
+      fi
       case "$_KEY" in
-        ENTER)
-          case "$sel" in
-            0) act="d" ;; 1) act="f" ;; 2) act="e" ;; 3) act="b" ;; 4) act="v" ;; 5) act="0" ;;
-          esac ;;
-        d|D|f|F|e|E|b|B|v|V|0) act="$_KEY" ;;
-      esac
-      case "$act" in
-        d|D) _cursor_show; printf '\033[2J\033[H'; doctor || true; echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
-        f|F) _cursor_show; printf '\033[2J\033[H'; doctor --fix || true; echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
-        e|E)
-          local was_alt="$_ALT_ACTIVE"
-          _alt_leave; _cursor_show
-          edit_config || true
-          [ "$was_alt" -eq 1 ] && _alt_enter
-          dirty=1; printf '\033[2J\033[H' ;;
-        b|B) _cursor_show; printf '\033[2J\033[H'; bench_fastfetch 5 || true; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
-        v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-        0) _cursor_show; break ;;
-      esac
-    elif [ "$tab" -eq 2 ]; then
-      case "$_KEY" in
-        c|C|1)
+        s|S)
           _cursor_show
-          local bname=""
-          read -r -p "Backup name (enter for timestamp): " bname </dev/tty
-          backup_config "$bname" >/dev/null 2>&1 || true
-          toast="Backup created${bname:+: $bname}"
-          dirty=1
+          local np=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Save current config as profile name: ")" np </dev/tty
+          [ -n "$np" ] && { manage_profile save "$np" >/dev/null 2>&1 && toast="Saved profile: $np" || toast="Invalid profile name"; dirty=1; }
           printf '\033[2J\033[H' ;;
-        r|R|ENTER|3)
-          if [ "$b_total" -gt 0 ]; then
-            local bn="${b_files[$sel]##*/}"
-            bn="${bn%.jsonc}"
-            restore_config "$bn" >/dev/null 2>&1 || true
-            toast="Restored backup: ${bn}"
-            dirty=1
-          fi ;;
-        d|D)
-          if [ "$b_total" -gt 0 ]; then
-            _cursor_show; printf '\033[2J\033[H'
-            local bn="${b_files[$sel]##*/}"
-            bn="${bn%.jsonc}"
-            echo -e "${C_CYAN_B}Diff against backup: $bn${C_RST}"
-            echo ""
-            diff_config "$bn"
-            echo ""
-            _tui_pause
+        ENTER)
+          [ -n "$cur_pn" ] && { manage_profile load "$cur_pn" >/dev/null 2>&1 || true; toast="Loaded profile: ${cur_pn}"; dirty=1; } ;;
+        c|C)
+          if [ -n "$cur_pn" ]; then
+            _cursor_show
+            local destp=""
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Clone '${cur_pn}' to new name: ")" destp </dev/tty
+            [ -n "$destp" ] && { manage_profile clone "$cur_pn" "$destp" >/dev/null 2>&1 && toast="Cloned ${cur_pn} -> ${destp}" || toast="Clone failed"; dirty=1; }
             printf '\033[2J\033[H'
           fi ;;
-        x|X|DELETE|BACKSPACE|4)
-          if [ "$b_total" -gt 0 ]; then
-            local bn="${b_files[$sel]##*/}"
-            bn="${bn%.jsonc}"
-            remove_backup "$bn" >/dev/null 2>&1 || true
-            toast="Deleted backup: ${bn}"
-            dirty=1
+        n|N)
+          if [ -n "$cur_pn" ]; then
+            _cursor_show
+            local newp=""
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Rename '${cur_pn}' to: ")" newp </dev/tty
+            [ -n "$newp" ] && { manage_profile rename "$cur_pn" "$newp" >/dev/null 2>&1 && toast="Renamed ${cur_pn} -> ${newp}" || toast="Rename failed"; dirty=1; }
+            printf '\033[2J\033[H'
           fi ;;
-        l|L)
-          _cursor_show
-          local days=""
-          read -r -p "Remove backups older than how many days? (default 30): " days </dev/tty
-          clean_backups "${days:-30}"
-          _tui_pause
-          dirty=1
-          printf '\033[2J\033[H' ;;
-        0) _cursor_show; break ;;
+        d|D)
+          if [ -n "$cur_pn" ]; then
+            _cursor_show; printf '\033[2J\033[H'
+            manage_profile diff "$cur_pn" || true
+            echo ""; _tui_pause; printf '\033[2J\033[H'
+          fi ;;
+        e|E)
+          if [ -n "$cur_pn" ]; then
+            _cursor_show; printf '\033[2J\033[H'
+            manage_profile export "$cur_pn" "${cur_pn}.ffpack" || true
+            echo ""; _tui_pause; printf '\033[2J\033[H'
+          fi ;;
+        x|X|DELETE|BACKSPACE)
+          if [ -n "$cur_pn" ]; then
+            manage_profile delete "$cur_pn" >/dev/null 2>&1 || true
+            toast="Deleted profile: ${cur_pn}"; dirty=1
+          fi ;;
       esac
-    else
-      case "$_KEY" in
-        ENTER) act=$((sel + 1)); [ "$sel" -eq 5 ] && act="0" ;;
-        1|2|3|4|5|0) act="$_KEY" ;;
-      esac
+    elif [ "$tab" -eq 2 ]; then
+      local act=""
+      [ "$_KEY" = "ENTER" ] && { [ "$sel" -eq 5 ] && act="0" || act=$((sel + 1)); }
+      case "$_KEY" in 1|2|3|4|5|0) act="$_KEY" ;; esac
       case "$act" in
         1)
-          if [ -f "$UNDO_FILE" ]; then
-            undo_last >/dev/null 2>&1 || true
-            toast="Undid last config change (press 1 again to redo)"
-            dirty=1
-          else
-            toast="Nothing to undo yet"
-          fi ;;
+          _cursor_show; printf '\033[2J\033[H'
+          local eout=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Output path (Enter for fastfetch-bundle.ffpack): ")" eout </dev/tty
+          export_config "${eout:-fastfetch-bundle.ffpack}" || true
+          echo ""; _tui_pause; printf '\033[2J\033[H' ;;
         2)
-          _cursor_show
-          local rname=""
-          read -r -p "Module name to reset: " rname </dev/tty
-          [ -n "$rname" ] && { reset_module "$rname"; dirty=1; _tui_pause; }
+          _cursor_show; printf '\033[2J\033[H'
+          local isrc=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Path or URL to .ffpack or .jsonc: ")" isrc </dev/tty
+          [ -n "$isrc" ] && { import_config "$isrc" || true; echo ""; _tui_pause; dirty=1; }
           printf '\033[2J\033[H' ;;
         3)
-          apply_preset default >/dev/null 2>&1 || true
-          toast="All modules restored to default"
-          dirty=1 ;;
+          _cursor_show; printf '\033[2J\033[H'
+          local sout=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} SVG output path (Enter for timestamped .svg): ")" sout </dev/tty
+          export_snapshot svg "$sout" || true
+          echo ""; _tui_pause; printf '\033[2J\033[H' ;;
         4)
-          _cursor_show
-          reset_config
-          dirty=1
-          _tui_pause
+          _cursor_show; printf '\033[2J\033[H'
+          local sfmt=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Format (md / txt / ansi): ")" sfmt </dev/tty
+          [ -n "$sfmt" ] && { export_snapshot "$sfmt" || true; echo ""; _tui_pause; }
           printf '\033[2J\033[H' ;;
         5)
           _cursor_show; printf '\033[2J\033[H'
-          doctor --fix || true
-          echo ""
-          _tui_pause
-          dirty=1
+          local ddir=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Target dotfiles dir (Enter for ~/dotfiles/fastfetch): ")" ddir </dev/tty
+          manage_dotfiles export "${ddir:-$HOME/dotfiles/fastfetch}" || true
+          echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        0) _cursor_show; break ;;
+      esac
+    else
+      local act=""
+      [ "$_KEY" = "ENTER" ] && { [ "$sel" -eq 5 ] && act="0" || act=$((sel + 1)); }
+      case "$_KEY" in 1|2|3|4|5|0) act="$_KEY" ;; esac
+      case "$act" in
+        1) toast=$(manage_autostart on 2>&1 | head -n 1 || echo "Autostart updated") ;;
+        2) toast=$(manage_autostart live 2>&1 | head -n 1 || echo "Live autostart updated") ;;
+        3) toast=$(manage_autostart off 2>&1 | head -n 1 || echo "Autostart removed") ;;
+        4)
+          _cursor_show
+          local wsec=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Refresh interval in seconds (Enter for 2s): ")" wsec </dev/tty
+          run_watch_mode "${wsec:-2}"
+          _alt_enter; printf '\033[2J\033[H' ;;
+        5)
+          _cursor_show; printf '\033[2J\033[H'
+          local jpath="" jval=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} JSON dot path (e.g. .logo.type or .display.separator): ")" jpath </dev/tty
+          if [ -n "$jpath" ]; then
+            echo "Current value:"
+            get_config_path "$jpath" 2>&1 || true
+            echo ""
+            read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} New value (Enter to keep read-only): ")" jval </dev/tty
+            [ -n "$jval" ] && set_config_path "$jpath" "$jval" || true
+            echo ""; _tui_pause
+          fi
           printf '\033[2J\033[H' ;;
         0) _cursor_show; break ;;
       esac
@@ -16728,176 +17798,458 @@ tui_system_hub() {
   done
 }
 
-# ── TUI Interactive Display Settings Menu ────────────────────
-tui_display() {
-  local sel=0 count=9 dirty=1 toast=""
-  local cur_sep="(default)" cur_kcol="(default)" cur_tcol="(default)" cur_comp="off" cur_csym="block" cur_fx_disp="off"
+# ── TUI Unified System, Health, Profiler & Recovery Hub ───────
+tui_system_hub() {
+  local tab="${1:-1}"
+  [[ "$tab" =~ ^[123]$ ]] || tab=1
+  local sel=0 dirty=1 toast=""
+  local st_logo="" st_img="" st_mcnt="0" st_undo="0" st_redo="0"
+  local -a b_files=()
+  local b_total=0
+
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
-      IFS=$'\t' read -r cur_sep cur_kcol cur_tcol cur_comp cur_csym < <(jq_read -r '[
-        (.display.separator // "(default)"),
-        (.display.color.keys // "(default)"),
-        (.display.color.title // "(default)"),
-        (if .display.compact == true then "on" else "off" end),
-        (([.modules[]? | select((type == "object") and .type == "colors") | .symbol][0]) // "block")
-      ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '(default)\t(default)\t(default)\toff\tblock')
-      cur_fx_disp="off"
-      [ -s "$ACTIVE_FX_FILE" ] && cur_fx_disp=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
-      [ -z "$cur_fx_disp" ] && cur_fx_disp="off"
+      IFS=$'\t' read -r st_logo st_img st_mcnt < <(
+        jq_read -r '[
+          (if (.logo.source // "") == "" then "auto" else .logo.source end),
+          (.logo.type // "auto"),
+          ((.modules // []) | length | tostring)
+        ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tauto\t0'
+      )
+      st_logo="${st_logo##*/}"
+      [ "${#st_logo}" -gt 20 ] && st_logo="${st_logo:0:17}..."
+      st_undo=$(_undo_depth)
+      st_redo=$(_redo_depth)
+      mkdir -p "$BACKUP_DIR"
+      shopt -s nullglob; b_files=("$BACKUP_DIR"/*.jsonc); shopt -u nullglob
+      b_total=${#b_files[@]}
       dirty=0
     fi
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Display & Formatting Settings${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_gpad "${C_DIM}Separator:${C_RST} ${C_WHITE}'${cur_sep}'${C_RST}  ${C_DIM}Compact:${C_RST} ${C_WHITE}${cur_comp}${C_RST}  ${C_DIM}Palette:${C_RST} ${C_WHITE}${cur_csym}${C_RST}"
-    _f_gpad "${C_DIM}Key Color:${C_RST} ${C_CYAN}${cur_kcol}${C_RST}   ${C_DIM}Title Color:${C_RST} ${C_CYAN}${cur_tcol}${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_item 0 "$sel" "1" "Cycle Key-Value Separator (:  ->  ::  |  >  =>)"
-    _f_item 1 "$sel" "2" "Set Custom Separator String"
-    _f_item 2 "$sel" "3" "Set Global Key & Title Color (blue, cyan, magenta, etc.)"
-    _f_item 3 "$sel" "4" "Toggle Compact Output Mode (currently: ${cur_comp})"
-    _f_item 4 "$sel" "5" "Cycle Color Palette Symbol (block / circle / diamond / star)"
-    _f_item 5 "$sel" "6" "Set Divider Line Character (===, ---, ───, auto)"
-    _f_item 6 "$sel" "7" "Toggle Interactive FX on 'ff' (currently: ${cur_fx_disp})" 3
-    _f_item 7 "$sel" "8" "Reset All Display Overrides to Default"
-    _f_item 8 "$sel" "0" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+
+    local total=7
+    [ "$tab" -eq 2 ] && total="$b_total"
+    [ "$tab" -eq 3 ] && total=7
+    if [ "$total" -gt 0 ]; then
+      [ "$sel" -ge "$total" ] && sel=$((total - 1))
+      [ "$sel" -lt 0 ] && sel=0
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Apply  [v] Live Preview  [z] Undo  [0/q/Right-Click] Back${C_RST}"
+      sel=0
+    fi
+
+    local t1="${C_DIM}  Health & Speed ${C_RST}"
+    local t2="${C_DIM}  Backups & Cache${C_RST}"
+    local t3="${C_DIM}  History & Reset${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Health & Speed ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ Backups & Cache${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_RED_B}${C_BOLD}▸ History & Reset${C_RST}"
+
+    _frame_begin
+    _f_top
+    _f_blank
+    _f_center "${C_CYAN_B}${C_BOLD}System, Health & Recovery Hub${C_RST}   ${C_DIM}${VERSION}${C_RST}"
+    _f_center "${C_DIM}logo: ${C_WHITE}${st_logo}${C_DIM} (${st_img})  |  mods: ${st_mcnt}  |  undo: ${st_undo}  redo: ${st_redo}${C_RST}"
+    _f_blank
+    _f_sep
+    local tab_row="$_FRAME_ROW"
+    _hit_add "$tab_row" 4  23 "tab:1"
+    _hit_add "$tab_row" 24 44 "tab:2"
+    _hit_add "$tab_row" 45 68 "tab:3"
+    _f_row "   ${t1}  ${t2}  ${t3}"
+    _f_sep
+    _f_blank
+
+    if [ "$tab" -eq 1 ]; then
+      _f_menu_item 0 "$sel" "1" "Config Linter & Score"   "0-100 audit (syntax/caps/dups)" "$C_GREEN_B"
+      _f_menu_item 1 "$sel" "2" "Auto-Fix Lint Issues"    "clean JSONC, dups & fallback"   "$C_CYAN_B"
+      _f_menu_item 2 "$sel" "3" "Module Latency Profiler" "rank slowest modules in ms"     "$C_MAGENTA_B"
+      _f_blank
+      _f_menu_item 3 "$sel" "4" "Doctor Diagnostics"      "check dependencies & repair"    "$C_YELLOW_B"
+      _f_menu_item 4 "$sel" "5" "Terminal Capabilities"   "Kitty/Sixel/Truecolor matrix"   "$C_CYAN_B"
+      _f_menu_item 5 "$sel" "6" "Edit Raw config.jsonc"   "validated with auto-revert"     "$C_GREEN_B"
+      _f_menu_item 6 "$sel" "0" "Back to Main Menu"       ""                               "$C_RED_B"
+    elif [ "$tab" -eq 2 ]; then
+      local win=9
+      if [ "$b_total" -eq 0 ]; then
+        _f_gpad "${C_DIM}No backups yet - press [c] to create one, or [s] for Cache Overview.${C_RST}"
+        local j=0
+        for ((j=1; j<win; j++)); do _f_blank; done
+      else
+        local start=0 end=0 i=0
+        if [ "$b_total" -gt "$win" ]; then
+          start=$(( sel - win / 2 ))
+          [ "$start" -lt 0 ] && start=0
+          [ $((start + win)) -gt "$b_total" ] && start=$((b_total - win))
+        fi
+        end=$(( start + win - 1 ))
+        [ "$end" -ge "$b_total" ] && end=$((b_total - 1))
+        for ((i=start; i<=end; i++)); do
+          local bn="${b_files[$i]##*/}"; bn="${bn%.jsonc}"
+          [ "${#bn}" -gt 52 ] && bn="${bn:0:49}..."
+          local num=""
+          printf -v num "%2d" $((i + 1))
+          _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "row:${i}"
+          if [ "$i" -eq "$sel" ]; then
+            _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${C_WHITE}${C_BOLD}${bn}${C_RST}"
+          else
+            _f_gpad " ${C_GREEN_B}${num}${C_RST}) ${bn}"
+          fi
+        done
+        local pad_rows=$(( win - (end - start + 1) )) j=0
+        for ((j=0; j<pad_rows; j++)); do _f_blank; done
+      fi
+      _f_blank
+      _f_sep
+      _f_gpad "${C_GREEN_B}c${C_RST}) Backup  ${C_CYAN_B}Enter${C_RST}) Restore  ${C_CYAN_B}d${C_RST}) Diff  ${C_RED_B}x${C_RST}) Del  ${C_YELLOW_B}s${C_RST}) Cache Info  ${C_MAGENTA_B}p${C_RST}) Prune"
+    else
+      _f_menu_item 0 "$sel" "1" "Undo Previous Step"      "${st_undo} step(s) in history"    "$C_CYAN_B"
+      _f_menu_item 1 "$sel" "2" "Redo Next Step"          "${st_redo} step(s) available"     "$C_GREEN_B"
+      _f_menu_item 2 "$sel" "3" "Inspect Undo Timeline"   "list 20-step history ring"        "$C_YELLOW_B"
+      _f_blank
+      _f_menu_item 3 "$sel" "4" "Reset Single Module"     "restore one module to auto"       "$C_YELLOW_B"
+      _f_menu_item 4 "$sel" "5" "Reset Default Modules"   "restore 18 default modules"       "$C_YELLOW_B"
+      _f_menu_item 5 "$sel" "6" "Factory Reset Config"    "fresh default config.jsonc"       "$C_RED_B"
+      _f_menu_item 6 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
+    fi
+
+    _f_blank
+    _f_bot
+    _frame_add ""
+    if [ -n "$toast" ]; then
+      _frame_add " ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add " ${C_DIM}[Tab] Switch Section  [Enter] Run  [z] Undo  [r] Redo  [v] Preview  [q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
-    local act=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          tab:*) tab="${_HIT_MATCH#tab:}"; sel=0; continue ;;
+          item:*|row:*)
+            local crow="${_HIT_MATCH#*:}"
+            if [ "$tab" -eq 2 ]; then
+              if [ "$crow" -eq "$sel" ]; then _KEY="ENTER"; else sel="$crow"; continue; fi
+            else
+              sel="$crow"; _KEY="ENTER"
+            fi ;;
+        esac
+      else
+        continue
+      fi
+    fi
+
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
-      HOME|g) sel=0; continue ;;
-      END|G)  sel=$((count - 1)); continue ;;
-      MOUSE_CLICK)
-        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-          case "$_HIT_MATCH" in
-            item:*)
-              sel="${_HIT_MATCH#item:}"
-              if [ "$sel" -eq 8 ]; then act="0"; else act=$((sel + 1)); fi ;;
-          esac
-        else
-          continue
-        fi ;;
-      ENTER)
-        if [ "$sel" -eq 8 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      TAB|RIGHT|l) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      SHIFT_TAB|LEFT|h) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
+      UP|k|K|WHEEL_UP)     [ "$total" -gt 0 ] && sel=$(( (sel - 1 + total) % total )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) [ "$total" -gt 0 ] && sel=$(( (sel + 1) % total )); continue ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid previous step"; dirty=1; continue ;;
+      r|R) [ "$tab" -ne 2 ] && { redo_last >/dev/null 2>&1 || true; toast="Redid next step"; dirty=1; continue; } ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
-      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
-      1|2|3|4|5|6|7|8|0|q|Q) act="$_KEY" ;;
-      MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *) continue ;;
+      MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
     esac
 
-    _cursor_show
-    case "$act" in
-      1)
-        local next_sep=" -> "
-        case "$cur_sep" in
-          "(default)"|": ") next_sep=" -> " ;;
-          " -> ")           next_sep=" :: " ;;
-          " :: ")           next_sep=" | " ;;
-          " | ")            next_sep=" > " ;;
-          " > ")            next_sep=" => " ;;
-          *)                next_sep=": " ;;
+    if [ "$tab" -eq 1 ]; then
+      local act=""
+      [ "$_KEY" = "ENTER" ] && { [ "$sel" -eq 6 ] && act="0" || act=$((sel + 1)); }
+      case "$_KEY" in 1|2|3|4|5|6|0) act="$_KEY" ;; esac
+      case "$act" in
+        1) _cursor_show; printf '\033[2J\033[H'; lint_config || true; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        2) _cursor_show; printf '\033[2J\033[H'; lint_config --fix || true; echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+        3) _cursor_show; printf '\033[2J\033[H'; bench_fastfetch --modules || true; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        4) _cursor_show; printf '\033[2J\033[H'; doctor || true; echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+        5) _cursor_show; printf '\033[2J\033[H'; print_term_caps; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        6)
+          local was_alt="$_ALT_ACTIVE"
+          _alt_leave; _cursor_show
+          edit_config || true
+          [ "$was_alt" -eq 1 ] && _alt_enter
+          dirty=1; printf '\033[2J\033[H' ;;
+        0) _cursor_show; break ;;
+      esac
+    elif [ "$tab" -eq 2 ]; then
+      case "$_KEY" in
+        c|C)
+          _cursor_show
+          local bname=""
+          read -r -p "Backup name (Enter for timestamp): " bname </dev/tty
+          backup_config "$bname" >/dev/null 2>&1 || true
+          toast="Backup saved${bname:+: $bname}"; dirty=1
+          printf '\033[2J\033[H' ;;
+        r|R|ENTER)
+          if [ "$b_total" -gt 0 ]; then
+            local bn="${b_files[$sel]##*/}"; bn="${bn%.jsonc}"
+            restore_config "$bn" >/dev/null 2>&1 || true
+            toast="Restored backup: ${bn}"; dirty=1
+          fi ;;
+        d|D)
+          if [ "$b_total" -gt 0 ]; then
+            _cursor_show; printf '\033[2J\033[H'
+            local bn="${b_files[$sel]##*/}"; bn="${bn%.jsonc}"
+            diff_config "$bn"; echo ""; _tui_pause; printf '\033[2J\033[H'
+          fi ;;
+        x|X|DELETE|BACKSPACE)
+          if [ "$b_total" -gt 0 ]; then
+            local bn="${b_files[$sel]##*/}"; bn="${bn%.jsonc}"
+            remove_backup "$bn" >/dev/null 2>&1 || true
+            toast="Deleted backup: ${bn}"; dirty=1
+          fi ;;
+        s|S)
+          _cursor_show; printf '\033[2J\033[H'
+          manage_cache status || true; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        p|P)
+          manage_cache prune >/dev/null 2>&1 || true
+          toast="Pruned temporary caches & old backups"; dirty=1 ;;
+      esac
+    else
+      local act=""
+      [ "$_KEY" = "ENTER" ] && { [ "$sel" -eq 6 ] && act="0" || act=$((sel + 1)); }
+      case "$_KEY" in 1|2|3|4|5|6|0) act="$_KEY" ;; esac
+      case "$act" in
+        1) undo_last >/dev/null 2>&1 || true; toast="Undid previous step"; dirty=1 ;;
+        2) redo_last >/dev/null 2>&1 || true; toast="Redid next step"; dirty=1 ;;
+        3) _cursor_show; printf '\033[2J\033[H'; list_undo_history; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        4)
+          _cursor_show
+          local rname=""
+          read -r -p "Module name to reset: " rname </dev/tty
+          [ -n "$rname" ] && { reset_module "$rname"; dirty=1; _tui_pause; }
+          printf '\033[2J\033[H' ;;
+        5) apply_preset default >/dev/null 2>&1 || true; toast="Default modules restored"; dirty=1 ;;
+        6) _cursor_show; reset_config; dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+        0) _cursor_show; break ;;
+      esac
+    fi
+  done
+}
+
+# ── TUI Interactive Display, Bars & OS Header Studio ─────────
+tui_display() {
+  local tab="${1:-1}"
+  [[ "$tab" =~ ^[12]$ ]] || tab=1
+  local sel=0 dirty=1 toast=""
+  local cur_sep="(default)" cur_kcol="(default)" cur_tcol="(default)" cur_comp="off" cur_bars="off" cur_kw="auto" cur_icons="string" cur_os="auto" cur_fx_disp="off"
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    if [ "$dirty" -eq 1 ]; then
+      IFS=$'\t' read -r cur_sep cur_kcol cur_tcol cur_comp cur_bars cur_kw cur_icons < <(jq_read -r '[
+        (.display.separator // "(default)"),
+        (.display.color.keys // "(default)"),
+        (.display.color.title // "(default)"),
+        (if .display.disableLinewrap == true then "on" else "off" end),
+        (if (.display.percent.type // 0) >= 2 then (.display.bar.char.elapsed // "blocks") else "off" end),
+        ((.display.key.width // "auto") | tostring),
+        (.display.key.type // "string")
+      ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '(default)\t(default)\t(default)\toff\toff\tauto\tstring')
+      cur_os=$(get_osname 2>/dev/null || echo "auto")
+      [ "${#cur_os}" -gt 38 ] && cur_os="${cur_os:0:35}..."
+      cur_fx_disp="off"
+      [ -s "$ACTIVE_FX_FILE" ] && cur_fx_disp=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
+      [ -z "$cur_fx_disp" ] && cur_fx_disp="off"
+      dirty=0
+    fi
+
+    local count=9
+    [ "$tab" -eq 2 ] && count=7
+    [ "$sel" -ge "$count" ] && sel=$((count - 1))
+
+    local t1="${C_DIM}   Layout, Bars & Frames   ${C_RST}"
+    local t2="${C_DIM}   OS Name & Header Line   ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸  Layout, Bars & Frames   ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸  OS Name & Header Line   ${C_RST}"
+
+    _frame_begin
+    _f_top
+    _f_blank
+    _f_center "${C_CYAN_B}${C_BOLD}Display, Formatting & OS Header${C_RST}"
+    _f_blank
+    _f_sep
+    local tab_row="$_FRAME_ROW"
+    _hit_add "$tab_row" 4  34 "tab:1"
+    _hit_add "$tab_row" 35 68 "tab:2"
+    _f_row "   ${t1}   ${t2}"
+    _f_sep
+    _f_blank
+
+    if [ "$tab" -eq 1 ]; then
+      _f_gpad "${C_DIM}Sep:${C_RST} '${cur_sep}'   ${C_DIM}Bars:${C_RST} ${C_CYAN}${cur_bars}${C_RST}   ${C_DIM}KeyW:${C_RST} ${cur_kw}   ${C_DIM}Icons:${C_RST} ${cur_icons}"
+      _f_blank
+      _f_menu_item 0 "$sel" "1" "Cycle Key Separator"     "currently: '${cur_sep}'"         "$C_GREEN_B"
+      _f_menu_item 1 "$sel" "2" "Cycle Progress Bars"     "blocks / line / pill / dots / off" "$C_CYAN_B"
+      _f_menu_item 2 "$sel" "3" "Cycle Frame Style"       "rounded / sharp / double / min" "$C_CYAN_B"
+      _f_menu_item 3 "$sel" "4" "Align Key Column Width"  "currently: ${cur_kw}"            "$C_GREEN_B"
+      _f_menu_item 4 "$sel" "5" "Cycle Key Icon Style"    "nerd / icon-only / ascii / none" "$C_MAGENTA_B"
+      _f_menu_item 5 "$sel" "6" "Key & Title Color"       "keys:${cur_kcol}"                "$C_YELLOW_B"
+      _f_menu_item 6 "$sel" "7" "Toggle Compact Mode"     "currently: ${cur_comp}"          "$C_GREEN_B"
+      _f_menu_item 7 "$sel" "8" "Startup FX on 'ff'"      "currently: ${cur_fx_disp}"       "$C_CYAN_B"
+      _f_menu_item 8 "$sel" "0" "Back to Main Menu"       ""                                "$C_RED_B"
+    else
+      _f_gpad "${C_DIM}Current OS line:${C_RST} ${C_WHITE}${cur_os}${C_RST}"
+      _f_blank
+      _f_menu_item 0 "$sel" "1" "Set Custom OS Name"      "override OS label cleanly"       "$C_GREEN_B"
+      _f_menu_item 1 "$sel" "2" "Roll Random OS Name"     "150+ distros & retro OSes"       "$C_CYAN_B"
+      _f_menu_item 2 "$sel" "3" "Restore Auto OS"         "detect real system OS"           "$C_GREEN_B"
+      _f_menu_item 3 "$sel" "4" "Hide OS Line"            "remove OS row (ff os off)"       "$C_YELLOW_B"
+      _f_menu_item 4 "$sel" "5" "Toggle User@Host Title"  "show/hide header & divider"      "$C_YELLOW_B"
+      _f_menu_item 5 "$sel" "6" "Logo-Only Mode"          "hide all info rows"              "$C_MAGENTA_B"
+      _f_menu_item 6 "$sel" "0" "Back to Main Menu"       ""                                "$C_RED_B"
+    fi
+
+    _f_blank
+    _f_bot
+    _frame_add ""
+    if [ -n "$toast" ]; then
+      _frame_add " ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add " ${C_DIM}[Tab] Switch Tab  [Enter] Apply  [r] Reset Display  [v] Preview  [z] Undo  [q] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    if [ "$_KEY" = "MOUSE_CLICK" ]; then
+      if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+        case "$_HIT_MATCH" in
+          tab:*) tab="${_HIT_MATCH#tab:}"; sel=0; continue ;;
+          item:*) sel="${_HIT_MATCH#item:}"; _KEY="ENTER" ;;
         esac
-        manage_display separator "$next_sep" >/dev/null 2>&1 || true
-        toast="Separator set to '${next_sep}'"
-        dirty=1 ;;
-      2)
-        local csep=""
-        read -r -p "Enter custom separator (or 'auto' to reset): " csep </dev/tty
-        if [ -n "$csep" ]; then
-          manage_display separator "$csep" >/dev/null 2>&1 || true
-          toast="Separator set to '${csep}'"
-          dirty=1
-        fi
-        printf '\033[2J\033[H' ;;
-      3)
-        local kcol="" tcol=""
-        echo -e "${C_DIM}Colors: blue, cyan, green, magenta, red, yellow, white, light_blue, light_cyan, auto${C_RST}"
-        read -r -p "Key color: " kcol </dev/tty
-        if [ -n "$kcol" ]; then
-          [ "$kcol" != "auto" ] && [ "$kcol" != "reset" ] && read -r -p "Title color (Enter for same as key): " tcol </dev/tty
-          manage_display color "$kcol" "${tcol:-$kcol}" >/dev/null 2>&1 || true
-          toast="Updated display key/title color"
-          dirty=1
-        fi
-        printf '\033[2J\033[H' ;;
-      4)
-        local ncomp="on"
-        [ "$cur_comp" = "on" ] && ncomp="off"
-        manage_display compact "$ncomp" >/dev/null 2>&1 || true
-        toast="Compact mode: ${ncomp}"
-        dirty=1 ;;
-      5)
-        local nsym="circle"
-        case "$cur_csym" in
-          block)    nsym="circle" ;;
-          circle)   nsym="diamond" ;;
-          diamond)  nsym="triangle" ;;
-          triangle) nsym="star" ;;
-          star)     nsym="background" ;;
-          *)        nsym="block" ;;
-        esac
-        set_module_text colors "$nsym" >/dev/null 2>&1 || true
-        toast="Color palette symbol: ${nsym}"
-        dirty=1 ;;
-      6)
-        local dstr=""
-        read -r -p "Divider character/string (e.g. ═, ─, =, -, or 'auto'): " dstr </dev/tty
-        if [ -n "$dstr" ]; then
-          set_module_text separator "$dstr" >/dev/null 2>&1 || true
-          toast="Divider line set to '${dstr}'"
-          dirty=1
-        fi
-        printf '\033[2J\033[H' ;;
-      7)
-        toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled interactive FX")
-        dirty=1 ;;
-      8)
-        manage_display reset >/dev/null 2>&1 || true
-        toast="Display overrides reset to default"
-        dirty=1 ;;
-      0|q|Q) break ;;
+      else
+        continue
+      fi
+    fi
+
+    case "$_KEY" in
+      RESIZE) continue ;;
+      TAB|SHIFT_TAB|LEFT|RIGHT|h|l) [ "$tab" -eq 1 ] && tab=2 || tab=1; sel=0; continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1; continue ;;
+      r|R) manage_display reset >/dev/null 2>&1 || true; toast="Display overrides reset"; dirty=1; continue ;;
+      MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
     esac
+
+    local act=""
+    if [ "$_KEY" = "ENTER" ]; then
+      [ "$sel" -eq $((count - 1)) ] && act="0" || act=$((sel + 1))
+    else
+      act="$_KEY"
+    fi
+
+    if [ "$tab" -eq 1 ]; then
+      case "$act" in
+        1)
+          local next_sep=" -> "
+          case "$cur_sep" in
+            "(default)"|": ") next_sep=" -> " ;;
+            " -> ")           next_sep=" :: " ;;
+            " :: ")           next_sep=" │ " ;;
+            " │ "|" | ")      next_sep=" > " ;;
+            *)                next_sep=": " ;;
+          esac
+          manage_display separator "$next_sep" >/dev/null 2>&1 || true
+          toast="Separator -> '${next_sep}'"; dirty=1 ;;
+        2)
+          local nbar="blocks"
+          case "$cur_bars" in
+            off) nbar="blocks" ;;
+            "█") nbar="line" ;;
+            "━") nbar="pill" ;;
+            "▰") nbar="dots" ;;
+            *)   nbar="off" ;;
+          esac
+          manage_display bars "$nbar" >/dev/null 2>&1 || true
+          toast="Progress bars: ${nbar}"; dirty=1 ;;
+        3)
+          local nfr="rounded"
+          case "$cur_sep" in
+            " │ ") nfr="sharp" ;;
+            " ┃ ") nfr="double" ;;
+            " ║ ") nfr="minimal" ;;
+            "  ")  nfr="none" ;;
+            *)     nfr="rounded" ;;
+          esac
+          manage_display frame "$nfr" >/dev/null 2>&1 || true
+          toast="Frame style: ${nfr}"; dirty=1 ;;
+        4)
+          local nkw="12"
+          case "$cur_kw" in
+            auto) nkw="10" ;;
+            10)   nkw="12" ;;
+            12)   nkw="14" ;;
+            14)   nkw="16" ;;
+            *)    nkw="auto" ;;
+          esac
+          manage_display keywidth "$nkw" >/dev/null 2>&1 || true
+          toast="Key column width: ${nkw}"; dirty=1 ;;
+        5)
+          local nic="nerd"
+          case "$cur_icons" in
+            string) nic="nerd" ;;
+            both)   nic="icon-only" ;;
+            icon)   nic="none" ;;
+            *)      nic="ascii" ;;
+          esac
+          manage_display icons "$nic" >/dev/null 2>&1 || true
+          toast="Key icons: ${nic}"; dirty=1 ;;
+        6)
+          _cursor_show
+          local kcol="" tcol=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Key color (blue, cyan, #7AA2F7, or 'reset'): ")" kcol </dev/tty
+          if [ -n "$kcol" ]; then
+            [ "$kcol" != "reset" ] && [ "$kcol" != "auto" ] && read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Title color (Enter for same): ")" tcol </dev/tty
+            manage_display color "$kcol" "${tcol:-$kcol}" >/dev/null 2>&1 || true
+            toast="Updated display colors"; dirty=1
+          fi
+          printf '\033[2J\033[H' ;;
+        7)
+          local ncomp="on"
+          [ "$cur_comp" = "on" ] && ncomp="off"
+          manage_display compact "$ncomp" >/dev/null 2>&1 || true
+          toast="Compact mode: ${ncomp}"; dirty=1 ;;
+        8)
+          toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled startup FX"); dirty=1 ;;
+        0) _cursor_show; break ;;
+      esac
+    else
+      case "$act" in
+        1)
+          _cursor_show
+          local name=""
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} OS name (or 'auto' / 'off'): ")" name </dev/tty
+          [ -n "$name" ] && { set_osname "$name" >/dev/null 2>&1 || true; toast="OS updated"; dirty=1; }
+          printf '\033[2J\033[H' ;;
+        2) toast=$(set_osname_random 2>&1 | head -n 1 || echo "Rolled OS name"); dirty=1 ;;
+        3) set_osname auto >/dev/null 2>&1 || true; toast="OS restored to auto"; dirty=1 ;;
+        4) set_osname off >/dev/null 2>&1 || true; toast="OS line hidden"; dirty=1 ;;
+        5)
+          if [ "$(module_exists title)" -gt 0 ]; then
+            remove_module title >/dev/null 2>&1 || true
+            toast="Removed User@Host title"
+          else
+            add_module title >/dev/null 2>&1 || true
+            toast="Restored User@Host title"
+          fi
+          dirty=1 ;;
+        6) clear_all_modules >/dev/null 2>&1 || true; toast="Logo-Only mode active"; dirty=1 ;;
+        0) _cursor_show; break ;;
+      esac
+    fi
   done
 }
 
 # ── TUI Unified Logo, Media & Renderer Hub ──────────────────
 tui_logo() {
   local sel=0 count=10 dirty=1 toast=""
-  local ltype="auto" lsrc="auto" lpos="left" cur_img="disabled" term_short="Standard (chafa)"
-  if in_kitty; then
-    term_short="Kitty$(has_kitten && echo ' + icat (GIFs)' || echo ' native')"
-  fi
-
-  local -a labels=(
-    "Open Logo Gallery (built-in + custom logos)"
-    "Set Logo, Image, GIF, Video, or YouTube URL"
-    "Search & Browse YouTube Videos (interactive)"
-    "Play Animated GIF / Video Preview in Logo Area"
-    "Cycle Renderer (Auto / Kitty / Chafa / Raw / ASCII)"
-    "Resize or Auto-Fit Media (width / WxH / fit)"
-    "Set Logo Position & Padding (left / top / right)"
-    "Roll a Random Built-in Logo"
-    "Auto-Detect OS Logo (or reset to ASCII)"
-    "Back to Main Menu"
-  )
-  local -a keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "0")
-  local -a cols=("$C_CYAN_B" "$C_GREEN_B" "$C_CYAN_B" "$C_MAGENTA_B" "$C_YELLOW_B" "$C_GREEN_B" "$C_GREEN_B" "$C_CYAN_B" "$C_YELLOW_B" "$C_RED_B")
+  local ltype="auto" lsrc="auto" lpos="left" cur_img="disabled" cap_proto="ansi"
+  _detect_term_caps 0 0 2>/dev/null || true
+  cap_proto="${CAP_PROTO:-ansi}"
 
   printf '\033[2J\033[H'
   while true; do
@@ -16909,30 +18261,34 @@ tui_logo() {
     fi
     local ldisp="${lsrc##*/}"
     [ "${#ldisp}" -gt 24 ] && ldisp="${ldisp:0:21}..."
-    local cimg_s="$cur_img"
-    [ "${#cimg_s}" -gt 14 ] && cimg_s="${cimg_s:0:11}..."
 
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_top
+    _f_blank
     _f_center "${C_CYAN_B}${C_BOLD}Logo, Media & Renderer Hub${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_gpad "${C_DIM}Logo:${C_RST} ${C_WHITE}${ldisp}${C_RST} ${C_DIM}(${ltype}, pos:${lpos})${C_RST}"
-    _f_gpad "${C_DIM}Mode:${C_RST} ${C_CYAN}${cimg_s}${C_RST}  ${C_DIM}|  Term:${C_RST} ${term_short}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    local i=0
-    for ((i=0; i<count; i++)); do
-      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
-      if [ "$i" -eq "$sel" ]; then
-        _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${cols[$i]}${keys[$i]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${labels[$i]}${C_RST}"
-      else
-        _f_gpad "  ${cols[$i]}${keys[$i]})${C_RST}  ${labels[$i]}"
-      fi
-    done
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _f_center "${C_DIM}logo: ${C_WHITE}${ldisp}${C_DIM} (${ltype}, ${lpos})  |  caps: ${C_CYAN}${cap_proto}${C_RST}"
+    _f_blank
+    _f_sep
+    _f_blank
+    _f_menu_item 0 "$sel" "1" "Logo Gallery"            "browse built-in & custom art"     "$C_CYAN_B"
+    _f_menu_item 1 "$sel" "2" "Set Logo / Image / URL"  "name, file, GIF, video, or YT"    "$C_GREEN_B"
+    _f_menu_item 2 "$sel" "3" "Play Animated Preview"   "GIF/video in logo viewport"       "$C_MAGENTA_B"
+    _f_blank
+    _f_menu_item 3 "$sel" "4" "Cycle Image Renderer"    "Auto / Kitty / Chafa / Raw"       "$C_YELLOW_B"
+    _f_menu_item 4 "$sel" "5" "Resize or Auto-Fit"      "width, WxH box, or auto-fit"      "$C_GREEN_B"
+    _f_menu_item 5 "$sel" "6" "Layout Presets"          "compact / balanced / cinematic / banner" "$C_CYAN_B"
+    _f_menu_item 6 "$sel" "7" "Position & Padding"      "left / top / right + margins"     "$C_GREEN_B"
+    _f_blank
+    _f_menu_item 7 "$sel" "8" "Roll Random Logo"        "instant random built-in logo"     "$C_CYAN_B"
+    _f_menu_item 8 "$sel" "9" "Reset to Auto OS Logo"   "clear custom overrides"           "$C_YELLOW_B"
+    _f_menu_item 9 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
+    _f_blank
+    _f_bot
+    _frame_add ""
     if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+      _frame_add " ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [v] Preview  [r] Rand Logo  [z] Undo  [0/q] Back${C_RST}"
+      _frame_add " ${C_DIM}[Enter] Select  [v] Preview  [r] Random Logo  [z] Undo  [0/q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -16948,15 +18304,12 @@ tui_logo() {
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
-            row:*)
-              sel="${_HIT_MATCH#row:}"
-              if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+            item:*) sel="${_HIT_MATCH#item:}"; [ "$sel" -eq 9 ] && act="0" || act=$((sel + 1)) ;;
           esac
         else
           continue
         fi ;;
-      ENTER)
-        if [ "$sel" -eq 9 ]; then act="0"; else act=$((sel + 1)); fi ;;
+      ENTER) [ "$sel" -eq 9 ] && act="0" || act=$((sel + 1)) ;;
       r|R) act="8" ;;
       v|V|z|Z|1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
@@ -16980,72 +18333,47 @@ tui_logo() {
           dirty=1; _tui_pause
         fi
         printf '\033[2J\033[H' ;;
-      3) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
-      4)
+      3)
         _cursor_show; printf '\033[2J\033[H'
         play_gif_fetch || true
-        echo ""
-        _tui_pause
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      5)
-        local existing="" resolved=""
-        existing=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-        [ -n "$existing" ] && resolved=$(_resolve_logo_file "$existing" 1 2>/dev/null || true)
-        [ -n "$resolved" ] && existing="$resolved"
+        echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      4)
         case "$ltype" in
           auto|builtin|file|none)
-            if [ -n "$existing" ] && is_media_ext "$existing"; then
-              if in_kitty; then
-                set_kitty on >/dev/null 2>&1 || true
-                toast="Renderer: Kitty native graphics"
-              else
-                set_chafa on >/dev/null 2>&1 || true
-                toast="Renderer: Chafa (terminal image mode)"
-              fi
-            else
-              _cursor_show
-              local img="" rimg=""
-              read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Image/GIF/video to enable Kitty/Chafa renderer (or Enter to toggle mode): ")" img </dev/tty
-              if [ -n "$img" ] && rimg=$(_resolve_logo_file "$img" 1); then
-                set_logo "$rimg" >/dev/null 2>&1 || true
-                toast="Media logo set (auto-picked renderer)"
-              elif in_kitty; then
-                set_kitty on >/dev/null 2>&1 || true
-                toast="Renderer: Kitty native graphics"
-              else
-                set_chafa on >/dev/null 2>&1 || true
-                toast="Renderer: Chafa"
-              fi
-              printf '\033[2J\033[H'
-            fi ;;
+            if in_kitty; then set_kitty on >/dev/null 2>&1 || true; toast="Renderer: Kitty native"
+            else set_chafa on >/dev/null 2>&1 || true; toast="Renderer: Chafa"; fi ;;
           kitty|kitty-direct|kitty-icat)
-            set_chafa on >/dev/null 2>&1 || true
-            toast="Renderer: Chafa (universal terminal)" ;;
+            set_chafa on >/dev/null 2>&1 || true; toast="Renderer: Chafa" ;;
           chafa)
-            set_chafa raw >/dev/null 2>&1 || true
-            toast="Renderer: Chafa Raw (full palette)" ;;
-          chafaRaw)
-            set_chafa off >/dev/null 2>&1 || true
-            toast="Renderer: ASCII / Auto (image disabled)" ;;
+            set_chafa raw >/dev/null 2>&1 || true; toast="Renderer: Chafa Raw" ;;
           *)
-            set_chafa off >/dev/null 2>&1 || true
-            toast="Renderer: Auto / ASCII" ;;
+            set_chafa off >/dev/null 2>&1 || true; toast="Renderer: Auto / ASCII" ;;
         esac
         dirty=1 ;;
-      6)
+      5)
         _cursor_show
         local sz=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Width in cols (e.g. 32), WxH box (e.g. 36x18), or Enter to auto-fit: ")" sz </dev/tty
-        if [ -z "$sz" ]; then
-          set_logo_fit
-        elif is_numeric "$sz"; then
-          logo_width "$sz"
-        else
-          set_logo_size "$sz"
-        fi
-        dirty=1; _tui_pause
-        printf '\033[2J\033[H' ;;
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Width (e.g. 32), WxH (e.g. 36x18), or Enter to auto-fit: ")" sz </dev/tty
+        if [ -z "$sz" ]; then set_logo_fit
+        elif is_numeric "$sz"; then logo_width "$sz"
+        else set_logo_size "$sz"; fi
+        dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      6)
+        local np="balanced"
+        case "$lpos" in
+          top) np="compact" ;;
+          *)
+            local cur_pr=""
+            cur_pr=$(jq_read -r '.logo.padding.right // 4' "$CONFIG_FILE" 2>/dev/null || echo 4)
+            case "$cur_pr" in
+              2) np="balanced" ;;
+              4) np="cinematic" ;;
+              6) np="banner" ;;
+              *) np="compact" ;;
+            esac ;;
+        esac
+        set_logo_preset "$np" >/dev/null 2>&1 || true
+        toast="Logo layout preset: ${np}"; dirty=1 ;;
       7)
         _cursor_show
         local pos="" p1="" p2="" p3=""
@@ -17053,17 +18381,14 @@ tui_logo() {
         [ -n "$pos" ] && { set_logo_position "$pos" || true; dirty=1; }
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Padding (e.g. '4', '1 4 2', 'reset', or Enter to skip): ")" p1 p2 p3 </dev/tty
         [ -n "$p1" ] && { set_logo_padding "$p1" "$p2" "$p3" || true; dirty=1; }
-        toast="Updated position/padding"
-        printf '\033[2J\033[H' ;;
+        toast="Updated position/padding"; printf '\033[2J\033[H' ;;
       8)
         local picked=""
         picked=$(set_random_logo 2>&1 | head -n 1 || true)
-        toast="${picked:-Rolled random logo} (press [v] to preview)"
-        dirty=1 ;;
+        toast="${picked:-Rolled random logo}"; dirty=1 ;;
       9)
         set_logo "auto" >/dev/null 2>&1 || true
-        toast="Logo reset to auto-detect (ASCII)"
-        dirty=1 ;;
+        toast="Logo reset to auto-detect"; dirty=1 ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
       z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
       0|q|Q) _cursor_show; break ;;
@@ -17071,142 +18396,28 @@ tui_logo() {
   done
 }
 
-# ── TUI OS Name Menu ────────────────────────────────────────
-tui_osname() {
-  local sel=0 count=7 dirty=1 cur_os="" toast=""
-  printf '\033[2J\033[H'
-  while true; do
-    _cursor_hide
-    if [ "$dirty" -eq 1 ]; then
-      cur_os=$(get_osname 2>/dev/null || echo "auto")
-      dirty=0
-    fi
-    _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}OS Name & Info Header${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    local os_disp="$cur_os"
-    [ "${#os_disp}" -gt 37 ] && os_disp="${os_disp:0:34}..."
-    _f_gpad "${C_DIM}Current OS line: ${C_WHITE}${os_disp}${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_item 0 "$sel" "1" "Set custom OS name"
-    _f_item 1 "$sel" "2" "Roll a random OS name (150+ distros & retro OSes)"
-    _f_item 2 "$sel" "3" "Restore auto-detection (show real OS)"
-    _f_item 3 "$sel" "4" "Hide / Remove OS line (ff os off)" 2
-    _f_item 4 "$sel" "5" "Toggle User@Host header & line (ff title toggle)" 2
-    _f_item 5 "$sel" "6" "Logo-Only / YouTube Player mode (hide ALL info)" 3
-    _f_item 6 "$sel" "7" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
-    if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
-    else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [v] Preview  [z] Undo  [1-7/q] Shortcut${C_RST}"
-    fi
-    _frame_flush
+# Backwards-compatible redirect: OS Name & Header lives in Display Tab 2
+tui_osname() { tui_display 2; }
 
-    _read_key
-    toast=""
-    local act=""
-    case "$_KEY" in
-      RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
-      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
-      HOME|g)   sel=0; continue ;;
-      END|G)    sel=$((count - 1)); continue ;;
-      MOUSE_CLICK)
-        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
-          case "$_HIT_MATCH" in
-            item:*) sel="${_HIT_MATCH#item:}"; act=$((sel + 1)) ;;
-          esac
-        else
-          continue
-        fi ;;
-      ENTER)    act=$((sel + 1)) ;;
-      1|2|3|4|5|6|7|0|v|V|z|Z|q|Q) act="$_KEY" ;;
-      MOUSE_RIGHT|ESC) _cursor_show; break ;;
-      *)        continue ;;
-    esac
-    case "$act" in
-      1)
-        _cursor_show
-        local name=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} OS name (or 'auto' / 'off'): ")" name </dev/tty
-        if [ -n "$name" ]; then
-          set_osname "$name" >/dev/null 2>&1 || true
-          toast="OS name updated: $(get_osname)"
-          dirty=1
-        fi
-        printf '\033[2J\033[H' ;;
-      2)
-        local rolled=""
-        rolled=$(set_osname_random 2>&1 | head -n 1 || true)
-        toast="${rolled:-Rolled random OS name}"
-        dirty=1 ;;
-      3)
-        set_osname "auto" >/dev/null 2>&1 || true
-        toast="OS name restored to auto-detect"
-        dirty=1 ;;
-      4)
-        set_osname "off" >/dev/null 2>&1 || true
-        toast="OS line removed (use option 3 or 'ff os on' to restore)"
-        dirty=1 ;;
-      5)
-        if [ "$(module_exists title)" -gt 0 ]; then
-          remove_module title >/dev/null 2>&1 || true
-          toast="Removed User@Host title & separator line"
-        else
-          add_module title >/dev/null 2>&1 || true
-          add_module separator >/dev/null 2>&1 || true
-          toast="Restored User@Host title & separator line"
-        fi
-        dirty=1 ;;
-      6)
-        clear_all_modules >/dev/null 2>&1 || true
-        toast="Logo-Only / YouTube Player mode active (all info removed)!"
-        dirty=1 ;;
-      z|Z)
-        undo_last >/dev/null 2>&1 || true
-        toast="Undid last change"
-        dirty=1 ;;
-      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
-      7|0|q|Q) _cursor_show; break ;;
-    esac
-  done
-}
-
-# ── TUI Unified Color & Theme Studio ────────────────────────
+# ── TUI Unified Color & Theme Studio (18 Themes + Sync + WCAG Audit) ────
 tui_colors() {
-  local themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
-  local swatches=(
-    "#88C0D0 #81A1C1 #5E81AC #A3BE8C"
-    "#CBA6F7 #89B4FA #94E2D5 #FAB387"
-    "#BD93F9 #FF79C6 #8BE9FD #50FA7B"
-    "#FABD2F #FE8019 #FB4934 #B8BB26"
-    "#7AA2F7 #7DCFFF #BB9AF7 #9ECE6A"
-    "#EBBCBA #C4A7E7 #9CCFD8 #F6C177"
-    "#A6E22E #F92672 #66D9EF #FD971F"
-    "#00FF7F #32CD32 #228B22 #7CFC00"
-    "#FF6347 #FF8C00 #FFD700 #DC143C"
-    "#00FFFF #00BFFF #1E90FF #40E0D0"
-    "#A7C080 #83C092 #7FBBB3 #DBBC7F"
-    "#7E9CD8 #7FB4CA #957FB8 #E6C384"
-  )
-  local sel=0 count=${#themes[@]} dirty=1 toast=""
-  local cur_slots="(default palette)" cur_dcol="auto"
+  local -a themes=() swatches=() pre_sw=() pre_pad=()
+  local _tn="" _tc="" _c="" _sw="" _pad=""
+  while IFS=$'\t' read -r _tn _tc; do
+    [ -z "$_tn" ] && continue
+    themes+=("$_tn")
+    swatches+=("$_tc")
+    _sw=""
+    for _c in $_tc; do _sw+="$(_hex_swatch "$_c") "; done
+    pre_sw+=("$_sw")
+    local plen=$((16 - ${#_tn}))
+    [ "$plen" -lt 1 ] && plen=1
+    printf -v _pad '%*s' "$plen" ""
+    pre_pad+=("$_pad")
+  done < <(_theme_registry)
 
-  # Precompute swatch strings and padding ONCE
-  local -a pre_sw=() pre_pad=()
-  local i=0 c="" sw="" pad=""
-  for ((i=0; i<count; i++)); do
-    sw=""
-    for c in ${swatches[$i]}; do
-      sw+="$(_hex_swatch "$c") "
-    done
-    pre_sw+=("$sw")
-    printf -v pad '%*s' $((14 - ${#themes[$i]})) ""
-    pre_pad+=("$pad")
-  done
+  local sel=0 count=${#themes[@]} win=10 dirty=1 toast=""
+  local cur_slots="(default palette)" cur_dcol="auto"
 
   printf '\033[2J\033[H'
   while true; do
@@ -17216,8 +18427,7 @@ tui_colors() {
       cols=$(get_colors 2>/dev/null || true)
       if [ -n "$cols" ]; then
         while IFS= read -r line; do
-          local snum="${line%%:*}"
-          local sval="${line#*: }"
+          local snum="${line%%:*}" sval="${line#*: }"
           sw_acc+="${snum}:$(_hex_swatch "$sval") "
           scnt=$((scnt + 1))
           [ "$scnt" -ge 5 ] && break
@@ -17227,40 +18437,54 @@ tui_colors() {
         cur_slots="${C_DIM}(default logo palette)${C_RST}"
       fi
       cur_dcol=$(jq_read -r '.display.color.keys // "auto"' "$CONFIG_FILE" 2>/dev/null || echo "auto")
-      [ "${#cur_dcol}" -gt 12 ] && cur_dcol="${cur_dcol:0:9}..."
+      [ "${#cur_dcol}" -gt 14 ] && cur_dcol="${cur_dcol:0:11}..."
       dirty=0
     fi
 
+    local start=0 end=0 i=0
+    if [ "$count" -gt "$win" ]; then
+      start=$(( sel - win / 2 ))
+      [ "$start" -lt 0 ] && start=0
+      [ $((start + win)) -gt "$count" ] && start=$((count - win))
+    fi
+    end=$(( start + win - 1 ))
+    [ "$end" -ge "$count" ] && end=$((count - 1))
+
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}Color & Theme Studio  ${C_DIM}(${count} swatch palettes)${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_gpad "${C_DIM}Slots:${C_RST} ${cur_slots}  ${C_DIM}Keys:${C_RST} ${C_CYAN}${cur_dcol}${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    for ((i=0; i<count; i++)); do
-      _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${i}"
+    _f_top
+    _f_blank
+    _f_center "${C_CYAN_B}${C_BOLD}Color & Theme Studio${C_RST}   ${C_DIM}(${count} themes, $((sel + 1))/${count})${C_RST}"
+    _f_center "${C_DIM}Slots:${C_RST} ${cur_slots}  ${C_DIM}Keys:${C_RST} ${C_CYAN}${cur_dcol}${C_RST}"
+    _f_blank
+    _f_sep
+    _f_blank
+    for ((i=start; i<=end; i++)); do
+      _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "row:${i}"
       if [ "$i" -eq "$sel" ]; then
         _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${C_WHITE}${C_BOLD}${themes[$i]}${C_RST}${C_SEL_BG}${pre_pad[$i]} ${pre_sw[$i]}${C_RST}"
       else
         _f_gpad "  ${themes[$i]}${pre_pad[$i]} ${pre_sw[$i]}"
       fi
     done
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_blank
+    _f_sep
     local ar1="$_FRAME_ROW"
-    _hit_add "$ar1" 2  20 "act:s"
-    _hit_add "$ar1" 21 38 "act:k"
-    _hit_add "$ar1" 39 58 "act:/"
-    _f_gpad "${C_GREEN_B}s/1-9${C_RST}) Slot Color  ${C_CYAN_B}k${C_RST}) Key/Title  ${C_YELLOW_B}/${C_RST}) Search 175+"
+    _hit_add "$ar1" 4  24 "act:w"
+    _hit_add "$ar1" 25 46 "act:a"
+    _hit_add "$ar1" 47 68 "act:c"
+    _f_gpad "${C_CYAN_B}w${C_RST}) Sync Wallpaper   ${C_GREEN_B}a${C_RST}) WCAG Contrast Fix  ${C_YELLOW_B}c${C_RST}) Key Color"
     local ar2="$_FRAME_ROW"
-    _hit_add "$ar2" 2  20 "act:r"
-    _hit_add "$ar2" 21 38 "act:0"
-    _hit_add "$ar2" 39 58 "act:v"
-    _f_gpad "${C_MAGENTA_B}r${C_RST}) Random Theme    ${C_RED_B}0${C_RST}) Reset      ${C_CYAN_B}v${C_RST}) Live Preview"
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _hit_add "$ar2" 4  24 "act:s"
+    _hit_add "$ar2" 25 46 "act:r"
+    _hit_add "$ar2" 47 68 "act:0"
+    _f_gpad "${C_GREEN_B}s${C_RST}) Edit Slot 1-9    ${C_MAGENTA_B}r${C_RST}) Random Theme       ${C_RED_B}0${C_RST}) Reset Palette"
+    _f_blank
+    _f_bot
+    _frame_add ""
     if [ -n "$toast" ]; then
-      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+      _frame_add " ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Apply Theme  [s/1-9] Slot  [k] Key Color  [/] Search  [z] Undo  [q] Back${C_RST}"
+      _frame_add " ${C_DIM}[Enter] Apply  [j/k/↑↓] Scroll  [/] Search 175+  [v] Preview  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -17277,43 +18501,37 @@ tui_colors() {
       fi
     fi
     case "$_KEY" in
-      RESIZE)   continue ;;
-      UP|k|K|WHEEL_UP)
-        if [ "$_KEY" = "k" ] || [ "$_KEY" = "K" ]; then
-          _cursor_show
-          local dc=""
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display key/title color (name, hex, or 'reset'): ")" dc </dev/tty
-          if [ -n "$dc" ]; then
-            manage_display color "$dc" >/dev/null 2>&1 || true
-            toast="Display key/title color -> ${dc}"
-            dirty=1
-          fi
-          printf '\033[2J\033[H'
-        else
-          sel=$(( (sel - 1 + count) % count ))
-        fi ;;
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )) ;;
       DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )) ;;
-      HOME|g)   sel=0 ;;
-      END|G)    sel=$((count - 1)) ;;
+      HOME|g) sel=0 ;;
+      END|G)  sel=$((count - 1)) ;;
       ENTER)
         apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
-        toast="Applied theme: ${themes[$sel]} (press [v] to preview)"
+        toast="Applied theme: ${themes[$sel]} (+ synced 3D FX accents)"
         dirty=1 ;;
+      w|W)
+        _cursor_show; printf '\033[2J\033[H'
+        sync_theme auto || true
+        echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      a|A)
+        _cursor_show; printf '\033[2J\033[H'
+        audit_colors --fix || true
+        echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      c|C)
+        _cursor_show
+        local dc=""
+        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display key/title color (name, hex, or 'reset'): ")" dc </dev/tty
+        [ -n "$dc" ] && { manage_display color "$dc" >/dev/null 2>&1 || true; toast="Key/title color -> ${dc}"; dirty=1; }
+        printf '\033[2J\033[H' ;;
       s|S|1|2|3|4|5|6|7|8|9)
         _cursor_show
         local slot="" color=""
-        if [[ "$_KEY" =~ ^[1-9]$ ]]; then
-          slot="$_KEY"
-        else
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color slot (1-9): ")" slot </dev/tty
-        fi
+        if [[ "$_KEY" =~ ^[1-9]$ ]]; then slot="$_KEY"
+        else read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color slot (1-9): ")" slot </dev/tty; fi
         if [ -n "$slot" ] && [ "$slot" != "q" ]; then
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color for slot ${slot} (name, hex, or ANSI code): ")" color </dev/tty
-          if [ -n "$color" ]; then
-            set_color "$slot" "$color" >/dev/null 2>&1 || true
-            toast="Set color slot ${slot} -> ${color}"
-            dirty=1
-          fi
+          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color for slot ${slot} (name, hex, or ANSI): ")" color </dev/tty
+          [ -n "$color" ] && { set_color "$slot" "$color" >/dev/null 2>&1 || true; toast="Slot ${slot} -> ${color}"; dirty=1; }
         fi
         printf '\033[2J\033[H' ;;
       "/")
@@ -17325,40 +18543,37 @@ tui_colors() {
       r|R)
         sel=$(( RANDOM % count ))
         apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
-        toast="Rolled theme: ${themes[$sel]} (press [v] to preview)"
-        dirty=1 ;;
-      0)
-        reset_colors >/dev/null 2>&1 || true
-        toast="Cleared all logo color overrides"
-        dirty=1 ;;
-      z|Z)
-        undo_last >/dev/null 2>&1 || true
-        toast="Undid last change"
-        dirty=1 ;;
-      v|V)
-        tui_live_preview
-        dirty=1
-        printf '\033[2J\033[H' ;;
-      MOUSE_RIGHT|q|Q|ESC)
-        _cursor_show; break ;;
+        toast="Rolled theme: ${themes[$sel]}"; dirty=1 ;;
+      0) reset_colors >/dev/null 2>&1 || true; toast="Cleared logo color overrides"; dirty=1 ;;
+      z|Z) undo_last >/dev/null 2>&1 || true; toast="Undid last change"; dirty=1 ;;
+      v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
+      MOUSE_RIGHT|q|Q|ESC) _cursor_show; break ;;
     esac
   done
 }
 
 # ── TUI Interactive Live Preview Sandbox ────────────────────
 tui_live_preview() {
-  local preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
+  local -a preview_themes=()
+  local _tn=""
+  while IFS=$'\t' read -r _tn _; do
+    [ -n "$_tn" ] && preview_themes+=("$_tn")
+  done < <(_theme_registry)
+  [ "${#preview_themes[@]}" -eq 0 ] && preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine)
   local pt_idx=0 status_msg=""
   while true; do
     _cursor_hide
     printf '\033[2J\033[H'
-    _tui_line
+    in_kitty && printf '\033_Ga=d,d=A\033\\' || true
+    _frame_begin
+    _f_top
     if [ -n "$status_msg" ]; then
-      _tui_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}  ${C_GREEN_B}${status_msg}${C_RST}"
+      _f_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}   ${C_GREEN_B}${status_msg}${C_RST}"
     else
-      _tui_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}"
+      _f_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}"
     fi
-    _tui_bot
+    _f_bot
+    _frame_flush
     echo ""
     local pv_is_anim=0
     if command -v fastfetch &>/dev/null; then
@@ -17395,9 +18610,9 @@ tui_live_preview() {
     fi
     echo ""
     if [ "$pv_is_anim" -eq 1 ]; then
-      echo -e "  ${C_GREEN_B}[a] Play w/ Audio  [p] Play Animated${C_RST}  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Theme  [z] Undo  [b] Bench  [q/Esc] Back${C_RST}"
+      echo -e "  ${C_GREEN_B}[a] Audio  [p] Animate${C_RST}  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Theme  [s] SVG Card  [z] Undo  [q] Back${C_RST}"
     else
-      echo -e "  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Cycle Theme  [z] Undo  [b] Bench  [q/Enter/Esc] Back${C_RST}"
+      echo -e "  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Theme  [s] SVG Card  [z] Undo  [b] Bench  [q/Enter] Back${C_RST}"
     fi
 
     _read_key
@@ -17422,6 +18637,9 @@ tui_live_preview() {
         auto_fit_and_run || true
         if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
         echo ""; _tui_pause ;;
+      s|S)
+        local svg_out="fastfetch-card-$(date +%Y%m%d-%H%M%S).svg"
+        export_snapshot svg "$svg_out" >/dev/null 2>&1 && status_msg="(saved ${svg_out})" || status_msg="(svg failed)" ;;
       x|X)
         shuffle_setup >/dev/null 2>&1 || true
         status_msg="(shuffled!)" ;;
@@ -17441,6 +18659,7 @@ tui_live_preview() {
         _cursor_show; printf '\033[2J\033[H'
         bench_fastfetch 5 || true; echo ""; _tui_pause ;;
       MOUSE_RIGHT|q|Q|ESC|ENTER)
+        in_kitty && printf '\033_Ga=d,d=A\033\\' || true
         _cursor_show; break ;;
     esac
   done
@@ -17461,23 +18680,26 @@ tui_other_fetchers() {
     [ -n "$has_nf" ] && n_st="${C_GREEN_B}installed${C_RST}"
 
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
+    _f_top
+    _f_blank
     _f_center "${C_CYAN_B}${C_BOLD}Fetch (3D) & Neofetch Managers${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_gpad "${C_DIM}fetch (areofyl): ${f_st}${C_RST}  ${C_DIM}|  neofetch: ${n_st}${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_item 0 "$sel" "1" "Fetch 3D Spinning Logo Gallery (live 3D spin!)" 3
+    _f_center "${C_DIM}fetch (areofyl): ${f_st}${C_RST}  ${C_DIM}·  neofetch: ${n_st}${C_RST}"
+    _f_blank
+    _f_sep
+    _f_blank
+    _f_item 0 "$sel" "1" "Fetch 3D Spinning Logo Gallery" 3
     _f_item 1 "$sel" "2" "Fetch 3D Config Manager (~/.config/fetch/config)" 3
     _f_item 2 "$sel" "3" "Neofetch Logo Gallery (~/.config/neofetch)" 2
     _f_item 3 "$sel" "4" "Neofetch Config Manager (~/.config/neofetch/config.conf)" 2
     _f_item 4 "$sel" "5" "Import Neofetch config.conf into Fastfetch (ff)"
+    _f_blank
     _f_item 5 "$sel" "6" "Back" 1
-    _frame_add ""
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _f_blank
+    _f_bot
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] Select  [Wheel/↑↓] Move  [1-6/q] Shortcut${C_RST}"
+      _frame_add "  ${C_DIM}[Enter/Click] Select   [↑/↓] Move   [1-6] Jump   [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -17532,28 +18754,31 @@ tui_fx_studio() {
     [ -s "$ACTIVE_FX_FILE" ] && cur_fx=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
     [ "${#cur_fx}" -gt 16 ] && cur_fx="${cur_fx:0:13}..."
 
-    local t1="${C_DIM}  Interactive FX ${C_RST}"
-    local t2="${C_DIM}  Arcade Games   ${C_RST}"
-    local t3="${C_DIM}  Sandbox & Init ${C_RST}"
-    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸ Interactive FX ${C_RST}"
-    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD}▸ Arcade Games   ${C_RST}"
-    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸ Sandbox & Init ${C_RST}"
+    local t1="${C_DIM}   Interactive FX   ${C_RST}"
+    local t2="${C_DIM}   Arcade Games     ${C_RST}"
+    local t3="${C_DIM}   Sandbox & Init   ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD} ▸ Interactive FX   ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_YELLOW_B}${C_BOLD} ▸ Arcade Games     ${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_GREEN_B}${C_BOLD} ▸ Sandbox & Init   ${C_RST}"
 
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_MAGENTA_B}${C_BOLD}Fastfetch Interactive FX & Arcade Studio${C_RST}"
+    _f_top
+    _f_blank
+    _f_center "${C_MAGENTA_B}${C_BOLD}Interactive FX & Arcade Studio${C_RST}"
     if [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ]; then
-      _f_center "${C_DIM}FX on 'ff': ${C_GREEN_B}ON (${cur_fx})${C_DIM}  |  [t] Toggle  [Tab] Tab${C_RST}"
+      _f_center "${C_DIM}FX on 'ff': ${C_GREEN_B}ON (${cur_fx})${C_DIM}   ·   [t] Toggle   [Tab] Switch Tab${C_RST}"
     else
-      _f_center "${C_DIM}FX on 'ff': ${C_YELLOW_B}OFF${C_DIM}  |  [t] Toggle  [Tab] Tab${C_RST}"
+      _f_center "${C_DIM}FX on 'ff': ${C_YELLOW_B}OFF${C_DIM}   ·   [t] Toggle   [Tab] Switch Tab${C_RST}"
     fi
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_blank
+    _f_sep
     local tab_row="$_FRAME_ROW"
-    _hit_add "$tab_row" 2  19 "tab:1"
-    _hit_add "$tab_row" 20 37 "tab:2"
-    _hit_add "$tab_row" 38 57 "tab:3"
+    _hit_add "$tab_row" 4  24 "tab:1"
+    _hit_add "$tab_row" 25 45 "tab:2"
+    _hit_add "$tab_row" 46 68 "tab:3"
     _f_row "  ${t1} ${t2} ${t3}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_sep
+    _f_blank
 
     if [ "$tab" -eq 1 ]; then
       [ "$sel" -ge 14 ] && sel=0
@@ -17585,7 +18810,7 @@ tui_fx_studio() {
       local -a s_cols=("$C_CYAN_B" "$C_YELLOW_B" "$C_YELLOW_B" "$C_GREEN_B" "$C_GREEN_B" "$C_RED_B")
       local si=0
       for ((si=0; si<6; si++)); do
-        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "item:${si}"
+        _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "item:${si}"
         if [ "$si" -eq "$sel" ]; then
           _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${s_cols[$si]}${s_keys[$si]})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${s_lbls[$si]}${C_RST}"
         else
@@ -17594,15 +18819,16 @@ tui_fx_studio() {
       done
     fi
 
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _f_blank
+    _f_bot
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     elif [ "$tab" -eq 1 ]; then
-      _frame_add "  ${C_DIM}[Enter] Launch  [t] Toggle ff  [s] Set highlighted  [x] Off  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Enter] Launch   [t] Toggle ff   [s] Set on ff   [x] Off   [q] Back${C_RST}"
     elif [ "$tab" -eq 2 ]; then
-      _frame_add "  ${C_DIM}[Enter] Play  [t] Toggle ff  [s] Set on ff  [x] Off  [r] Random  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Enter] Play   [t] Toggle ff   [s] Set on ff   [x] Off   [r] Rand   [q] Back${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Enter/Click] Select  [t] Toggle ff FX  [Tab] Interactive FX  [q] Back${C_RST}"
+      _frame_add "  ${C_DIM}[Enter/Click] Select   [t] Toggle ff FX   [Tab] FX   [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -17753,41 +18979,53 @@ tui_fx_studio() {
 
 _tui_command_palette() {
   local -a entries=(
-    $'1\tModules & Presets | modules edit add remove toggle list\tModules & Presets\tmodules edit add remove toggle list'
-    $'s\tModule Catalog | catalog browse all fastfetch modules\tModule Catalog\tcatalog browse all fastfetch modules'
-    $'p\tPreset Switcher | presets minimal pfetch neofetch hardware server full\tPreset Switcher\tpresets minimal pfetch neofetch hardware server full'
-    $'2\tLogo & Media Hub | logo image gif video chafa kitty size padding\tLogo & Media Hub\tlogo image gif video chafa kitty size padding'
-    $'l\tLogo Gallery | gallery browse built-in custom logos\tLogo Gallery\tgallery browse built-in custom logos'
-    $'y\tYouTube Search & Play | youtube yt search video audio download\tYouTube Search & Play\tyoutube yt search video audio download'
-    $'3\tColors & Themes | colors theme palette nord catppuccin dracula gruvbox\tColors & Themes\tcolors theme palette nord catppuccin dracula gruvbox'
-    $'4\tOS Name & Header | os osname distro title user host\tOS Name & Header\tos osname distro title user host'
-    $'d\tDisplay & Layout | display separator compact keycolor titlecolor\tDisplay & Layout\tdisplay separator compact keycolor titlecolor'
-    $'g\tArcade & 3D FX Studio | fx studio hand 3d laser chomp gravity vortex fireworks\tArcade & 3D FX Studio\tfx studio hand 3d laser chomp gravity vortex fireworks'
-    $'P_LIVE\tLive Audio & Telemetry Dashboard | live fft spectrum lyrics telemetry cpu gpu\tLive Audio & Telemetry\tlive fft spectrum lyrics telemetry cpu gpu'
-    $'P_SYNC_THEME\tAuto-Sync Theme Palette | sync-theme wallpaper thumbnail contrast colors\tAuto-Sync Theme Palette\tsync-theme wallpaper thumbnail contrast colors'
-    $'P_FFPACK\tExport Portable .ffpack Bundle | export ffpack bundle archive backup\tExport .ffpack Bundle\texport ffpack bundle archive backup'
-    $'P_CAPS\tTerminal Capability Matrix | caps kitty sixel iterm truecolor ssh fallback\tTerminal Capabilities\tcaps kitty sixel iterm truecolor ssh fallback'
-    $'P_PULSE\tLive Pulse System Monitor | fx pulse sysmon monitor cpu ram load sparkline\tLive Pulse System Monitor\tfx pulse sysmon monitor cpu ram load sparkline'
-    $'P_3D\t3D Extruded Spinning Logo | fx 3d spin holo shader depth zoom\t3D Extruded Spinning Logo\tfx 3d spin holo shader depth zoom'
-    $'i\tUnified Interactive Canvas | interact sandbox edit output\tUnified Interactive Canvas\tinteract sandbox edit output'
-    $'P_ARCADE\tPlay Logo Arcade Games | game doom snake tetris breakout invaders pong 2048 flappy life\tPlay Logo Arcade Games\tgame doom snake tetris breakout invaders pong 2048 flappy life'
-    $'5\tSystem Info & Diagnostics | system status stats doctor info\tSystem Info & Diagnostics\tsystem status stats doctor info'
-    $'b\tBackups & Recovery | backup restore reset config undo\tBackups & Recovery\tbackup restore reset config undo'
-    $'n\tFetch 3D & Neofetch | fetch neofetch gallery import\tFetch 3D & Neofetch\tfetch neofetch gallery import'
-    $'v\tLive Fastfetch Preview | preview run fastfetch\tLive Fastfetch Preview\tpreview run fastfetch'
-    $'x\tShuffle Random Combo | random shuffle logo theme\tShuffle Random Combo\trandom shuffle logo theme'
-    $'z\tUndo Last Change | undo redo revert\tUndo Last Change\tundo redo revert'
-    $'e\tEdit Raw Config File | edit jsonc editor\tEdit Raw Config File\tedit jsonc editor'
+    $'1\tModules & Presets | modules edit add remove toggle custom cmd\tModules & Presets\tmodules edit custom cmd presets'
+    $'s\tModule Catalog | catalog browse all fastfetch modules\tModule Catalog\tcatalog browse all modules'
+    $'p\tPreset Switcher | presets minimal dev laptop compact-nerd pfetch neofetch server full\tPreset Switcher\tdev laptop minimal server full'
+    $'2\tLogo & Media Hub | logo image gif video chafa kitty size preset\tLogo & Media Hub\tlogo image gif video preset'
+    $'l\tLogo Gallery | gallery browse built-in custom logos\tLogo Gallery\tgallery browse logos'
+    $'3\tColors & Themes | colors theme palette 18 nord catppuccin dracula synthwave onedark\tColors & Themes\t18 themes palette wallpaper'
+    $'P_AUDIT\tWCAG Contrast Audit | audit contrast accessibility readability colors fix\tWCAG Contrast Audit\tcontrast ratio audit auto-fix'
+    $'P_SYNC_THEME\tAuto-Sync Theme Palette | sync-theme wallpaper thumbnail contrast colors\tAuto-Sync Theme Palette\twallpaper thumbnail palette'
+    $'4\tDisplay, Bars & Header | display bars frame keywidth icons osname separator compact\tDisplay, Bars & Header\tbars frame keywidth icons osname'
+    $'5\tLive Telemetry Dashboard | live fft spectrum lyrics telemetry cpu gpu zen\tLive Telemetry Dashboard\tlive telemetry fft lyrics'
+    $'6\tYouTube Search & Play | youtube yt search video audio download stream\tYouTube Search & Play\tyoutube stream video audio'
+    $'7\tFX & Arcade Studio | fx studio hand 3d laser chomp gravity pulse game doom snake\tFX & Arcade Studio\t3d fx shaders arcade games'
+    $'P_ARCADE\tPlay Logo Arcade Games | game doom snake tetris breakout invaders pong 2048 flappy life\tPlay Logo Arcade Games\tdoom snake tetris pong 2048'
+    $'P_PULSE\tLive Pulse System Monitor | fx pulse sysmon monitor cpu ram load sparkline\tLive Pulse System Monitor\tpulse telemetry sparkline'
+    $'P_3D\t3D Extruded Spinning Logo | fx 3d spin holo shader depth zoom\t3D Extruded Spinning Logo\t3d extruded logo spin'
+    $'i\tUnified Interactive Canvas | interact sandbox edit output\tUnified Interactive Canvas\tinteract live sandbox'
+    $'8\tWorkspace, Profiles & Export | workspace profile clone rename diff ffpack svg dotfiles\tWorkspace & Export\tprofiles ffpack svg autostart'
+    $'P_PROFILES\tProfile Manager | profile save load clone rename diff export\tProfile Manager\tsave load clone rename diff'
+    $'P_SNAP\tRender SVG Terminal Card | snapshot snap svg card screenshot markdown share\tRender SVG Terminal Card\tsvg screenshot ansi markdown'
+    $'P_FFPACK\tExport Portable .ffpack Bundle | export ffpack bundle archive share\tExport .ffpack Bundle\tportable bundle archive'
+    $'P_DOTFILES\tExport Clean Dotfiles Folder | dotfiles export stow git repo\tExport Clean Dotfiles\tclean git stow export'
+    $'P_AUTOSTART\tShell Autostart Manager | autostart bashrc zshrc fish startup login\tShell Autostart Manager\tbashrc zshrc fish startup'
+    $'P_WATCH\tLive Watch Mode | watch monitor loop refresh interval\tLive Watch Mode\tzero-flicker watch loop'
+    $'9\tSystem, Linter & Health | system lint profiler bench cache backups undo redo doctor\tSystem & Health\tlint profiler cache undo'
+    $'P_LINT\tConfig Linter & Health Score | lint check validate score fix broken\tConfig Linter (0-100)\tcheck syntax paths caps fix'
+    $'P_PROF\tModule Latency Profiler | bench benchmark modules speed slow ms profile\tModule Latency Profiler\tper-module ms benchmark'
+    $'P_CACHE\tCache & Storage Manager | cache disk usage prune clean temp backups\tCache & Storage Manager\tdisk usage safe prune'
+    $'P_CAPS\tTerminal Capability Matrix | caps kitty sixel iterm truecolor ssh fallback\tTerminal Capabilities\tkitty sixel truecolor ssh'
+    $'b\tBackups & Cache | backup restore reset config cache\tBackups & Cache\tbackup restore cache prune'
+    $'0\tFetch 3D & Neofetch | fetch neofetch gallery import\tFetch 3D & Neofetch\tfetch 3d neofetch import'
+    $'v\tLive Fastfetch Preview | preview run fastfetch svg\tLive Fastfetch Preview\tpreview live output'
+    $'x\tShuffle Random Combo | random shuffle logo theme\tShuffle Random Combo\trandom logo theme'
+    $'z\tUndo Last Change | undo history revert\tUndo Last Change\t20-step undo history'
+    $'P_REDO\tRedo Undone Change | redo restore forward\tRedo Undone Change\tredo forward step'
+    $'e\tEdit Raw Config File | edit jsonc editor validate\tEdit Raw Config File\tedit with validation'
     $'t\tToggle Startup FX on ff | toggle startup fx\tToggle Startup FX on ff\ttoggle startup fx'
-    $'u\tCheck for Updates | update self-update testing\tCheck for Updates\tupdate self-update testing'
-    $'a\tHelp & CLI Reference | help usage docs commands\tHelp & CLI Reference\thelp usage docs commands'
+    $'u\tCheck for Updates | update self-update testing\tCheck for Updates\tself-update script'
+    $'a\tHelp & CLI Reference | help usage docs commands\tHelp & CLI Reference\tcli usage reference'
   )
   _cursor_show
   printf '\033[2J\033[H'
-  echo -e "${C_CYAN_B}${C_BOLD}Command Palette (Fuzzy Jump)${C_RST}  ${C_DIM}(type partial words, empty to cancel)${C_RST}"
-  echo -e "${C_CYAN}────────────────────────────────────────────────────────────────${C_RST}"
+  echo ""
+  echo -e "  ${C_CYAN_B}${C_BOLD}Command Palette${C_RST}  ${C_DIM}(fuzzy jump - type partial words, empty to cancel)${C_RST}"
+  echo -e "  ${C_DIM}──────────────────────────────────────────────────────────────────${C_RST}"
+  echo ""
   local q=""
-  read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Jump to: ")" q </dev/tty || return 1
+  read -r -p "$(echo -e "  ${C_CYAN_B}▸${C_RST} Jump to: ")" q </dev/tty || return 1
   q="${q#"${q%%[![:space:]]*}"}"; q="${q%"${q##*[![:space:]]}"}"
   [ -z "$q" ] && return 1
 
@@ -17798,7 +19036,7 @@ _tui_command_palette() {
   done < <(printf '%s\n' "${entries[@]}" | _fuzzy_rank "$q" 9 2 2>/dev/null || true)
 
   if [ "${#ranked[@]}" -eq 0 ]; then
-    echo -e "${C_YELLOW}No matching action for '$q'.${C_RST}"
+    echo -e "\n  ${C_YELLOW}No matching action for '$q'.${C_RST}"
     sleep 1 2>/dev/null || true
     return 1
   fi
@@ -17808,17 +19046,17 @@ _tui_command_palette() {
   fi
 
   local -a top_acts=()
-  local idx=0 act="" rest="" title="" tags=""
+  local idx=0 act="" title="" tags=""
   echo ""
   for row in "${ranked[@]}"; do
     IFS=$'\t' read -r act _ title tags <<< "$row"
     idx=$((idx + 1))
     top_acts+=("$act")
-    printf "  ${C_GREEN_B}%d)${C_RST} ${C_WHITE}%-28s${C_RST} ${C_DIM}%s${C_RST}\n" "$idx" "$title" "$tags"
+    printf "    ${C_GREEN_B}%d)${C_RST} ${C_WHITE}%-28s${C_RST} ${C_DIM}%s${C_RST}\n" "$idx" "$title" "$tags"
   done
   echo ""
   local pick=""
-  read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Pick 1-${#top_acts[@]} (Enter=#1, q=cancel): ")" pick </dev/tty || return 1
+  read -r -p "$(echo -e "  ${C_CYAN_B}▸${C_RST} Pick 1-${#top_acts[@]} (Enter=#1, q=cancel): ")" pick </dev/tty || return 1
   [ "$pick" = "q" ] || [ "$pick" = "Q" ] && return 1
   [ -z "$pick" ] && pick="1"
   if [[ "$pick" =~ ^[1-9]$ ]] && [ "$pick" -le "${#top_acts[@]}" ]; then
@@ -17828,14 +19066,13 @@ _tui_command_palette() {
   return 1
 }
 
-# ── Main 2-Column TUI Menu (Streamlined Unified Studios) ────
+# ── Main Breathable TUI Menu ─────────────────────────────────
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
-  # 2 columns x 7 rows (0..6 left column, 7..13 right column)
-  local sel=0 dirty=1 toast="" respects=0
-  local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_os="auto" cur_ff_fx="off"
-  local actions=("1" "2" "3" "4" "5" "d" "0" "l" "y" "g" "i" "n" "a" "f")
+  local sel=0 count=10 dirty=1 toast="" respects=0
+  local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_ff_fx="off" u_dep=0 r_dep=0
+  local -a actions=("1" "2" "3" "4" "5" "6" "7" "8" "9" "0")
 
   _alt_enter
   while true; do
@@ -17844,48 +19081,60 @@ tui_menu() {
       IFS=$'\t' read -r cur_logo cur_ltype cur_mods < <(jq_read -r '[((.logo.source // "") | if . == "" then "auto" else . end), (.logo.type // "auto"), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\tauto\t0')
       cur_logo="${cur_logo##*/}"
       [ "${#cur_logo}" -gt 16 ] && cur_logo="${cur_logo:0:13}..."
-      cur_os=$(get_osname 2>/dev/null || echo "auto")
-      [ "${#cur_os}" -gt 38 ] && cur_os="${cur_os:0:35}..."
       cur_ff_fx="off"
       [ -s "$ACTIVE_FX_FILE" ] && IFS= read -r cur_ff_fx < "$ACTIVE_FX_FILE" 2>/dev/null || cur_ff_fx="off"
       [ -z "$cur_ff_fx" ] && cur_ff_fx="off"
+      u_dep=$(_undo_depth)
+      r_dep=$(_redo_depth)
       dirty=0
     fi
-    local fx_hdr="${C_DIM}fx:off${C_RST}" fx_btn="OFF" fx_bcol="$C_DIM"
+    local fx_hdr="${C_DIM}fx:off${C_RST}"
     if [ "$cur_ff_fx" != "off" ] && [ "$cur_ff_fx" != "none" ]; then
       fx_hdr="${C_GREEN_B}fx:${cur_ff_fx}${C_RST}"
-      fx_btn="ON "
-      fx_bcol="$C_GREEN_B"
     fi
+    local hist_hdr="${C_DIM}undo:${u_dep}${C_RST}"
+    [ "$r_dep" -gt 0 ] && hist_hdr="${C_DIM}undo:${u_dep}/redo:${r_dep}${C_RST}"
 
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_center "${C_CYAN_B}${C_BOLD}fastfetch-config TUI  ${C_DIM}${ver}${C_RST}"
-    _f_center "${C_DIM}logo: ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype}) | mods: ${cur_mods} | ${fx_hdr}"
-    _f_center "${C_DIM}os: ${cur_os}${C_RST}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
-    _f_2col_box "$sel" 0 "1" "Modules & Presets"  7  "L" "Logo Gallery"       "$C_CYAN_B"    "$C_GREEN_B"
-    _f_2col_box "$sel" 1 "2" "Logo & Media Hub"   8  "Y" "YouTube Search"     "$C_YELLOW_B"  "$C_GREEN_B"
-    _f_2col_box "$sel" 2 "3" "Colors & Themes"    9  "G" "Arcade & 3D FX"     "$C_MAGENTA_B" "$C_GREEN_B"
-    _f_2col_box "$sel" 3 "4" "OS Name & Header"   10 "I" "Interactive Canvas" "$C_RED_B"     "$C_GREEN_B"
-    _f_2col_box "$sel" 4 "5" "System & Backups"   11 "N" "Fetch 3D & Neo"     "$C_CYAN_B"    "$C_GREEN_B"
-    _f_2col_box "$sel" 5 "D" "Display & Layout"   12 "A" "Help & CLI Docs"    "$C_CYAN_B"    "$C_GREEN_B"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
+    _f_top
+    _f_blank
+    _f_center "${C_CYAN_B}${C_BOLD}fastfetch-config${C_RST}  ${C_DIM}${ver}${C_RST}"
+    _f_center "${C_DIM}logo ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype})  ·  ${cur_mods} mods  ·  ${hist_hdr}  ·  ${fx_hdr}"
+    _f_blank
+    _f_sep
+
+    _f_section "APPEARANCE"
+    _f_menu_item 0 "$sel" "1" "Modules & Presets"   "Edit, custom/cmd, presets"    "$C_CYAN_B"
+    _f_menu_item 1 "$sel" "2" "Logo & Media Hub"    "Gallery, image, video, sizes" "$C_CYAN_B"
+    _f_menu_item 2 "$sel" "3" "Colors & Themes"     "18 themes, wallpaper, WCAG"   "$C_CYAN_B"
+    _f_menu_item 3 "$sel" "4" "Display & Header"    "Bars, frames, icons, OS name" "$C_CYAN_B"
+
+    _f_section "LIVE & INTERACTIVE"
+    _f_menu_item 4 "$sel" "5" "Live Telemetry"      "Real-time FFT & hardware HUD" "$C_GREEN_B"
+    _f_menu_item 5 "$sel" "6" "YouTube Media"       "Stream video, audio & lyrics" "$C_YELLOW_B"
+    _f_menu_item 6 "$sel" "7" "FX & Arcade Studio"  "3D shaders, sandbox & games"  "$C_MAGENTA_B"
+
+    _f_section "WORKSPACE & SYSTEM"
+    _f_menu_item 7 "$sel" "8" "Workspace & Export"  "Profiles, .ffpack, SVG card"  "$C_GREEN_B"
+    _f_menu_item 8 "$sel" "9" "System & Health"     "Linter, profiler, cache, undo" "$C_GREEN_B"
+    _f_menu_item 9 "$sel" "0" "Fetch 3D & Neofetch" "3D spin, neofetch & import"   "$C_DIM"
+
+    _f_blank
+    _f_sep
     local qb_row="$_FRAME_ROW"
-    _hit_add "$qb_row" 2  9  "act:v"
-    _hit_add "$qb_row" 10 17 "act:x"
-    _hit_add "$qb_row" 18 25 "act:e"
-    _hit_add "$qb_row" 26 33 "act:z"
-    _hit_add "$qb_row" 34 44 "act:t"
-    _hit_add "$qb_row" 45 55 "act:u"
-    _f_row " ${C_CYAN_B}[V]${C_RST}View ${C_MAGENTA_B}[X]${C_RST}Rand ${C_GREEN_B}[E]${C_RST}Edit ${C_GREEN_B}[Z]${C_RST}Undo ${fx_bcol}[T]FX:${fx_btn}${C_RST} ${C_YELLOW_B}[U]${C_RST}Upd"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_S}╣${C_RST}"
-    _f_2col_box "$sel" 6 "0" "Exit (Run ff)"      13 "F" "Pay Respects"       "$C_MAGENTA_B" "$C_RED_B"
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _hit_add "$qb_row" 3  14 "act:v"
+    _hit_add "$qb_row" 15 26 "act:x"
+    _hit_add "$qb_row" 27 36 "act:z"
+    _hit_add "$qb_row" 37 46 "act:r"
+    _hit_add "$qb_row" 47 58 "act:/"
+    _hit_add "$qb_row" 59 69 "act:q"
+    _f_center "${C_CYAN_B}[V]${C_RST}Preview  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[Z]${C_RST}Undo  ${C_GREEN_B}[R]${C_RST}Redo  ${C_YELLOW_B}[/]${C_RST}Palette  ${C_RED_B}[Q]${C_RST}Exit"
+    _f_bot
+
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Enter] Open  [/] Jump Palette  [S] Catalog  [P] Presets  [q] Exit${C_RST}"
+      _frame_add "  ${C_DIM}[Enter/Click] Open   [↑/↓] Move   [E] Edit   [T] Startup FX   [A] Help${C_RST}"
     fi
     _frame_flush
 
@@ -17894,37 +19143,18 @@ tui_menu() {
     local choice=""
     case "$_KEY" in
       RESIZE) continue ;;
-      UP|k|K|WHEEL_UP)
-        if [ "$sel" -lt 7 ]; then
-          sel=$(( (sel - 1 + 7) % 7 ))
-        else
-          sel=$(( 7 + (sel - 7 - 1 + 7) % 7 ))
-        fi
-        continue ;;
-      DOWN|j|J|WHEEL_DOWN)
-        if [ "$sel" -lt 7 ]; then
-          sel=$(( (sel + 1) % 7 ))
-        else
-          sel=$(( 7 + (sel - 7 + 1) % 7 ))
-        fi
-        continue ;;
-      LEFT|h)
-        [ "$sel" -ge 7 ] && sel=$(( sel - 7 ))
-        continue ;;
-      RIGHT)
-        [ "$sel" -lt 7 ] && sel=$(( sel + 7 ))
-        continue ;;
-      TAB|SHIFT_TAB)
-        if [ "$sel" -lt 7 ]; then sel=$(( sel + 7 )); else sel=$(( sel - 7 )); fi
-        continue ;;
-      HOME)
-        sel=0; continue ;;
-      END)
-        sel=6; continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
+      HOME|g) sel=0; continue ;;
+      END|G)  sel=$((count - 1)); continue ;;
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
             item:*) sel="${_HIT_MATCH#item:}"; choice="${actions[$sel]}" ;;
+            act:/)
+              choice=$(_tui_command_palette 2>/dev/tty || true)
+              printf '\033[2J\033[H'
+              [ -z "$choice" ] && continue ;;
             act:*)  choice="${_HIT_MATCH#act:}" ;;
           esac
         else
@@ -17944,26 +19174,33 @@ tui_menu() {
       1) tui_module_studio 1; dirty=1; printf '\033[2J\033[H' ;;
       s|S) tui_module_studio 2; dirty=1; printf '\033[2J\033[H' ;;
       p|P) tui_module_studio 3; dirty=1; printf '\033[2J\033[H' ;;
-      d|D) tui_display; dirty=1; printf '\033[2J\033[H' ;;
-      2|6|c|C) tui_logo; dirty=1; printf '\033[2J\033[H' ;;
-      3) tui_colors; dirty=1; printf '\033[2J\033[H' ;;
-      4) tui_osname; dirty=1; printf '\033[2J\033[H' ;;
-      5) tui_system_hub 1; dirty=1; printf '\033[2J\033[H' ;;
-      9|b|B) tui_system_hub 2; dirty=1; printf '\033[2J\033[H' ;;
-      7) tui_system_hub 3; dirty=1; printf '\033[2J\033[H' ;;
-      8|u|U) _cursor_show; printf '\033[2J\033[H'; self_update; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      2) tui_logo; dirty=1; printf '\033[2J\033[H' ;;
       l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
-      y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
-      g|G) tui_fx_studio 1; dirty=1; printf '\033[2J\033[H' ;;
-      P_LIVE) run_ff_live; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
+      3) tui_colors; dirty=1; printf '\033[2J\033[H' ;;
+      4|d|D) tui_display 1; dirty=1; printf '\033[2J\033[H' ;;
+      5|P_LIVE) run_ff_live; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
+      6|y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
+      7) tui_fx_studio 1; dirty=1; printf '\033[2J\033[H' ;;
+      8|P_PROFILES) tui_workspace_hub 1; dirty=1; printf '\033[2J\033[H' ;;
+      9) tui_system_hub 1; dirty=1; printf '\033[2J\033[H' ;;
+      0|n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
+      b|B) tui_system_hub 2; dirty=1; printf '\033[2J\033[H' ;;
+      u|U) _cursor_show; printf '\033[2J\033[H'; self_update; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
       P_SYNC_THEME) _cursor_show; printf '\033[2J\033[H'; sync_theme auto || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      P_AUDIT) _cursor_show; printf '\033[2J\033[H'; audit_colors || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
       P_FFPACK) _cursor_show; printf '\033[2J\033[H'; export_config "fastfetch-bundle.ffpack" || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
-      P_CAPS) _cursor_show; printf '\033[2J\033[H'; print_term_caps; echo; _tui_pause; printf '\033[2J\033[H' ;;
+      P_SNAP) _cursor_show; printf '\033[2J\033[H'; export_snapshot svg || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      P_DOTFILES) _cursor_show; printf '\033[2J\033[H'; manage_dotfiles export || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      P_AUTOSTART) tui_workspace_hub 3; dirty=1; printf '\033[2J\033[H' ;;
+      P_WATCH) run_watch_mode 2; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
+      P_LINT) _cursor_show; printf '\033[2J\033[H'; lint_config || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      P_PROF) _cursor_show; printf '\033[2J\033[H'; bench_fastfetch --modules || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      P_CACHE) _cursor_show; printf '\033[2J\033[H'; manage_cache status || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      P_CAPS) _cursor_show; printf '\033[2J\033[H'; print_term_caps; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
       P_ARCADE) tui_fx_studio 2; dirty=1; printf '\033[2J\033[H' ;;
       P_PULSE) _ff_run_interactive_engine "fx" "pulse"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
       P_3D) _ff_run_interactive_engine "fx" "3d"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
       i|I) _ff_run_interactive_engine "interact" "sandbox"; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
-      n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
       e|E)
         _alt_leave; _cursor_show
@@ -17973,53 +19210,40 @@ tui_menu() {
       x|X)
         shuffle_setup >/dev/null 2>&1 || true
         dirty=1
-        toast="Shuffled logo + color theme! Press [V] to preview or [Z] to undo." ;;
+        toast="Shuffled logo + color theme. Press [V] to preview or [Z] to undo." ;;
       z|Z)
-        if [ -f "$UNDO_FILE" ]; then
+        if [ "$(_undo_depth)" -gt 0 ]; then
           undo_last >/dev/null 2>&1 || true
           dirty=1
-          toast="Undid last config change (press [Z] again to redo)"
+          toast="Undid last change (depth: $(_undo_depth)). Press [R] to redo."
         else
-          toast="Nothing to undo yet"
+          toast="Nothing to undo yet."
+        fi ;;
+      r|R|P_REDO)
+        if [ "$(_redo_depth)" -gt 0 ]; then
+          redo_last >/dev/null 2>&1 || true
+          dirty=1
+          toast="Redid change (redo left: $(_redo_depth))."
+        else
+          toast="Nothing to redo."
         fi ;;
       t|T)
         toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled Interactive FX")
         dirty=1 ;;
       a|A|'?') _cursor_show; printf '\033[2J\033[H'; usage; echo; _tui_pause; printf '\033[2J\033[H' ;;
       f|F)
-        sel=13
         respects=$(( respects + 1 ))
         case "$respects" in
           1)   toast="F's in the chat. Respects paid to fastfetch-config. [o7]" ;;
-          2)   toast="F's in the chat (x2). Double salute to fastfetch-config!" ;;
-          3)   toast="Respects paid x3. The terminal salutes you, soldier. o7" ;;
-          4)   toast="x4 Respects! Your F key is starting to warm up." ;;
+          2)   toast="Respects paid x2. Double salute! [o7]" ;;
           5)   toast="x5 Combo! Even fastfetch stopped fetching to watch." ;;
-          6)   toast="x6 Respects! Neofetch just shed a single ASCII tear." ;;
-          7)   toast="x7 Respects! Your F keycap is sweating right now." ;;
-          8)   toast="x8 Respects! Pressing F faster than bash can read keys." ;;
-          9)   toast="x9 Respects! The Linux kernel sends its warmest regards." ;;
-          10)  toast="x10 MEGA RESPECT! Unlocking phantom salute posture. [o7]" ;;
-          12)  toast="x12! That switch is rated for 50M clicks, keep going." ;;
-          15)  toast="x15! Honor level: Legend. Your CPU clock just boosted." ;;
-          20)  toast="x20 RESPECTS! F key durability dropping to 42%..." ;;
-          25)  toast="x25! At this point you are paying rent, not respects." ;;
-          30)  toast="x30! Call of Duty devs just called to say chill out." ;;
-          40)  toast="x40! Even /dev/null is completely full of your F's." ;;
+          10)  toast="x10 Respects! Terminal honor +100. [o7]" ;;
+          25)  toast="x25 Respects! At this point you are paying rent." ;;
           50)  toast="x50 ULTRA RESPECT! You officially own the F key. o7" ;;
-          69)  toast="x69! Nice. Most respectful terminal in the galaxy." ;;
-          100) toast="x100 RESPECTS! Hall of Fame unlocked. Take a bow, legend!" ;;
-          *)
-            case $(( respects % 6 )) in
-              0) toast="x${respects} F's in the chat! Respect multiplier rising!" ;;
-              1) toast="x${respects} Respects! Your F key is working overtime." ;;
-              2) toast="x${respects} Salutes! Terminal honor +100. [o7]" ;;
-              3) toast="x${respects} F's! Every pixel on screen respects the hustle." ;;
-              4) toast="x${respects} Combos! Wait, do you ever stop pressing F?" ;;
-              5) toast="x${respects} Respects! System logs are just FFFFFFFFF." ;;
-            esac ;;
+          100) toast="x100 RESPECTS! Hall of Fame unlocked." ;;
+          *)   toast="x${respects} Respects paid. [o7]" ;;
         esac ;;
-      0|q|Q|ESC)
+      q|Q|ESC)
         _alt_leave; _cursor_show
         echo -e "${C_GREEN}Goodbye!${C_RST}"; echo
         if command -v fastfetch &>/dev/null; then
@@ -18148,15 +19372,17 @@ gallery() {
     [ "$mode" = "custom" ] && mode_lbl="Custom dir (${total} files)"
 
     _frame_begin
-    _frame_add "${C_CYAN_B}╔${_TUI_BAR_D}╗${C_RST}"
-    _f_gpad "${C_CYAN_B}${C_BOLD}Fastfetch Logo Gallery${C_RST}               ${C_DIM}Page ${page}/${total_pages}${C_RST}"
-    _hit_add "$_FRAME_ROW" 1 "$TUI_W" "act:toggle_src"
-    _f_gpad "${C_DIM}${mode_lbl}  ${C_CYAN_B}[Tab/Click]${C_DIM} switch source${C_RST}"
-    [ -n "$filter" ] && _f_gpad "${C_YELLOW_B}Filter:${C_RST} ${filter}"
-    _frame_add "${C_CYAN_B}╠${_TUI_BAR_D}╣${C_RST}"
+    _f_top
+    _f_blank
+    _f_gpad " ${C_CYAN_B}${C_BOLD}Fastfetch Logo Gallery${C_RST}                        ${C_DIM}Page ${page}/${total_pages}${C_RST}"
+    _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "act:toggle_src"
+    _f_gpad " ${C_DIM}${mode_lbl}   ${C_CYAN_B}[Tab/Click]${C_DIM} switch source${C_RST}"
+    [ -n "$filter" ] && _f_gpad " ${C_YELLOW_B}Filter:${C_RST} ${filter}"
+    _f_blank
+    _f_sep
 
     if [ "$total" -eq 0 ]; then
-      _f_gpad "${C_DIM}No logos in this source (press Tab to switch)${C_RST}"
+      _f_gpad " ${C_DIM}No logos in this source (press Tab to switch)${C_RST}"
       rows=1
     else
       local r=0
@@ -18177,10 +19403,10 @@ gallery() {
         fi
         local mark=""
         [ "$lname" = "$cur_active" ] && mark=" ${C_YELLOW_B}*${C_RST}"
-        local max_l=44
-        [ "$mode" = "custom" ] && max_l=38
+        local max_l=50
+        [ "$mode" = "custom" ] && max_l=44
         [ "${#lname}" -gt "$max_l" ] && lname="${lname:0:$((max_l - 3))}..."
-        _hit_add "$_FRAME_ROW" 1 "$TUI_W" "row:${r}"
+        _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "row:${r}"
         if [ "$r" -eq "$cursor" ]; then
           _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_GREEN_B}${num}${C_RST}${C_SEL_BG}) ${kind_tag}${C_SEL_BG}${C_WHITE}${C_BOLD}${lname}${C_RST}${C_SEL_BG}${mark}${C_RST}"
         else
@@ -18192,16 +19418,16 @@ gallery() {
 
     local pad_rows=$(( per_page - rows ))
     for ((j=0; j<pad_rows; j++)); do
-      _frame_add "${C_CYAN_B}║${C_RST}                                                         ${C_CYAN_B}║${C_RST}"
+      _f_blank
     done
 
-    _frame_add "${C_CYAN_B}╚${_TUI_BAR_D}╝${C_RST}"
+    _f_bot
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     elif [ "$mode" = "custom" ]; then
-      _frame_add "  ${C_DIM}[Click/Enter] preview  [↑↓/←→] move  [a]pply  [d]elete  [Tab] built-in  [/]search  [q]uit${C_RST}"
+      _frame_add "  ${C_DIM}[Enter] preview  [↑↓/←→] move  [a]pply  [d]el  [Tab] built-in  [/]search  [q]uit${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Click/Enter] preview  [Wheel/↑↓] move  [←/→] page  [a]pply  [Tab] custom  [/]search  [x]rand  [q]uit${C_RST}"
+      _frame_add "  ${C_DIM}[Enter] preview  [↑↓/←→] page  [a]pply  [Tab] custom  [/]search  [x]rand  [q]uit${C_RST}"
     fi
     _frame_flush
 
@@ -18353,14 +19579,19 @@ gallery() {
         idx=$(( choice - 1 ))
         if [ "$idx" -ge 0 ] && [ "$idx" -lt "$total" ]; then
           # Interactive preview loop: full color, flip prev/next, jump random, play video/audio, or cycle color themes live
-          local preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine monokai matrix sunset ocean everforest kanagawa)
+          local -a preview_themes=()
+          while IFS=$'\t' read -r _tn _; do
+            [ -n "$_tn" ] && preview_themes+=("$_tn")
+          done < <(_theme_registry)
+          [ "${#preview_themes[@]}" -eq 0 ] && preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine)
           local pt_idx=0
           while true; do
             _cursor_show
             printf '\033[2J\033[H'
-            _tui_line
-            _gpad "${C_BOLD}Preview ($((idx + 1))/${total}): ${C_CYAN_B}${logos[$idx]}${C_RST}"
-            _tui_sep "═"
+            in_kitty && printf '\033_Ga=d,d=A\033\\' || true
+            echo -e "\n  ${C_CYAN}╭${_TUI_BAR_S}╮${C_RST}"
+            echo -e "  ${C_CYAN}│${C_RST} ${C_BOLD}Preview ($((idx + 1))/${total}):${C_RST} ${C_CYAN_B}${logos[$idx]}${C_RST}"
+            echo -e "  ${C_CYAN}╰${_TUI_BAR_S}╯${C_RST}\n"
             local gp_file="$LOGOS_DIR/${logos[$idx]}"
             local gp_is_video=0
             if [ "$mode" = "custom" ]; then
@@ -18392,7 +19623,7 @@ gallery() {
             else
               fastfetch --config "$CONFIG_FILE" --logo-type builtin --logo "${logos[$idx]}" --pipe false 2>&1 || true
             fi
-            _tui_bot
+            echo -e "\n  ${C_DIM}${_TUI_BAR_S}${C_RST}"
             if [ "$gp_is_video" -eq 1 ]; then
               echo -e "  ${C_DIM}[y/Enter] Apply  [v] Play Video  [a] Play + Audio  [←/→] Prev/Next  [d] Delete  [q/Esc] Back${C_RST}"
             elif [ "$mode" = "custom" ]; then
@@ -18479,6 +19710,7 @@ main() {
   case "${1:-}" in
     logo)
       case "${2:-}" in
+        preset) set_logo_preset "${3:-}" ;;
         fit) set_logo_fit ;;
         preview|show|info) preview_logo ;;
         width)    logo_width "${3:-}" ;;
@@ -18536,19 +19768,20 @@ main() {
           fi ;;
         names|list-names) list_color_names ;;
         theme)
-          [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color theme <nord|catppuccin|dracula|gruvbox|tokyonight|rosepine|monokai|matrix|sunset|ocean|everforest|kanagawa|random>"; exit 1; }
-          apply_color_theme "$3" ;;
+          apply_color_theme "${3:-list}" ;;
+        audit)
+          shift 2; audit_colors "$@" ;;
         search) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color search <term>"; exit 1; }
                 search_colors "$3" ;;
         reset) reset_colors ;;
         *)
-          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color off|on|toggle  (hide/show color blocks)"; echo "       fastfetch-config color theme <name>"; echo "       fastfetch-config color list"; echo "       fastfetch-config color reset"; exit 1; }
+          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color off|on|toggle  (hide/show color blocks)"; echo "       fastfetch-config color theme <name|list|random>"; echo "       fastfetch-config color audit [--fix] [--light|--dark]"; echo "       fastfetch-config color list | reset"; exit 1; }
           set_color "$2" "$3" ;;
       esac ;;
     display)
       case "${2:-}" in
-        tui|menu) tui_display ;;
-        ""|show|status|separator|sep|color|keycolor|compact|reset)
+        tui|menu) tui_display 1 ;;
+        ""|show|status|separator|sep|color|keycolor|bars|bar|keywidth|kw|icons|icon|frame|compact|reset)
           manage_display "${2:-}" "${3:-}" "${4:-}" ;;
         *)
           shift; quick_module_cmd display "$@" ;;
@@ -18630,10 +19863,7 @@ main() {
           fi ;;
       esac ;;
     status)
-      echo "Fastfetch config: $CONFIG_FILE"
-      echo "Logo: $(get_logo)"
-      echo "Image: $(get_image)"
-      echo "OS name: $(get_osname)"
+      _print_config_summary
       echo "Custom logos dir: $LOGOS_DIR"
       cols=$(get_colors)
       if [ -n "$cols" ]; then
@@ -18661,7 +19891,20 @@ main() {
     search)
       [ -z "${2:-}" ] && { echo "Usage: fastfetch-config search <term>"; exit 1; }
       search_config "$2" ;;
-    undo) undo_last ;;
+    undo) undo_last "${2:-}" ;;
+    redo) redo_last ;;
+    get)  get_config_path "${2:-.}" ;;
+    set)
+      [ -z "${2:-}" ] || [ $# -lt 3 ] && { echo "Usage: fastfetch-config set <dot.path> <value>"; exit 1; }
+      local _set_p="$2"; shift 2
+      set_config_path "$_set_p" "$*" ;;
+    snapshot|snap) export_snapshot "${2:-svg}" "${3:-}" ;;
+    lint) lint_config "${2:-}" ;;
+    cache) manage_cache "${2:-status}" ;;
+    autostart) manage_autostart "${2:-status}" ;;
+    watch|--watch) run_watch_mode "${2:-2}" ;;
+    dotfiles) manage_dotfiles "${2:-export}" "${3:-}" ;;
+    workspace|profiles) tui_workspace_hub 1 ;;
     edit) edit_config ;;
     preview) fastfetch --config "$CONFIG_FILE" ;;
     module|var|variable|modules)
@@ -18672,6 +19915,14 @@ main() {
         add)
           [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module add <name>"; exit 1; }
           shift 2; add_module "$*" ;;
+        custom)
+          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: fastfetch-config module custom <label> <text>"; exit 1; }
+          local _mc_lbl="$3"; shift 3
+          add_custom_module "$_mc_lbl" "$*" ;;
+        cmd|command)
+          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: fastfetch-config module cmd <label> \"<shell-command>\""; exit 1; }
+          local _md_lbl="$3"; shift 3
+          add_command_module "$_md_lbl" "$*" ;;
         remove|rm|hide)
           [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module remove <name|all>"; exit 1; }
           shift 2; remove_module "$*" ;;
@@ -18697,7 +19948,7 @@ main() {
                   shift 2; show_module "$*" ;;
         toggle)  [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module toggle <name>"; exit 1; }
                  shift 2; toggle_module "$*" ;;
-        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: fastfetch-config module [list|add|remove|clear|toggle|move|set|eset|show|reset]"; exit 1 ;;
+        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: fastfetch-config module [list|add|custom|cmd|remove|clear|toggle|move|set|eset|show|reset]"; exit 1 ;;
       esac ;;
     reset)
       if [ -n "${2:-}" ]; then
@@ -18830,7 +20081,7 @@ main() {
       [ -n "${2:-}" ] && add_module "$2" >/dev/null 2>&1 || true ;;
     gallery|browse|logos) gallery "${2:-}" ;;
     preset) apply_preset "${2:-}" ;;
-    profile) manage_profile "${2:-}" "${3:-}" ;;
+    profile) manage_profile "${2:-}" "${3:-}" "${4:-}" ;;
     random|shuffle) shuffle_setup ;;
     bench|benchmark) bench_fastfetch "${2:-5}" ;;
     *)
@@ -18893,7 +20144,7 @@ case "${1:-}" in
       exec "$_real" "$@"
     fi
     case "${1:-}" in
-      default|minimal|pfetch|neofetch|hardware|server|full)
+      default|minimal|dev|laptop|compact-nerd|pfetch|neofetch|hardware|server|full)
         exec "$_self_dir/fastfetch-config" fetch style "$@" ;;
       *)
         exec "$_self_dir/fastfetch-config" "$@" ;;
@@ -19031,39 +20282,37 @@ echo -e "${GREEN}╚════════════════════
 echo ""
 echo -e "  ${CYAN}Commands:${NC}"
 echo -e "    ff                      Run fastfetch with your config"
+echo -e "    ff tui                  Breathable interactive TUI menu (mouse + keyboard + [/] palette)"
 echo -e "    ff --live               Live Audio-Reactive Media & Telemetry Dashboard"
 echo -e "    ff --yt \"<query>\"       Launch YouTube track/loop into live visualizer/video"
+echo -e "    ff lint [--fix]         Config health score (0-100) with auto-repair"
+echo -e "    ff bench --modules      Per-module millisecond latency profiler"
+echo -e "    ff snapshot svg         Render a shareable truecolor SVG terminal card"
+echo -e "    ff display bars|frame|icons|keywidth  Customize bars, box frames, icons & alignment"
+echo -e "    ff color theme <name>   Apply 1 of 18 themes (+ WCAG 'color audit --fix')"
 echo -e "    ff --sync-theme         Auto-sync contrast-checked theme from wallpaper/thumbnail"
 echo -e "    ff export/import .ffpack Portable config + asset + FX + YouTube bundle"
+echo -e "    ff profile <save|load|clone|rename|diff|export>  Full profile workflow"
+echo -e "    ff undo [list|N] / redo 20-step config undo & redo history"
+echo -e "    ff get/set <path> [val] Read or edit any JSONC dot-path directly"
+echo -e "    ff autostart on|live|off Guarded interactive shell startup hook"
+echo -e "    ff watch [sec]          Zero-flicker auto-refreshing monitor"
+echo -e "    ff cache [status|prune] Inspect disk usage & safely prune stale caches"
+echo -e "    ff dotfiles export      Export clean git/stow-ready config + lightweight logos"
 echo -e "    ff caps                 Inspect Terminal Capability & Auto-Fallback Matrix"
-echo -e "    ff --audio              Run fastfetch and play audio with your video logo"
-echo -e "    ff --fps 60             Set target video FPS (up to 60fps in Kitty)"
+echo -e "    ff preset <name>        default/minimal/dev/laptop/compact-nerd/hardware/server/full"
+echo -e "    ff module custom|cmd    Add custom text or dynamic shell command modules"
 echo -e "    ff cpu \"custom text\"    Quick-set any module (gpu, ram, kernel, host, ...)"
-echo -e "    ff youtube search [q]   Interactive YouTube Search TUI (click -> audio prompt!)"
-echo -e "    ff youtube <url>        Set logo (named after video title) & OS name from YouTube"
-echo -e "    fetch tui / gallery     Edit ~/.config/fetch/config & Spinning 3D Logo Gallery"
-echo -e "    neofetch tui / gallery  Edit ~/.config/neofetch/config.conf & Logo Gallery"
-echo -e "    ff tui                  Interactive mouse + keyboard TUI menu"
 echo -e "    ff gallery              Browse built-in & custom logos (mouse + arrow keys)"
-echo -e "    ff chafa [on|off|raw|fit]   Toggle chafa image rendering"
-echo -e "    ff kitty [on|icat|direct]   Toggle native Kitty image rendering"
-echo -e "    ff video <file|play>        Set or play a GIF/WebP/video logo"
-echo -e "    ff logo [name|random|padding|position|size]"
-echo -e "    ff display [separator|color|compact]"
-echo -e "    ff preset <name>        default/minimal/pfetch/neofetch/hardware/server/full"
-echo -e "    ff profile <save|load|list|delete> [name]"
-echo -e "    ff color theme <name>   nord/catppuccin/dracula/gruvbox/tokyonight/..."
-echo -e "    ff undo                 Undo (or redo) your last config change"
-echo -e "    ff edit                 Edit config.jsonc with automatic validation"
-echo -e "    ff doctor --fix         Diagnose & auto-repair config or missing dirs"
-echo -e "    ff completions <shell>  Print shell completions (bash/zsh/fish)"
+echo -e "    ff youtube search [q]   Interactive YouTube Search TUI"
+echo -e "    ff completions install  Install bash, zsh, or fish tab completions"
 echo -e "    ff update [check|testing]  Update stable or testing builds"
 echo ""
 echo -e "  ${YELLOW}To get started:${NC}"
 echo -e "    source ${RC_FILE:-~/.bashrc}     # reload PATH"
 echo -e "    ff tui               # open the interactive TUI"
+echo -e "    ff lint              # check config health"
 echo -e "    ff logo arch         # set a built-in logo"
-echo -e "    ff cpu \"Quantum Core\"  # quick-edit any module"
 echo ""
 if [ -t 0 ]; then
   echo "Press enter to exit..."
