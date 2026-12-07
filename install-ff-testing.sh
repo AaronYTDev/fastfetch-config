@@ -837,7 +837,7 @@ redo_last() {
   ok "Redid config change ($(_redo_depth) redo remaining)"
 }
 
-# ── Output colors ──────────────────────────────────────────────
+# ── Output colors & TUI Accent Engine ─────────────────────────
 C_RED='\033[0;31m'; C_GREEN='\033[0;32m'; C_YELLOW='\033[1;33m'
 C_CYAN='\033[0;36m'; C_RST='\033[0m'
 C_BOLD='\033[1m'
@@ -847,19 +847,137 @@ C_MAGENTA_B='\033[1;35m'; C_BLUE='\033[0;34m'; C_WHITE='\033[1;37m'
 C_BG_BLUE='\033[44m'; C_BG_CYAN='\033[46m'
 C_RED_B='\033[1;31m'; C_YELLOW_B='\033[1;33m'
 C_SEL_BG=""
+_HAS_TC=0
 case "${TERM:-}:${COLORTERM:-}" in
-  *256color*|*kitty*|*ghostty*|*wezterm*|*alacritty*|*foot*|*tmux*|*truecolor*|*24bit*)
+  *truecolor*|*24bit*|*kitty*|*ghostty*|*wezterm*|*alacritty*|*foot*)
+    _HAS_TC=1
+    C_SEL_BG='\033[48;2;36;43;58m' ;;
+  *256color*|*tmux*)
     C_SEL_BG='\033[48;5;236m' ;;
 esac
-info()  { echo -e "${C_CYAN}::${C_RST} $1"; }
+
+TUI_ACCENT_FILE="$CONFIG_DIR/.tui_accent"
+TUI_ACCENT_NAME="cyan"
+C_BORDER="$C_CYAN"
+C_ACC="$C_CYAN"
+C_ACC_B="$C_CYAN_B"
+
+_tui_apply_accent_vars() {
+  local name="${1:-cyan}"
+  name="${name,,}"
+  case "$name" in
+    lavender|purple|violet)
+      TUI_ACCENT_NAME="lavender"
+      if [ "$_HAS_TC" -eq 1 ]; then
+        C_BORDER='\033[38;2;140;132;224m'
+        C_ACC='\033[38;2;180;190;254m'
+        C_ACC_B='\033[1;38;2;196;167;255m'
+        C_SEL_BG='\033[48;2;44;41;68m'
+      else
+        C_BORDER="$C_MAGENTA"; C_ACC="$C_MAGENTA"; C_ACC_B="$C_MAGENTA_B"
+      fi ;;
+    emerald|green|mint)
+      TUI_ACCENT_NAME="emerald"
+      if [ "$_HAS_TC" -eq 1 ]; then
+        C_BORDER='\033[38;2;52;184;138m'
+        C_ACC='\033[38;2;110;231;183m'
+        C_ACC_B='\033[1;38;2;80;250;165m'
+        C_SEL_BG='\033[48;2;28;52;46m'
+      else
+        C_BORDER="$C_GREEN"; C_ACC="$C_GREEN"; C_ACC_B="$C_GREEN_B"
+      fi ;;
+    amber|gold|orange)
+      TUI_ACCENT_NAME="amber"
+      if [ "$_HAS_TC" -eq 1 ]; then
+        C_BORDER='\033[38;2;226;158;64m'
+        C_ACC='\033[38;2;251;191;96m'
+        C_ACC_B='\033[1;38;2;255;208;112m'
+        C_SEL_BG='\033[48;2;56;45;30m'
+      else
+        C_BORDER="$C_YELLOW"; C_ACC="$C_YELLOW"; C_ACC_B="$C_YELLOW_B"
+      fi ;;
+    rose|pink|crimson)
+      TUI_ACCENT_NAME="rose"
+      if [ "$_HAS_TC" -eq 1 ]; then
+        C_BORDER='\033[38;2;226;104;136m'
+        C_ACC='\033[38;2;251;138;168m'
+        C_ACC_B='\033[1;38;2;255;122;162m'
+        C_SEL_BG='\033[48;2;58;34;46m'
+      else
+        C_BORDER="$C_RED"; C_ACC="$C_RED"; C_ACC_B="$C_RED_B"
+      fi ;;
+    mono|slate|minimal)
+      TUI_ACCENT_NAME="mono"
+      if [ "$_HAS_TC" -eq 1 ]; then
+        C_BORDER='\033[38;2;126;134;148m'
+        C_ACC='\033[38;2;203;213;225m'
+        C_ACC_B='\033[1;38;2;241;245;249m'
+        C_SEL_BG='\033[48;2;45;49;58m'
+      else
+        C_BORDER="$C_DIM"; C_ACC="$C_WHITE"; C_ACC_B="$C_WHITE"
+      fi ;;
+    *)
+      TUI_ACCENT_NAME="cyan"
+      if [ "$_HAS_TC" -eq 1 ]; then
+        C_BORDER='\033[38;2;56;189;248m'
+        C_ACC='\033[38;2;103;232;249m'
+        C_ACC_B='\033[1;38;2;125;242;255m'
+        C_SEL_BG='\033[48;2;32;44;62m'
+      else
+        C_BORDER="$C_CYAN"; C_ACC="$C_CYAN"; C_ACC_B="$C_CYAN_B"
+      fi ;;
+  esac
+}
+
+_tui_load_accent() {
+  local saved="cyan"
+  [ -s "$TUI_ACCENT_FILE" ] && IFS= read -r saved < "$TUI_ACCENT_FILE" 2>/dev/null || saved="cyan"
+  _tui_apply_accent_vars "$saved"
+}
+
+set_tui_accent() {
+  local req="${1:-status}"
+  local -a pool=(cyan lavender emerald amber rose mono)
+  case "${req,,}" in
+    ""|status|list)
+      _tui_load_accent
+      echo "Active TUI accent: $TUI_ACCENT_NAME"
+      echo "Available accents: ${pool[*]}"
+      return 0 ;;
+    cycle|next)
+      _tui_load_accent
+      local i=0 next="cyan"
+      for ((i=0; i<${#pool[@]}; i++)); do
+        if [ "${pool[$i]}" = "$TUI_ACCENT_NAME" ]; then
+          next="${pool[$(( (i + 1) % ${#pool[@]} ))]}"
+          break
+        fi
+      done
+      req="$next" ;;
+  esac
+  case "${req,,}" in
+    cyan|lavender|purple|violet|emerald|green|mint|amber|gold|orange|rose|pink|crimson|mono|slate|minimal)
+      _tui_apply_accent_vars "$req"
+      mkdir -p "$CONFIG_DIR"
+      printf '%s\n' "$TUI_ACCENT_NAME" > "$TUI_ACCENT_FILE"
+      ok "TUI accent theme set to: $TUI_ACCENT_NAME" ;;
+    *)
+      warn "Unknown TUI accent '$req' (use: ${pool[*]})"
+      return 1 ;;
+  esac
+}
+_tui_load_accent
+
+info()  { echo -e "${C_ACC}::${C_RST} $1"; }
 warn()  { echo -e "${C_YELLOW}::${C_RST} $1"; }
 err()   { echo -e "${C_RED}::${C_RST} $1" >&2; }
 ok()    { echo -e "${C_GREEN}::${C_RST} $1"; }
 
-# ── Fast Pure-Bash Zero-Fork TUI Helpers (Breathable + Flicker-Free + Mouse) ─
+# ── Fast Pure-Bash Zero-Fork TUI Helpers (Centered + Breathable + Mouse) ─
 TUI_W=68
 _TUI_LM="  "
 _TUI_LM_W=2
+_TUI_LM_READY=0
 _TUI_BAR_D="══════════════════════════════════════════════════════════════════"
 _TUI_BAR_S="──────────────────────────────────────────────────────────────────"
 _VLEN=0
@@ -870,6 +988,43 @@ _HIT_X1=()
 _HIT_X2=()
 _HIT_VAL=()
 _HIT_MATCH=""
+
+_tui_update_margin() {
+  local cols="${TERM_COLS:-100}"
+  is_numeric "$cols" || cols=100
+  local lm=$(( (cols - TUI_W) / 2 ))
+  [ "$lm" -lt 2 ] && lm=2
+  [ "$lm" -gt 36 ] && lm=36
+  _TUI_LM_W="$lm"
+  printf -v _TUI_LM '%*s' "$lm" ""
+  _TUI_LM_READY=1
+}
+
+_tui_palette_swatches() {
+  # Render compact colored dots reflecting active logo.color slots 1..5
+  local out="" c="" slot=0
+  while IFS= read -r c; do
+    [ -z "$c" ] && continue
+    slot=$((slot + 1))
+    [ "$slot" -gt 5 ] && break
+    if [[ "$c" =~ ^#?[0-9A-Fa-f]{6}$ ]]; then
+      local h="${c#\#}"
+      local r=$((16#${h:0:2})) g=$((16#${h:2:2})) b=$((16#${h:4:2}))
+      out+="\033[38;2;${r};${g};${b}m●\033[0m "
+    else
+      case "${c,,}" in
+        *red*)     out+="\033[1;31m●\033[0m " ;;
+        *green*)   out+="\033[1;32m●\033[0m " ;;
+        *yellow*)  out+="\033[1;33m●\033[0m " ;;
+        *blue*)    out+="\033[1;34m●\033[0m " ;;
+        *magenta*|*purple*) out+="\033[1;35m●\033[0m " ;;
+        *cyan*)    out+="\033[1;36m●\033[0m " ;;
+        *white*)   out+="\033[1;37m●\033[0m " ;;
+      esac
+    fi
+  done < <(jq_read -r '.logo.color // {} | to_entries | sort_by(.key) | .[].value' "$CONFIG_FILE" 2>/dev/null || true)
+  printf '%s' "${out% }"
+}
 
 _vis_len() {
   local str=""
@@ -901,6 +1056,10 @@ _hit_test() {
 }
 
 _frame_begin() {
+  if [ "$_TUI_LM_READY" -eq 0 ]; then
+    _term_dims
+    _tui_update_margin
+  fi
   _FRAME=$'\033[H\033[K\n'
   _FRAME_ROW=2
   _HIT_R=()
@@ -912,14 +1071,14 @@ _frame_add()   { _FRAME+="${_TUI_LM}$1"$'\033[K\n'; _FRAME_ROW=$((_FRAME_ROW + 1
 _frame_flush() { printf '\033[?2026h%b\033[J\033[?2026l' "$_FRAME"; _FRAME=""; }
 
 # Breathable rounded frame borders & section dividers
-_f_top()     { _frame_add "${C_CYAN}╭${_TUI_BAR_S}╮${C_RST}"; }
-_f_bot()     { _frame_add "${C_CYAN}╰${_TUI_BAR_S}╯${C_RST}"; }
+_f_top()     { _frame_add "${C_BORDER}╭${_TUI_BAR_S}╮${C_RST}"; }
+_f_bot()     { _frame_add "${C_BORDER}╰${_TUI_BAR_S}╯${C_RST}"; }
 _f_sep()     { _frame_add "${C_DIM}├${_TUI_BAR_S}┤${C_RST}"; }
 _f_blank()   { _f_gpad ""; }
 _f_section() {
   local title="$1"
   _f_gpad ""
-  _f_gpad " ${C_CYAN_B}${C_BOLD}${title}${C_RST}"
+  _f_gpad " ${C_ACC_B}${C_BOLD}${title}${C_RST}"
 }
 
 # Dynamic-width box helpers (used by YouTube Search & wide TUI views)
@@ -934,7 +1093,7 @@ _f_dyn_row() {
   _vis_len "$text"
   local pad=$(( w - 2 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${_TUI_LM}${C_CYAN_B}│${C_RST}%b%*s${C_CYAN_B}│${C_RST}" "$text" "$pad" ""
+  printf -v line "${_TUI_LM}${C_BORDER}│${C_RST}%b%*s${C_BORDER}│${C_RST}" "$text" "$pad" ""
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -946,7 +1105,7 @@ _f_dyn_center() {
   [ "$lp" -lt 0 ] && lp=0
   local rp=$(( inner - _VLEN - lp ))
   [ "$rp" -lt 0 ] && rp=0
-  printf -v line "${_TUI_LM}${C_CYAN_B}│${C_RST}%*s%b%*s${C_CYAN_B}│${C_RST}" "$lp" "" "$text" "$rp" ""
+  printf -v line "${_TUI_LM}${C_BORDER}│${C_RST}%*s%b%*s${C_BORDER}│${C_RST}" "$lp" "" "$text" "$rp" ""
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -958,7 +1117,7 @@ _f_row() {
   _vis_len "$text"
   local pad=$(( TUI_W - 2 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${_TUI_LM}${C_CYAN}│${C_RST}%b%*s\033[%dG${C_CYAN}│${C_RST}" "$text" "$pad" "" "$rcol"
+  printf -v line "${_TUI_LM}${C_BORDER}│${C_RST}%b%*s\033[%dG${C_BORDER}│${C_RST}" "$text" "$pad" "" "$rcol"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -971,7 +1130,7 @@ _f_center() {
   [ "$lp" -lt 0 ] && lp=0
   local rp=$(( inner - _VLEN - lp ))
   [ "$rp" -lt 0 ] && rp=0
-  printf -v line "${_TUI_LM}${C_CYAN}│${C_RST}%*s%b%*s\033[%dG${C_CYAN}│${C_RST}" "$lp" "" "$text" "$rp" "" "$rcol"
+  printf -v line "${_TUI_LM}${C_BORDER}│${C_RST}%*s%b%*s\033[%dG${C_BORDER}│${C_RST}" "$lp" "" "$text" "$rp" "" "$rcol"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -981,7 +1140,7 @@ _f_gpad() {
   _vis_len "$vis"
   local pad=$(( TUI_W - 4 - _VLEN ))
   [ "$pad" -lt 0 ] && pad=0
-  printf -v line "${_TUI_LM}${C_CYAN}│${C_RST} %b%*s\033[%dG${C_CYAN}│${C_RST}" "$vis" "$pad" "" "$rcol"
+  printf -v line "${_TUI_LM}${C_BORDER}│${C_RST} %b%*s\033[%dG${C_BORDER}│${C_RST}" "$vis" "$pad" "" "$rcol"
   _FRAME+="${line}"$'\033[K\n'
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -990,7 +1149,7 @@ _f_item() {
   local kcol="$C_GREEN_B"
   [ "$is_danger" -eq 1 ] && kcol="$C_RED_B"
   [ "$is_danger" -eq 2 ] && kcol="$C_YELLOW_B"
-  [ "$is_danger" -eq 3 ] && kcol="$C_CYAN_B"
+  [ "$is_danger" -eq 3 ] && kcol="$C_ACC_B"
   local rcol=$(( TUI_W + _TUI_LM_W ))
   local max_t=$(( TUI_W - 10 - ${#key_lbl} ))
   [ "${#text}" -gt "$max_t" ] && text="${text:0:$((max_t - 3))}..."
@@ -1000,9 +1159,9 @@ _f_item() {
   printf -v sp '%*s' "$pad" ""
   _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) "$rcol" "item:${idx}"
   if [ "$idx" -eq "$sel" ]; then
-    _FRAME+="${_TUI_LM}${C_CYAN}│${C_RST}${C_SEL_BG} ${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${text}${sp}${C_RST}\033[${rcol}G${C_CYAN}│${C_RST}"$'\033[K\n'
+    _FRAME+="${_TUI_LM}${C_BORDER}│${C_RST}${C_SEL_BG} ${C_ACC_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${text}${sp}${C_RST}\033[${rcol}G${C_BORDER}│${C_RST}"$'\033[K\n'
   else
-    _FRAME+="${_TUI_LM}${C_CYAN}│${C_RST}   ${kcol}${key_lbl})${C_RST}  ${text}${sp}\033[${rcol}G${C_CYAN}│${C_RST}"$'\033[K\n'
+    _FRAME+="${_TUI_LM}${C_BORDER}│${C_RST}   ${kcol}${key_lbl})${C_RST}  ${text}${sp}\033[${rcol}G${C_BORDER}│${C_RST}"$'\033[K\n'
   fi
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
@@ -1021,7 +1180,7 @@ _f_menu_item() {
   [ "${#dcut}" -gt "$max_d" ] && dcut="${dcut:0:$((max_d - 3))}..."
   _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) "$rcol" "item:${idx}"
   if [ "$idx" -eq "$sel" ]; then
-    _f_gpad "${C_SEL_BG}${C_CYAN_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${tcut}${C_RST}${C_SEL_BG}${tsp}${C_CYAN}${dcut}${C_RST}"
+    _f_gpad "${C_SEL_BG}${C_ACC_B}▸${C_RST}${C_SEL_BG} ${kcol}${key_lbl})${C_RST}${C_SEL_BG}  ${C_WHITE}${C_BOLD}${tcut}${C_RST}${C_SEL_BG}${tsp}${C_ACC}${dcut}${C_RST}"
   else
     _f_gpad "  ${kcol}${key_lbl})${C_RST}  ${C_WHITE}${tcut}${C_RST}${tsp}${C_DIM}${dcut}${C_RST}"
   fi
@@ -1033,11 +1192,11 @@ _f_2col_box() {
   _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) $((half + _TUI_LM_W)) "item:${l_idx}"
   _hit_add "$_FRAME_ROW" $((half + 1 + _TUI_LM_W)) $((TUI_W + _TUI_LM_W)) "item:${r_idx}"
   if [ "$sel" -eq "$l_idx" ]; then
-    l_ptr="${C_CYAN_B}▸${C_RST}"
+    l_ptr="${C_ACC_B}▸${C_RST}"
     l_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${l_txt} ${C_RST}"
   fi
   if [ "$sel" -eq "$r_idx" ]; then
-    r_ptr="${C_CYAN_B}▸${C_RST}"
+    r_ptr="${C_ACC_B}▸${C_RST}"
     r_fmt="${C_SEL_BG}${C_WHITE}${C_BOLD} ${r_txt} ${C_RST}"
   fi
   local pad_len=$(( half - 9 - ${#l_txt} ))
@@ -1053,7 +1212,7 @@ _KEY=""
 _MOUSE_COL=0
 _MOUSE_ROW=0
 if [ "${BASH_VERSINFO[0]:-3}" -ge 4 ]; then
-  _ESC_TIMEOUT="0.03"
+  _ESC_TIMEOUT="0.015"
 else
   _ESC_TIMEOUT="1"
 fi
@@ -1064,6 +1223,8 @@ _read_key() {
     k1="" k2="" k3="" k4=""
     if [ "$_WINCH" -eq 1 ]; then
       _WINCH=0
+      _term_dims
+      _tui_update_margin
       printf '\033[2J\033[H'
       _KEY="RESIZE"
       return 0
@@ -1071,6 +1232,8 @@ _read_key() {
     if ! IFS= read -rsn1 k1 </dev/tty 2>/dev/null; then
       if [ "$_WINCH" -eq 1 ]; then
         _WINCH=0
+        _term_dims
+        _tui_update_margin
         printf '\033[2J\033[H'
         _KEY="RESIZE"
         return 0
@@ -2242,7 +2405,7 @@ FF_AUDIO_VOL=100
 auto_fit_and_run() {
   local t="" src="" pos="" eff_t="" dims="" axis="" val="" val2="" scaled="" play_src="" resolved=""
   local force_static=0 force_chafa=0 play_audio=0 req_fps=0 has_logo_override=0 skip_next=""
-  local run_fx="" run_game="" run_interact=0 run_live=0 live_yt="" live_layer=""
+  local run_fx="" run_game="" run_interact=0
   local clean_display="${FF_CLEAN_DISPLAY:-0}"
   local -a pass_args=()
   local arg=""
@@ -2268,15 +2431,6 @@ auto_fit_and_run() {
       continue
     elif [ "$skip_next" = "duration" ]; then
       FF_VIDEO_DURATION=$(_parse_time_sec "$arg")
-      skip_next=""
-      continue
-    elif [ "$skip_next" = "yt" ]; then
-      live_yt="$arg"
-      run_live=1
-      skip_next=""
-      continue
-    elif [ "$skip_next" = "layer" ]; then
-      live_layer="$arg"
       skip_next=""
       continue
     elif [ "$skip_next" = "fx" ]; then
@@ -2306,11 +2460,6 @@ auto_fit_and_run() {
       --start=*) FF_VIDEO_START=$(_parse_time_sec "${arg#--start=}") ;;
       --duration) skip_next="duration" ;;
       --duration=*) FF_VIDEO_DURATION=$(_parse_time_sec "${arg#--duration=}") ;;
-      --yt)     skip_next="yt" ;;
-      --yt=*)   live_yt="${arg#--yt=}"; run_live=1 ;;
-      --live-mode|--layer) skip_next="layer" ;;
-      --live-mode=*|--layer=*) live_layer="${arg#*=}" ;;
-      --visualizer|--viz) live_layer="3d"; run_live=1 ;;
       --volume|--vol) skip_next="vol" ;;
       --volume=*|--vol=*)
         local _v="${arg#*=}"
@@ -2345,7 +2494,6 @@ auto_fit_and_run() {
       --2048) run_game="2048" ;;
       --flappy) run_game="flappy" ;;
       --life) run_game="life" ;;
-      --live) run_live=1 ;;
       --interact|--sandbox) run_interact=1 ;;
       --logo|--logo-type|--logo-type=*|--logo=*|-l)
         has_logo_override=1
@@ -2356,10 +2504,7 @@ auto_fit_and_run() {
   if [ "$req_fps" -gt 120 ]; then req_fps=120; fi
 
   if [ -t 1 ] && [ -t 0 ]; then
-    if [ "$run_live" -eq 1 ]; then
-      FF_CLEAN_DISPLAY="$clean_display" FF_LIVE_YT_SPEC="$live_yt" FF_LIVE_LAYER="$live_layer" run_ff_live
-      return $?
-    elif [ "$run_interact" -eq 1 ]; then
+    if [ "$run_interact" -eq 1 ]; then
       FF_CLEAN_DISPLAY="$clean_display" run_ff_interact
       return $?
     elif [ -n "$run_game" ]; then
@@ -2391,6 +2536,22 @@ auto_fit_and_run() {
   fi
 
   local -a extra=()
+  if [ -t 1 ] && [ "$has_logo_override" -eq 0 ]; then
+    # Responsive Auto-Layout: adapt logo placement automatically on narrow panes without editing config.jsonc
+    if [ -f "$CONFIG_DIR/.responsive_mode" ]; then
+      local _rcols="${COLUMNS:-}"
+      is_numeric "$_rcols" || _rcols=$(tput cols 2>/dev/null || echo 100)
+      if is_numeric "$_rcols"; then
+        if [ "$_rcols" -lt 46 ]; then
+          extra+=(--logo none)
+          has_logo_override=1
+        elif [ "$_rcols" -lt 68 ] && [ "$pos" != "top" ]; then
+          extra+=(--logo-position top)
+          pos="top"
+        fi
+      fi
+    fi
+  fi
   if [ -t 1 ] && [ "$has_logo_override" -eq 0 ]; then
     if is_image_type "$eff_t" && [ -n "$src" ] && [ -f "$src" ]; then
       # Stream videos of ANY length live at up to 60fps right in the logo area
@@ -2434,7 +2595,7 @@ auto_fit_and_run() {
   fi
 
   if [ -n "$scaled" ] && [ -f "$scaled" ]; then
-    exec fastfetch --logo-type file --logo "$scaled" "${pass_args[@]}"
+    exec fastfetch --logo-type file --logo "$scaled" "${extra[@]}" "${pass_args[@]}"
   fi
   if [ "${#extra[@]}" -gt 0 ]; then
     exec fastfetch "${extra[@]}" "${pass_args[@]}"
@@ -2524,8 +2685,39 @@ manage_display() {
   local sub="${1:-}" val="${2:-}" val2="${3:-}"
   case "$sub" in
     ""|show|status)
+      local _resp="off"
+      [ -f "$CONFIG_DIR/.responsive_mode" ] && _resp="on (<68 top, <46 hide logo)"
       echo "Display settings:"
-      jq_read -r '.display // {} | "  separator: \(.separator // ": ")\n  key color: \(.color.keys // "default")\n  title color: \(.color.title // "default")\n  key width: \(.key.width // "auto")\n  key icons: \(.key.type // "string")\n  percent bars: \(if (.percent.type // 0) == 2 or (.percent.type // 0) == 3 then "on (width " + ((.bar.width // 10) | tostring) + ")" else "off" end)\n  compact: \(.disableLinewrap // false)"' "$CONFIG_FILE" ;;
+      jq_read -r '.display // {} | "  separator: \(.separator // ": ")\n  key color: \(.color.keys // "default")\n  title color: \(.color.title // "default")\n  key width: \(.key.width // "auto")\n  key icons: \(.key.type // "string")\n  percent bars: \(if (.percent.type // 0) == 2 or (.percent.type // 0) == 3 then "on (width " + ((.bar.width // 10) | tostring) + ")" else "off" end)\n  compact: \(.disableLinewrap // false)"' "$CONFIG_FILE"
+      echo "  responsive: $_resp" ;;
+    responsive|auto-layout)
+      case "${val,,}" in
+        on|enable|true|1)
+          mkdir -p "$CONFIG_DIR"
+          printf '1\n' > "$CONFIG_DIR/.responsive_mode"
+          ok "Responsive auto-layout ON (narrow panes <68 cols move logo to top, <46 hide logo)" ;;
+        off|disable|false|0)
+          rm -f "$CONFIG_DIR/.responsive_mode" 2>/dev/null || true
+          ok "Responsive auto-layout OFF" ;;
+        toggle)
+          if [ -f "$CONFIG_DIR/.responsive_mode" ]; then
+            rm -f "$CONFIG_DIR/.responsive_mode" 2>/dev/null || true
+            ok "Responsive auto-layout OFF"
+          else
+            mkdir -p "$CONFIG_DIR"
+            printf '1\n' > "$CONFIG_DIR/.responsive_mode"
+            ok "Responsive auto-layout ON"
+          fi ;;
+        ""|status)
+          if [ -f "$CONFIG_DIR/.responsive_mode" ]; then
+            echo "Responsive auto-layout: ON (<68 cols -> top logo, <46 cols -> hide logo)"
+          else
+            echo "Responsive auto-layout: OFF"
+          fi ;;
+        *)
+          echo "Usage: fastfetch-config display responsive <on|off|toggle|status>"
+          return 1 ;;
+      esac ;;
     separator|sep)
       [ -z "$val" ] && { echo "Usage: fastfetch-config display separator <str|reset>"; return 1; }
       if [ "$val" = "reset" ] || [ "$val" = "auto" ]; then
@@ -2640,9 +2832,10 @@ manage_display() {
       esac ;;
     reset)
       jq_apply 'del(.display)'
+      rm -f "$CONFIG_DIR/.responsive_mode" 2>/dev/null || true
       echo "All display settings reset to default" ;;
     *)
-      echo "Usage: fastfetch-config display <show|separator|color|compact|bars|keywidth|icons|frame|reset> [value]" ;;
+      echo "Usage: fastfetch-config display <show|separator|color|compact|bars|keywidth|icons|frame|responsive|reset> [value]" ;;
   esac
 }
 
@@ -4238,6 +4431,75 @@ apply_color_theme() {
   echo -e "Applied color theme: ${C_BOLD}${theme}${C_RST} $(_hex_swatch "$c1")$(_hex_swatch "$c2")$(_hex_swatch "$c3")$(_hex_swatch "$c4")"
 }
 
+# Smooth 6-stop RGB Gradient Colorizer (named presets or any two colors)
+apply_color_gradient() {
+  local arg1="${1:-list}" arg2="${2:-}"
+  local c_start="" c_end="" gname=""
+  case "${arg1,,}" in
+    ""|list|ls)
+      echo "Available gradient presets (or pass any two hex/named colors: ff color gradient #38bdf8 #f472b6):"
+      local _g="" _a="" _b=""
+      while IFS='|' read -r _g _a _b; do
+        printf "  %-10s %b -> %b  (%s -> %s)\n" "$_g" "$(_hex_swatch "$_a")" "$(_hex_swatch "$_b")" "$_a" "$_b"
+      done << 'GPRESETS'
+cyber|#00f5ff|#ff2a9d
+aurora|#34d399|#818cf8
+ember|#fb923c|#ef4444
+mint|#2dd4bf|#a7f3d0
+vapor|#c084fc|#38bdf8
+gold|#fde047|#f97316
+ocean|#0284c7|#22d3ee
+sunset|#f472b6|#fbbf24
+GPRESETS
+      return 0 ;;
+    cyber)  gname="cyber";  c_start="#00f5ff"; c_end="#ff2a9d" ;;
+    aurora) gname="aurora"; c_start="#34d399"; c_end="#818cf8" ;;
+    ember)  gname="ember";  c_start="#fb923c"; c_end="#ef4444" ;;
+    mint)   gname="mint";   c_start="#2dd4bf"; c_end="#a7f3d0" ;;
+    vapor)  gname="vapor";  c_start="#c084fc"; c_end="#38bdf8" ;;
+    gold)   gname="gold";   c_start="#fde047"; c_end="#f97316" ;;
+    ocean)  gname="ocean";  c_start="#0284c7"; c_end="#22d3ee" ;;
+    sunset) gname="sunset"; c_start="#f472b6"; c_end="#fbbf24" ;;
+    *)
+      if [ -z "$arg2" ]; then
+        warn "Provide a preset (cyber/aurora/ember/mint/vapor/gold/ocean/sunset) or two colors: ff color gradient <c1> <c2>"
+        return 1
+      fi
+      c_start=$(resolve_color "$arg1")
+      c_end=$(resolve_color "$arg2")
+      gname="${c_start}->${c_end}" ;;
+  esac
+  command -v python3 &>/dev/null || { warn "python3 is required for RGB gradient interpolation"; return 1; }
+  local stops=""
+  stops=$(python3 - "$c_start" "$c_end" << 'PYGRAD'
+import sys
+def parse_hex(s):
+    s = s.strip().lstrip("#")
+    if len(s) == 6 and all(c in "0123456789abcdefABCDEF" for c in s):
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    return None
+a = parse_hex(sys.argv[1])
+b = parse_hex(sys.argv[2])
+if not a or not b:
+    sys.exit(1)
+out = []
+for i in range(6):
+    t = i / 5.0
+    r = int(round(a[0] + (b[0] - a[0]) * t))
+    g = int(round(a[1] + (b[1] - a[1]) * t))
+    bl = int(round(a[2] + (b[2] - a[2]) * t))
+    out.append(f"#{r:02x}{g:02x}{bl:02x}")
+print(" ".join(out))
+PYGRAD
+  ) || { warn "Invalid gradient colors (use #RRGGBB or named palette colors)"; return 1; }
+  local s1="" s2="" s3="" s4="" s5="" s6=""
+  read -r s1 s2 s3 s4 s5 s6 <<< "$stops"
+  jq_apply --arg c1 "$s1" --arg c2 "$s2" --arg c3 "$s3" --arg c4 "$s4" --arg c5 "$s5" --arg c6 "$s6" \
+    '.logo.color = {"1":$c1,"2":$c2,"3":$c3,"4":$c4,"5":$c5,"6":$c6} | .display = ((.display // {}) + {color: ((.display.color // {}) + {keys: $c2, title: $c1, separator: $c4})})'
+  _sync_fx_theme_accents "$s1" "$s6" "gradient:${gname}"
+  echo -e "Applied smooth gradient ${C_BOLD}${gname}${C_RST}: $(_hex_swatch "$s1")$(_hex_swatch "$s2")$(_hex_swatch "$s3")$(_hex_swatch "$s4")$(_hex_swatch "$s5")$(_hex_swatch "$s6")"
+}
+
 # WCAG 2.1 Terminal Contrast Auditor & Auto-Fixer
 audit_colors() {
   local fix=0 bg_mode="auto" arg=""
@@ -5587,163 +5849,10 @@ print(f"{t}\t{c}\t{dur}")
 
 # Interactive Audio Choice Modal when a user clicks or selects a YouTube video
 # Sets _YT_MODAL_CHOICE to: "audio" | "muted" | "player" | "apply" | "cancel"
-# Parse VTT/SRT/LRC synced captions or download via yt-dlp into JSON cue list for --live lyrics
-_yt_fetch_captions() {
-  local target="$1" vid_id="${2:-}" out_json="$3"
-  command -v python3 &>/dev/null || return 1
-  local sub_src="" tmp_dir=""
-  # Check if local subtitle file already exists alongside target
-  if [ -f "$target" ]; then
-    local base="${target%.*}"
-    local ext=""
-    for ext in lrc vtt srt en.vtt en.srt; do
-      if [ -s "${base}.${ext}" ]; then
-        sub_src="${base}.${ext}"
-        break
-      fi
-    done
-  fi
-  if [ -z "$sub_src" ] && [ -n "$vid_id" ] && [[ "$vid_id" != file:* ]]; then
-    local cache_json="$CONFIG_DIR/.yt_lyrics_${vid_id}.json"
-    if [ -s "$cache_json" ]; then
-      cp -f "$cache_json" "$out_json" 2>/dev/null && return 0
-    fi
-    local yt_bin=""
-    yt_bin=$(_yt_find_bin 2>/dev/null || true)
-    if [ -n "$yt_bin" ] && _yt_is_ytdlp "$yt_bin"; then
-      tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/ff_subs.XXXXXX")
-      "$yt_bin" --skip-download --no-playlist --no-warnings --write-subs --write-auto-subs \
-        --sub-langs "en.*,en" --sub-format "vtt/srt/best" \
-        -o "$tmp_dir/cap.%(ext)s" "https://www.youtube.com/watch?v=${vid_id}" >/dev/null 2>&1 || true
-      shopt -s nullglob
-      local sf=""
-      for sf in "$tmp_dir"/cap.*; do
-        [ -s "$sf" ] && { sub_src="$sf"; break; }
-      done
-      shopt -u nullglob
-    fi
-  fi
-  [ -n "$sub_src" ] && [ -s "$sub_src" ] || { [ -n "$tmp_dir" ] && rm -rf "$tmp_dir" 2>/dev/null || true; return 1; }
-  python3 -c '
-import html, json, re, sys
-
-src_file, out_file = sys.argv[1], sys.argv[2]
-raw = open(src_file, "r", encoding="utf-8", errors="ignore").read()
-
-def parse_ts(ts):
-    ts = ts.strip().replace(",", ".")
-    parts = ts.split(":")
-    try:
-        if len(parts) == 3:
-            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
-        if len(parts) == 2:
-            return int(parts[0]) * 60 + float(parts[1])
-        return float(parts[0])
-    except Exception:
-        return 0.0
-
-def clean_text(t):
-    t = re.sub(r"<[^>]+>", "", t)
-    t = html.unescape(t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
-
-cues = []
-if src_file.lower().endswith(".lrc"):
-    lrc_re = re.compile(r"\[(\d{1,2}:\d{2}(?:\.\d{1,3})?)\](.*)")
-    rows = []
-    for line in raw.splitlines():
-        m = lrc_re.match(line.strip())
-        if m:
-            txt = clean_text(m.group(2))
-            if txt:
-                rows.append((parse_ts(m.group(1)), txt))
-    for i, (st, txt) in enumerate(rows):
-        en = rows[i + 1][0] if i + 1 < len(rows) else (st + 5.0)
-        cues.append({"start": round(st, 2), "end": round(max(en, st + 0.5), 2), "text": txt})
-else:
-    ts_re = re.compile(r"(\d{1,2}:)?\d{2}:\d{2}[.,]\d{2,3}\s*-->\s*(\d{1,2}:)?\d{2}:\d{2}[.,]\d{2,3}")
-    blocks = re.split(r"\r?\n\r?\n+", raw)
-    last_txt = ""
-    for blk in blocks:
-        lines = [l.strip() for l in blk.splitlines() if l.strip()]
-        t_idx = -1
-        for idx, l in enumerate(lines):
-            if "-->" in l and ts_re.search(l):
-                t_idx = idx
-                break
-        if t_idx < 0:
-            continue
-        tline = lines[t_idx]
-        left, right = tline.split("-->", 1)
-        st = parse_ts(left.split()[0])
-        en = parse_ts(right.strip().split()[0])
-        txt = clean_text(" ".join(lines[t_idx + 1:]))
-        if txt and txt != last_txt:
-            cues.append({"start": round(st, 2), "end": round(max(en, st + 0.5), 2), "text": txt})
-            last_txt = txt
-
-cues.sort(key=lambda c: c["start"])
-with open(out_file, "w", encoding="utf-8") as f:
-    json.dump(cues[:1500], f)
-sys.exit(0 if cues else 1)
-' "$sub_src" "$out_json" 2>/dev/null
-  local rc=$?
-  [ -n "$tmp_dir" ] && rm -rf "$tmp_dir" 2>/dev/null || true
-  if [ "$rc" -eq 0 ] && [ -n "$vid_id" ] && [[ "$vid_id" != file:* ]]; then
-    mkdir -p "$CONFIG_DIR"
-    cp -f "$out_json" "$CONFIG_DIR/.yt_lyrics_${vid_id}.json" 2>/dev/null || true
-  fi
-  return "$rc"
-}
-
-# Resolve --yt "<query-or-url>" into media file + metadata + synced lyrics for --live
-_yt_resolve_for_live() {
-  local spec="$1"
-  local vid_id="" vid_title="" vid_chan="" vid_dur="" url="" local_media=""
-  if [ -f "$(_expand_path "$spec")" ]; then
-    local_media=$(_expand_path "$spec")
-    vid_title=$(basename "$local_media")
-    vid_title="${vid_title%.*}"
-    vid_chan="Local Media"
-  elif [[ "$spec" =~ ^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/ ]] || [[ "$spec" =~ ^(www\.|m\.)?(youtube\.com|youtu\.be)/ ]] || [[ "$spec" =~ ^[A-Za-z0-9_-]{11}$ ]]; then
-    url="$spec"
-    [[ "$url" =~ ^[A-Za-z0-9_-]{11}$ ]] && url="https://www.youtube.com/watch?v=$url"
-    [[ "$url" != http* ]] && url="https://$url"
-    local fm=""
-    if fm=$(_yt_fast_meta "$url" 2>/dev/null); then
-      IFS=$'\t' read -r vid_id vid_title vid_chan vid_dur <<< "$fm"
-    fi
-  else
-    local hit=""
-    hit=$(_yt_fast_search "$spec" 1 2>/dev/null | head -n 1 || true)
-    if [ -n "$hit" ]; then
-      local _u="" _ds="" _sec="" _vc=""
-      IFS=$'\t' read -r vid_id vid_title vid_chan _u _ds _sec _vc <<< "$hit"
-      vid_dur=$(_yt_fmt_dur "$_ds" "$_sec")
-      url="https://www.youtube.com/watch?v=${vid_id}"
-    fi
-  fi
-
-  if [ -z "$local_media" ] && [ -n "$vid_id" ]; then
-    local_media=$(_yt_index_lookup "$vid_id" 2>/dev/null || true)
-  fi
-  if [ -z "$local_media" ] && [ -n "$url" ]; then
-    set_youtube_logo "$url" --id "$vid_id" --title "$vid_title" --channel "$vid_chan" --duration "$vid_dur" >/dev/null 2>&1 || true
-    [ -n "$vid_id" ] && local_media=$(_yt_index_lookup "$vid_id" 2>/dev/null || true)
-    if [ -z "$local_media" ]; then
-      local cur_l=""
-      cur_l=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-      [ -n "$cur_l" ] && [ -f "$cur_l" ] && local_media="$cur_l"
-    fi
-  fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$local_media" "$vid_id" "$vid_title" "$vid_chan" "$vid_dur"
-}
-
 _YT_MODAL_CHOICE="cancel"
 _tui_yt_audio_modal() {
   local vid_id="$1" vid_title="$2" vid_chan="$3" vid_dur="$4" vid_views="$5" is_cached="$6"
-  local sel=0 count=8
+  local sel=0 count=6
   _YT_MODAL_CHOICE="cancel"
   printf '\033[2J\033[H'
   while true; do
@@ -5755,7 +5864,7 @@ _tui_yt_audio_modal() {
     [ "$mw" -lt 54 ] && mw=54
     local inner=$(( mw - 2 ))
     local bar_d="" bar_s=""
-    bar_d=$(_dyn_bar "═" "$inner")
+    bar_d=$(_dyn_bar "─" "$inner")
     bar_s=$(_dyn_bar "─" "$inner")
 
     local t1="$vid_title" t2=""
@@ -5774,21 +5883,19 @@ _tui_yt_audio_modal() {
 
     _frame_begin
     _frame_add ""
-    _frame_add "${C_CYAN_B}╔${bar_d}╗${C_RST}"
-    _f_dyn_center "$mw" "${C_CYAN_B}${C_BOLD}YouTube-to-Fetch Playback & Live Engine Routing${C_RST}"
-    _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+    _frame_add "${C_CYAN_B}╭${bar_d}╮${C_RST}"
+    _f_dyn_center "$mw" "${C_CYAN_B}${C_BOLD}YouTube Video Logo & Playback${C_RST}"
+    _frame_add "${C_CYAN_B}├${bar_s}┤${C_RST}"
     _f_dyn_row "$mw" "  ${C_WHITE}${C_BOLD}${t1}${C_RST}"
     [ -n "$t2" ] && _f_dyn_row "$mw" "  ${C_WHITE}${C_BOLD}${t2}${C_RST}"
     _f_dyn_row "$mw" "  ${C_DIM}${meta_str}${C_RST}"
     _f_dyn_row "$mw" "  ${C_DIM}Status:${C_RST} ${cache_lbl}"
-    _frame_add "${C_CYAN_B}╠${bar_s}╣${C_RST}"
+    _frame_add "${C_CYAN_B}├${bar_s}┤${C_RST}"
     _f_dyn_row "$mw" "  ${C_YELLOW_B}${C_BOLD}Choose launch mode:${C_RST}"
     _f_dyn_row "$mw" ""
 
     local -a opts=(
       "Y|Video + Audio Loop (logo viewport + synced sound)|$C_GREEN_B"
-      "L|Live Audio + 3D FX Visualizer (FFT spectrum + telemetry + lyrics)|$C_MAGENTA_B"
-      "W|Live Video + Lyrics Dashboard (--live compositor + audio)|$C_CYAN_B"
       "N|Video Only / Muted (logo + OS title)|$C_CYAN_B"
       "P|Player Mode (hide all info + play video w/ Audio)|$C_GREEN_B"
       "S|Apply Only (set logo & OS title, run 'ff' later)|$C_YELLOW_B"
@@ -5807,8 +5914,8 @@ _tui_yt_audio_modal() {
       fi
     done
     _f_dyn_row "$mw" ""
-    _frame_add "${C_CYAN_B}╚${bar_d}╝${C_RST}"
-    _frame_add "  ${C_DIM}[Y] Video+Audio  [L] Live 3D FFT  [W] Live Video  [N] Muted  [P] Player  [S] Apply  [T] Thumb  [Esc] Back${C_RST}"
+    _frame_add "${C_CYAN_B}╰${bar_d}╯${C_RST}"
+    _frame_add "  ${C_DIM}[Y] Video+Audio  [N] Muted  [P] Player  [S] Apply  [T] Thumb+Theme  [Esc] Back${C_RST}"
     _frame_flush
 
     _read_key
@@ -5828,24 +5935,20 @@ _tui_yt_audio_modal() {
       MOUSE_RIGHT|ESC|q|Q|0) _YT_MODAL_CHOICE="cancel"; return 0 ;;
       ENTER|SPACE) pick="$sel" ;;
       y|Y|1) pick="0" ;;
-      l|L|2) pick="1" ;;
-      w|W|3) pick="2" ;;
-      n|N|4) pick="3" ;;
-      p|P|5) pick="4" ;;
-      s|S|6) pick="5" ;;
-      t|T|7) pick="6" ;;
+      n|N|2) pick="1" ;;
+      p|P|3) pick="2" ;;
+      s|S|4) pick="3" ;;
+      t|T|5) pick="4" ;;
       *) continue ;;
     esac
 
     case "$pick" in
       0) _YT_MODAL_CHOICE="audio";     return 0 ;;
-      1) _YT_MODAL_CHOICE="live_viz";  return 0 ;;
-      2) _YT_MODAL_CHOICE="live_vid";  return 0 ;;
-      3) _YT_MODAL_CHOICE="muted";     return 0 ;;
-      4) _YT_MODAL_CHOICE="player";    return 0 ;;
-      5) _YT_MODAL_CHOICE="apply";     return 0 ;;
-      6) _yt_preview_thumbnail "$vid_id" "$vid_title"; [[ "$vid_id" != file:* ]] && sync_theme "yt:${vid_id}" >/dev/null 2>&1 || true; printf '\033[2J\033[H' ;;
-      7) _YT_MODAL_CHOICE="cancel";    return 0 ;;
+      1) _YT_MODAL_CHOICE="muted";     return 0 ;;
+      2) _YT_MODAL_CHOICE="player";    return 0 ;;
+      3) _YT_MODAL_CHOICE="apply";     return 0 ;;
+      4) _yt_preview_thumbnail "$vid_id" "$vid_title"; [[ "$vid_id" != file:* ]] && sync_theme "yt:${vid_id}" >/dev/null 2>&1 || true; printf '\033[2J\033[H' ;;
+      5) _YT_MODAL_CHOICE="cancel";    return 0 ;;
     esac
   done
 }
@@ -6535,36 +6638,6 @@ tui_youtube_search() {
         _YT_MODAL_CHOICE="audio"
       fi
 
-      if [ "$_YT_MODAL_CHOICE" = "live_viz" ] || [ "$_YT_MODAL_CHOICE" = "live_vid" ]; then
-        local lv_layer="3d"
-        [ "$_YT_MODAL_CHOICE" = "live_vid" ] && lv_layer="video"
-        _alt_leave; _cursor_show
-        local prev_int=""
-        prev_int=$(trap -p INT 2>/dev/null || true)
-        trap ':' INT
-        if [[ "$pid" == file:* ]]; then
-          FF_LIVE_MEDIA="$LOGOS_DIR/${pid#file:}" FF_LIVE_TITLE="$ptitle" FF_LIVE_CHAN="$pchan" FF_LIVE_DUR="$pdur" FF_LIVE_LAYER="$lv_layer" \
-            run_ff_live || true
-        else
-          local lv_dest=""
-          lv_dest=$(_yt_index_lookup "$pid" 2>/dev/null || true)
-          if [ -z "$lv_dest" ] || [ ! -s "$lv_dest" ]; then
-            set_youtube_logo "https://www.youtube.com/watch?v=${pid}" --id "$pid" --title "$ptitle" --channel "$pchan" --duration "$pdur" || true
-            lv_dest=$(_yt_index_lookup "$pid" 2>/dev/null || true)
-          fi
-          FF_LIVE_MEDIA="$lv_dest" FF_LIVE_YT_ID="$pid" FF_LIVE_TITLE="$ptitle" FF_LIVE_CHAN="$pchan" FF_LIVE_DUR="$pdur" FF_LIVE_LAYER="$lv_layer" \
-            run_ff_live || true
-        fi
-        if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
-        if [ "$own_alt" -eq 1 ]; then
-          return 0
-        else
-          yt_cached[$pick_idx]="1"
-          _alt_enter; printf '\033[2J\033[H'
-        fi
-        continue
-      fi
-
       local -a yt_args=()
       if [[ "$pid" == file:* ]]; then
         local local_f="$LOGOS_DIR/${pid#file:}"
@@ -6870,15 +6943,13 @@ set_youtube_logo() {
 
   local url="" play_audio=0 auto_play=0 force_dl=0 req_fps="" player_mode=0
   local pre_id="" pre_title="" pre_chan="" pre_dur="" opt_browser="" opt_cookie_file=""
-  local want_live=0 want_viz=0 trim_start="" trim_dur=""
+  local trim_start="" trim_dur=""
   local arg=""
   while [ $# -gt 0 ]; do
     arg="$1"; shift
     case "$arg" in
       --audio) play_audio=1; auto_play=1 ;;
       --play)  auto_play=1 ;;
-      --live)  want_live=1 ;;
-      --visualizer|--viz) want_live=1; want_viz=1 ;;
       --start)   [ $# -gt 0 ] && { trim_start=$(_parse_time_sec "$1"); shift; } ;;
       --start=*) trim_start=$(_parse_time_sec "${arg#--start=}") ;;
       --trim)    [ $# -gt 0 ] && { trim_dur=$(_parse_time_sec "$1"); shift; } ;;
@@ -6892,7 +6963,7 @@ set_youtube_logo() {
       --channel)  [ $# -gt 0 ] && { pre_chan="$1"; shift; } ;;
       --duration)
         if [ $# -gt 0 ]; then
-          if [ "$want_live" -eq 1 ]; then trim_dur=$(_parse_time_sec "$1"); else pre_dur="$1"; fi
+          pre_dur="$1"
           shift
         fi ;;
       --duration=*) trim_dur=$(_parse_time_sec "${arg#--duration=}") ;;
@@ -6908,15 +6979,8 @@ set_youtube_logo() {
   if [ -n "$trim_start" ]; then FF_VIDEO_START="$trim_start"; fi
   if [ -n "$trim_dur" ]; then FF_VIDEO_DURATION="$trim_dur"; fi
 
-  if [ "$want_live" -eq 1 ] && [ -n "$url" ]; then
-    local lmode="video"
-    [ "$want_viz" -eq 1 ] && lmode="3d"
-    run_ff_live --yt "$url" --layer "$lmode" --start "${FF_VIDEO_START:-0}" --duration "${FF_VIDEO_DURATION:-0}"
-    return $?
-  fi
-
   if [ -z "$url" ]; then
-    echo "Usage: ff youtube <url> [--audio] [--play] [--live] [--visualizer] [--start SEC] [--duration SEC] [--player] [--fps N] [-f]"
+    echo "Usage: ff youtube <url> [--audio] [--play] [--start SEC] [--duration SEC] [--player] [--fps N] [-f]"
     echo "       ff youtube search [query]"
     return 1
   fi
@@ -7137,6 +7201,336 @@ apply_preset() {
   else
     jq_apply --argjson m "$mods" '.modules = $m'
     echo "Applied '$name' preset ($count modules, backup saved)"
+  fi
+}
+
+# ── Curated Cohesive Style Recipes (`ff style <name|list>`) ──
+apply_style_recipe() {
+  local name="${1:-list}"
+  case "${name,,}" in
+    ""|list|ls)
+      echo -e "${C_ACC_B}${C_BOLD}Curated Style Recipes${C_RST} (one-command theme + layout + frame + bars):"
+      echo "  minimal-mac    Sleek macOS minimal layout, soft slate palette, clean spacing"
+      echo "  cyberpunk      Synthwave neon gradient, sharp frame, pill bars, dev modules"
+      echo "  nordic         Nord ice palette, rounded frame, slim line bars, laptop modules"
+      echo "  retro-crt      Phosphor Matrix green, double border, block bars, neofetch layout"
+      echo "  clean-dev      Tokyo Night palette, aligned 12-col keys, slim bars, dev modules"
+      echo "  ultra-minimal  Pfetch 6-line ultra-fast layout, Catppuccin palette, minimal frame"
+      echo "  tokyo-glass    Rose-Pine pastel glass look, dots bars, icon-only keys, compact-nerd"
+      return 0 ;;
+    minimal-mac|cyberpunk|nordic|retro-crt|clean-dev|ultra-minimal|tokyo-glass) ;;
+    *)
+      warn "Unknown style recipe: '$name'"
+      echo "Available: minimal-mac, cyberpunk, nordic, retro-crt, clean-dev, ultra-minimal, tokyo-glass"
+      return 1 ;;
+  esac
+
+  _push_undo_snapshot
+  _SKIP_UNDO=1
+  case "${name,,}" in
+    minimal-mac)
+      apply_preset minimal >/dev/null 2>&1 || true
+      apply_color_gradient "#94a3b8" "#e2e8f0" >/dev/null 2>&1 || true
+      manage_display frame minimal >/dev/null 2>&1 || true
+      manage_display bars off >/dev/null 2>&1 || true
+      manage_display icons ascii >/dev/null 2>&1 || true
+      manage_display separator " · " >/dev/null 2>&1 || true ;;
+    cyberpunk)
+      apply_preset dev >/dev/null 2>&1 || true
+      apply_color_gradient cyber >/dev/null 2>&1 || true
+      manage_display frame sharp >/dev/null 2>&1 || true
+      manage_display bars pill >/dev/null 2>&1 || true
+      manage_display icons nerd >/dev/null 2>&1 || true ;;
+    nordic)
+      apply_preset laptop >/dev/null 2>&1 || true
+      apply_color_theme nord >/dev/null 2>&1 || true
+      manage_display color "#88c0d0" "#81a1c1" >/dev/null 2>&1 || true
+      manage_display frame rounded >/dev/null 2>&1 || true
+      manage_display bars line >/dev/null 2>&1 || true
+      manage_display icons nerd >/dev/null 2>&1 || true ;;
+    retro-crt)
+      apply_preset neofetch >/dev/null 2>&1 || true
+      apply_color_theme matrix >/dev/null 2>&1 || true
+      manage_display color "#00ff41" "#00ff9c" >/dev/null 2>&1 || true
+      manage_display frame double >/dev/null 2>&1 || true
+      manage_display bars blocks >/dev/null 2>&1 || true
+      manage_display icons ascii >/dev/null 2>&1 || true ;;
+    clean-dev)
+      apply_preset dev >/dev/null 2>&1 || true
+      apply_color_theme tokyonight >/dev/null 2>&1 || true
+      manage_display color "#7aa2f7" "#bb9af7" >/dev/null 2>&1 || true
+      manage_display frame rounded >/dev/null 2>&1 || true
+      manage_display keywidth 12 >/dev/null 2>&1 || true
+      manage_display bars line >/dev/null 2>&1 || true
+      manage_display icons ascii >/dev/null 2>&1 || true ;;
+    ultra-minimal)
+      apply_preset pfetch >/dev/null 2>&1 || true
+      apply_color_theme catppuccin >/dev/null 2>&1 || true
+      manage_display color "#b4befe" "#cba6f7" >/dev/null 2>&1 || true
+      manage_display frame minimal >/dev/null 2>&1 || true
+      manage_display bars off >/dev/null 2>&1 || true
+      manage_display icons ascii >/dev/null 2>&1 || true ;;
+    tokyo-glass)
+      apply_preset compact-nerd >/dev/null 2>&1 || true
+      apply_color_theme rosepine >/dev/null 2>&1 || true
+      manage_display color "#ebbcba" "#c4a7e7" >/dev/null 2>&1 || true
+      manage_display frame rounded >/dev/null 2>&1 || true
+      manage_display bars dots >/dev/null 2>&1 || true
+      manage_display icons icon-only >/dev/null 2>&1 || true ;;
+  esac
+  _SKIP_UNDO=0
+  ok "Applied curated style recipe: ${C_BOLD}${name,,}${C_RST} (single undo step saved - run 'ff' to see it)"
+}
+
+# ── Image-to-ASCII / Unicode Portable Logo Converter ─────────
+convert_logo_ascii() {
+  local src="${1:-}" width="${2:-34}" style="${3:-blocks}"
+  [ -n "$src" ] || { echo "Usage: fastfetch-config logo ascii <image-path> [width=34] [blocks|braille|ascii]"; return 1; }
+  src=$(_expand_path "$src")
+  if [ ! -f "$src" ]; then
+    local resolved=""
+    if resolved=$(_resolve_logo_file "$src" 1 2>/dev/null); then
+      src="$resolved"
+    else
+      warn "Image file not found: $src"
+      return 1
+    fi
+  fi
+  is_numeric "$width" || width=34
+  [ "$width" -lt 10 ] && width=10
+  [ "$width" -gt 72 ] && width=72
+  style="${style,,}"
+  case "$style" in
+    blocks|half|block) style="blocks" ;;
+    braille|dots)      style="braille" ;;
+    ascii|text)        style="ascii" ;;
+    *) style="blocks" ;;
+  esac
+
+  mkdir -p "$LOGOS_DIR"
+  local base="${src##*/}"
+  base="${base%.*}"
+  local slug=""
+  slug=$(_safe_slug "$base" 2>/dev/null || echo "custom")
+  local out_file="$LOGOS_DIR/${slug}-${style}.txt"
+
+  if command -v chafa &>/dev/null; then
+    local sym="half"
+    [ "$style" = "braille" ] && sym="braille"
+    [ "$style" = "ascii" ] && sym="ascii"
+    local height=$(( width / 2 ))
+    [ "$height" -lt 8 ] && height=8
+    if chafa --format=symbols --symbols="$sym" --size="${width}x${height}" "$src" > "$out_file" 2>/dev/null && [ -s "$out_file" ]; then
+      jq_apply --arg p "$out_file" '.logo.type = "file" | .logo.source = $p | del(.logo.width, .logo.height, .logo.preserveAspectRatio)'
+      ok "Converted image -> $out_file (${width}w, $style via chafa) and activated"
+      return 0
+    fi
+  fi
+
+  command -v python3 &>/dev/null || { warn "Install 'chafa' or 'python3' to convert images to ASCII/Unicode logos"; return 1; }
+  if python3 - "$src" "$out_file" "$width" "$style" << 'PYASCII'
+import os, struct, subprocess, sys, zlib
+
+src, dst, target_w, style = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+
+def load_rgb_pil(path):
+    from PIL import Image
+    im = Image.open(path).convert("RGB")
+    return im.size[0], im.size[1], im.tobytes()
+
+def load_rgb_png_stdlib(path):
+    raw = open(path, "rb").read()
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    pos = 8
+    w = h = bd = ct = 0
+    idat = bytearray()
+    while pos + 8 <= len(raw):
+        ln, typ = struct.unpack(">I4s", raw[pos:pos+8])
+        chunk = raw[pos+8:pos+8+ln]
+        pos += 12 + ln
+        if typ == b"IHDR":
+            w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b"IDAT":
+            idat.extend(chunk)
+        elif typ == b"IEND":
+            break
+    if bd != 8 or ct not in (2, 6) or w <= 0 or h <= 0:
+        return None
+    bpp = 3 if ct == 2 else 4
+    data = zlib.decompress(bytes(idat))
+    stride = w * bpp
+    recon = bytearray(h * stride)
+    di = 0
+    for y in range(h):
+        ftype = data[di]; di += 1
+        row_off = y * stride
+        for x in range(stride):
+            v = data[di]; di += 1
+            a = recon[row_off + x - bpp] if x >= bpp else 0
+            b = recon[row_off - stride + x] if y > 0 else 0
+            c = recon[row_off - stride + x - bpp] if (y > 0 and x >= bpp) else 0
+            if ftype == 1: v = (v + a) & 255
+            elif ftype == 2: v = (v + b) & 255
+            elif ftype == 3: v = (v + ((a + b) >> 1)) & 255
+            elif ftype == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                v = (v + pr) & 255
+            recon[row_off + x] = v
+    if bpp == 3:
+        return w, h, bytes(recon)
+    rgb = bytearray(w * h * 3)
+    oi = 0
+    for i in range(0, len(recon), 4):
+        rgb[oi:oi+3] = recon[i:i+3]
+        oi += 3
+    return w, h, bytes(rgb)
+
+def load_rgb_ffmpeg(path, out_w, out_h):
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "quiet", "-i", path, "-frames:v", "1",
+           "-vf", f"scale={out_w}:{out_h}:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
+    out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=8)
+    if len(out) == out_w * out_h * 3:
+        return out_w, out_h, out
+    return None
+
+img = None
+try:
+    img = load_rgb_pil(src)
+except Exception:
+    pass
+if img is None:
+    try:
+        img = load_rgb_png_stdlib(src)
+    except Exception:
+        pass
+
+if img is None:
+    est_h = max(8, target_w)
+    try:
+        img = load_rgb_ffmpeg(src, target_w, est_h)
+    except Exception:
+        pass
+
+if img is None:
+    sys.stderr.write("Unable to decode image (install chafa, Pillow, or ffmpeg)\n")
+    sys.exit(1)
+
+sw, sh, buf = img
+aspect = sh / max(1.0, float(sw))
+if style == "blocks":
+    pw = target_w
+    ph = max(4, int(round(pw * aspect)))
+    if ph % 2 == 1: ph += 1
+elif style == "braille":
+    pw = target_w * 2
+    ph = max(8, int(round(target_w * aspect * 2.0)))
+    ph = ((ph + 3) // 4) * 4
+else:
+    pw = target_w
+    ph = max(6, int(round(pw * aspect * 0.52)))
+
+def sample(x, y):
+    sx = min(sw - 1, int(x * sw / pw))
+    sy = min(sh - 1, int(y * sh / ph))
+    idx = (sy * sw + sx) * 3
+    return buf[idx], buf[idx+1], buf[idx+2]
+
+lines = []
+if style == "blocks":
+    for y in range(0, ph, 2):
+        row = []
+        for x in range(pw):
+            r1, g1, b1 = sample(x, y)
+            r2, g2, b2 = sample(x, min(ph - 1, y + 1))
+            row.append(f"\033[38;2;{r1};{g1};{b1};48;2;{r2};{g2};{b2}m▀")
+        lines.append("".join(row) + "\033[0m")
+elif style == "braille":
+    dot_bits = ((0, 0, 0x01), (0, 1, 0x02), (0, 2, 0x04), (1, 0, 0x08),
+                (1, 1, 0x10), (1, 2, 0x20), (0, 3, 0x40), (1, 3, 0x80))
+    for y in range(0, ph, 4):
+        row = []
+        for x in range(0, pw, 2):
+            mask = 0
+            ar = ag = ab = cnt = 0
+            for dx, dy, bit in dot_bits:
+                r, g, b = sample(min(pw - 1, x + dx), min(ph - 1, y + dy))
+                lum = 0.299 * r + 0.587 * g + 0.114 * b
+                if lum > 58:
+                    mask |= bit
+                    ar += r; ag += g; ab += b; cnt += 1
+            ch = chr(0x2800 + mask)
+            if cnt > 0:
+                row.append(f"\033[38;2;{ar//cnt};{ag//cnt};{ab//cnt}m{ch}")
+            else:
+                row.append(" ")
+        lines.append("".join(row) + "\033[0m")
+else:
+    ramp = " .:-=+*#%@"
+    for y in range(ph):
+        row = []
+        for x in range(pw):
+            r, g, b = sample(x, y)
+            lum = int(0.299 * r + 0.587 * g + 0.114 * b)
+            ch = ramp[min(len(ramp) - 1, lum * len(ramp) // 256)]
+            row.append(f"\033[38;2;{r};{g};{b}m{ch}")
+        lines.append("".join(row) + "\033[0m")
+
+with open(dst, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+PYASCII
+  then
+    jq_apply --arg p "$out_file" '.logo.type = "file" | .logo.source = $p | del(.logo.width, .logo.height, .logo.preserveAspectRatio)'
+    ok "Converted image -> $out_file (${width}w, $style) and activated"
+    return 0
+  fi
+  return 1
+}
+
+# ── Smart Remote Logo Fetcher (`ff logo fetch <url|gh:user> [--ascii]`) ──
+fetch_remote_logo() {
+  local spec="${1:-}" opt="${2:-}"
+  [ -n "$spec" ] || { echo "Usage: fastfetch-config logo fetch <url|gh:username> [--ascii]"; return 1; }
+  local url="" slug="remote" ext="png"
+  if [[ "$spec" == gh:* ]] || [[ "$spec" == github:* ]]; then
+    local user="${spec#*:}"
+    user=$(_safe_slug "$user" 2>/dev/null || true)
+    [ -n "$user" ] || { warn "Invalid GitHub username"; return 1; }
+    url="https://github.com/${user}.png?size=256"
+    slug="gh-${user}"
+    ext="png"
+  elif [[ "$spec" =~ ^https?:// ]]; then
+    url="$spec"
+    local bn="${spec%%\?*}"
+    bn="${bn##*/}"
+    local cand_ext="${bn##*.}"
+    case "${cand_ext,,}" in
+      png|jpg|jpeg|webp|gif|txt) ext="${cand_ext,,}" ;;
+    esac
+    slug=$(_safe_slug "${bn%.*}" 2>/dev/null || echo "remote-logo")
+  else
+    warn "Provide an http(s):// image URL or gh:<username>"
+    return 1
+  fi
+
+  mkdir -p "$LOGOS_DIR"
+  local dest="$LOGOS_DIR/${slug}.${ext}"
+  info "Fetching logo from $url ..."
+  if command -v curl &>/dev/null; then
+    curl -fsSL --max-time 20 -o "$dest" "$url" || { rm -f "$dest"; warn "Download failed: $url"; return 1; }
+  elif command -v wget &>/dev/null; then
+    wget -qO "$dest" "$url" || { rm -f "$dest"; warn "Download failed: $url"; return 1; }
+  else
+    warn "curl or wget is required to fetch remote logos"
+    return 1
+  fi
+  [ -s "$dest" ] || { rm -f "$dest"; warn "Downloaded file was empty"; return 1; }
+  if [ "$opt" = "--ascii" ] || [ "$opt" = "ascii" ]; then
+    convert_logo_ascii "$dest" 34 blocks
+  else
+    set_logo "$dest"
   fi
 }
 
@@ -9333,12 +9727,14 @@ diff_config() {
 
 # ── Quick stats ────────────────────────────────────────────────
 show_stats() {
-  echo -e "${C_BOLD}System info:${C_RST}"
+  echo -e "${C_BORDER}╭────────────────────────────────────────────────────────╮${C_RST}"
+  echo -e "${C_BORDER}│${C_RST}  ${C_ACC_B}${C_BOLD}System & Config Overview${C_RST}                              ${C_BORDER}│${C_RST}"
+  echo -e "${C_BORDER}╰────────────────────────────────────────────────────────╯${C_RST}"
   if command -v fastfetch &>/dev/null; then
     fastfetch --logo-type none --pipe 2>/dev/null | head -12 || echo "  (fastfetch unavailable)"
   fi
   echo
-  echo -e "${C_BOLD}Config:${C_RST}"
+  echo -e "${C_ACC_B}${C_BOLD}Config Summary:${C_RST}"
   _print_config_summary
 }
 
@@ -10446,9 +10842,9 @@ manage_autostart() {
         ok "Shell autostart is ENABLED in $rc_file"
       else
         info "Shell autostart is OFF ($rc_file)"
-        echo "  Enable with: ff autostart on   (or: ff autostart live)"
+        echo "  Enable with: ff autostart on"
       fi ;;
-    on|enable|live)
+    on|enable)
       local rc_target=""
       [ -L "$rc_file" ] && rc_target=$(readlink -f "$rc_file" 2>/dev/null || readlink "$rc_file" 2>/dev/null || echo "")
       if [[ "$rc_target" == /nix/store/* ]] || { { [ -e "$rc_file" ] || [ -L "$rc_file" ]; } && [ ! -w "$rc_file" ]; }; then
@@ -10470,7 +10866,6 @@ manage_autostart() {
         ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
       fi
       local ff_cmd="ff"
-      [ "$sub" = "live" ] && ff_cmd="ff --live"
       {
         echo ""
         echo "$mark_start"
@@ -10502,7 +10897,7 @@ manage_autostart() {
       ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
       ok "Removed autostart block from $rc_file" ;;
     *)
-      echo "Usage: fastfetch-config autostart <status|on|live|off>"
+      echo "Usage: fastfetch-config autostart <status|on|off>"
       return 1 ;;
   esac
 }
@@ -10534,6 +10929,549 @@ run_watch_mode() {
   _cursor_show
   _alt_leave
   if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
+}
+
+# ── Instant Spec Card (`ff card` / `ff flex`) ──────────────────
+show_spec_card() {
+  command -v python3 &>/dev/null || { show_stats; return 0; }
+  local cfg_raw=""
+  cfg_raw=$(strip_jsonc "$CONFIG_FILE" 2>/dev/null || cat "$CONFIG_FILE" 2>/dev/null || echo "{}")
+  FF_CARD_CFG="$cfg_raw" FF_CARD_ACC="$TUI_ACCENT_NAME" FF_CARD_VER="$VERSION" python3 - << 'PYCARD'
+import getpass, json, os, platform, shutil, socket, subprocess, sys, time
+
+acc_map = {
+    "cyan":     ((56, 189, 248), (125, 242, 255)),
+    "lavender": ((140, 132, 224), (196, 167, 255)),
+    "emerald":  ((52, 184, 138), (80, 250, 165)),
+    "amber":    ((226, 158, 64), (255, 208, 112)),
+    "rose":     ((226, 104, 136), (255, 122, 162)),
+    "mono":     ((130, 138, 152), (235, 240, 248)),
+}
+acc = os.environ.get("FF_CARD_ACC", "cyan")
+c_bdr, c_hi = acc_map.get(acc, acc_map["cyan"])
+BDR = f"\033[38;2;{c_bdr[0]};{c_bdr[1]};{c_bdr[2]}m"
+HI  = f"\033[1;38;2;{c_hi[0]};{c_hi[1]};{c_hi[2]}m"
+DIM = "\033[38;2;120;130;148m"
+WHT = "\033[1;97m"
+RST = "\033[0m"
+
+def bar(pct, w=18):
+    pct = max(0.0, min(100.0, float(pct)))
+    fill = int(round(pct / 100.0 * w))
+    if pct >= 85:
+        rgb = (248, 113, 113)
+    elif pct >= 65:
+        rgb = (251, 191, 36)
+    else:
+        rgb = c_hi
+    return f"\033[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m{'━' * fill}\033[38;2;54;60;74m{'─' * (w - fill)}{RST}"
+
+def strip_ansi(s):
+    out = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "\033" and i + 1 < n and s[i + 1] == "[":
+            i += 2
+            while i < n and not ("@" <= s[i] <= "~"):
+                i += 1
+            i += 1
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
+
+# Fast /proc metrics (zero artificial delay)
+def read_cpu_pct():
+    try:
+        def snap():
+            with open("/proc/stat") as f:
+                p = f.readline().split()
+            vals = [int(x) for x in p[1:9]]
+            idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+            return idle, sum(vals)
+        i1, t1 = snap()
+        time.sleep(0.04)
+        i2, t2 = snap()
+        dt = max(1, t2 - t1)
+        return max(0.0, min(100.0, (1.0 - (i2 - i1) / dt) * 100.0))
+    except Exception:
+        return 0.0
+
+def read_mem():
+    info = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 2:
+                    info[p[0].rstrip(":")] = int(p[1])
+    except Exception:
+        pass
+    tot = info.get("MemTotal", 0)
+    avail = info.get("MemAvailable", info.get("MemFree", 0))
+    used = max(0, tot - avail)
+    gb = 1024.0 * 1024.0
+    return used / gb, tot / gb, (used / tot * 100.0) if tot > 0 else 0.0
+
+def read_os():
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except Exception:
+        pass
+    return f"{platform.system()} {platform.release()}"
+
+def read_uptime():
+    try:
+        sec = int(float(open("/proc/uptime").read().split()[0]))
+        d, rem = divmod(sec, 86400)
+        h, rem = divmod(rem, 3600)
+        m, _ = divmod(rem, 60)
+        parts = []
+        if d: parts.append(f"{d}d")
+        if h: parts.append(f"{h}h")
+        parts.append(f"{m}m")
+        return " ".join(parts)
+    except Exception:
+        return "n/a"
+
+def read_battery():
+    base = "/sys/class/power_supply"
+    if os.path.isdir(base):
+        for d in sorted(os.listdir(base)):
+            if d.startswith("BAT"):
+                cp = os.path.join(base, d, "capacity")
+                sp = os.path.join(base, d, "status")
+                if os.path.isfile(cp):
+                    try:
+                        return int(open(cp).read().strip()), (open(sp).read().strip() if os.path.isfile(sp) else "")
+                    except Exception:
+                        pass
+    return None, ""
+
+def read_top3():
+    try:
+        out = subprocess.check_output(
+            ["ps", "-eo", "pcpu,pmem,comm", "--sort=-pcpu"],
+            stderr=subprocess.DEVNULL, timeout=0.6
+        ).decode("utf-8", errors="ignore").splitlines()
+        res = []
+        for ln in out[1:4]:
+            p = ln.split(None, 2)
+            if len(p) == 3:
+                res.append((p[0], p[1], p[2][:18]))
+        return res
+    except Exception:
+        return []
+
+cpu_p = read_cpu_pct()
+mem_u, mem_t, mem_p = read_mem()
+try:
+    stv = os.statvfs("/")
+    dk_t = (stv.f_blocks * stv.f_frsize) / (1024.0 ** 3)
+    dk_u = ((stv.f_blocks - stv.f_bfree) * stv.f_frsize) / (1024.0 ** 3)
+    dk_p = (dk_u / dk_t * 100.0) if dk_t > 0 else 0.0
+except Exception:
+    dk_u = dk_t = dk_p = 0.0
+try:
+    la = os.getloadavg()
+except Exception:
+    la = (0.0, 0.0, 0.0)
+
+bat_p, bat_s = read_battery()
+cores = os.cpu_count() or 1
+user = getpass.getuser()
+host = socket.gethostname()
+os_name = read_os()[:38]
+kern = platform.release()[:24]
+up_s = read_uptime()
+procs = read_top3()
+
+cfg = {}
+try:
+    cfg = json.loads(os.environ.get("FF_CARD_CFG", "{}"))
+except Exception:
+    cfg = {}
+logo_src = (cfg.get("logo") or {}).get("source") or "auto"
+logo_src = os.path.basename(str(logo_src))[:18] or "auto"
+mod_cnt = len(cfg.get("modules") or [])
+colors = (cfg.get("logo") or {}).get("color") or {}
+
+swatches = []
+for k in sorted(colors.keys()):
+    val = str(colors[k]).strip().lstrip("#")
+    if len(val) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in val):
+        r, g, b = int(val[0:2], 16), int(val[2:4], 16), int(val[4:6], 16)
+        swatches.append(f"\033[38;2;{r};{g};{b}m██\033[0m")
+if not swatches:
+    for r, g, b in ((248,113,113),(251,191,36),(74,222,128),(56,189,248),(167,139,250),(244,114,182)):
+        swatches.append(f"\033[38;2;{r};{g};{b}m██\033[0m")
+
+W = 62
+inner = W - 2
+def row(text=""):
+    vis = len(strip_ansi(text))
+    pad = max(0, inner - 2 - vis)
+    print(f"  {BDR}│{RST} {text}{' ' * pad} {BDR}│{RST}")
+
+print()
+print(f"  {BDR}╭{'─' * inner}╮{RST}")
+row(f"{HI}{user}@{host}{RST}  {DIM}·  {os.environ.get('FF_CARD_VER', '')}{RST}")
+row(f"{DIM}{os_name}  ({kern}){RST}")
+print(f"  {DIM}├{'─' * inner}┤{RST}")
+row(f"{HI}CPU {RST} {bar(cpu_p)}  {WHT}{cpu_p:4.1f}%{RST}  {DIM}{cores} cores  load {la[0]:.2f}{RST}")
+row(f"{HI}MEM {RST} {bar(mem_p)}  {WHT}{mem_p:4.0f}%{RST}   {DIM}{mem_u:.1f} / {mem_t:.1f} GiB{RST}")
+row(f"{HI}DSK {RST} {bar(dk_p)}  {WHT}{dk_p:4.0f}%{RST}   {DIM}{dk_u:.0f} / {dk_t:.0f} GiB (/){RST}")
+if bat_p is not None:
+    row(f"{HI}BAT {RST} {bar(bat_p)}  {WHT}{bat_p:4d}%{RST}   {DIM}{bat_s}{RST}")
+row(f"{HI}UP  {RST} {WHT}{up_s:<14}{RST}  {DIM}logo:{logo_src}  mods:{mod_cnt}{RST}")
+if procs:
+    print(f"  {DIM}├{'─' * inner}┤{RST}")
+    top_str = "   ".join(f"{WHT}{c}{RST} {DIM}{pc}%{RST}" for pc, _, c in procs[:3])
+    row(f"{DIM}TOP {RST} {top_str}")
+print(f"  {DIM}├{'─' * inner}┤{RST}")
+row(f"{DIM}PAL {RST} {' '.join(swatches[:8])}   {DIM}accent:{acc}{RST}")
+print(f"  {BDR}╰{'─' * inner}╯{RST}")
+print()
+PYCARD
+}
+
+# ── Crisp Big-Font Digital Clock (`ff clock [12h|24h] [--once]`) ──
+run_clock_mode() {
+  command -v python3 &>/dev/null || { date; return 0; }
+  local mode24="1" once="0" arg=""
+  for arg in "$@"; do
+    case "${arg,,}" in
+      12|12h) mode24="0" ;;
+      24|24h) mode24="1" ;;
+      --once|once) once="1" ;;
+    esac
+  done
+  [ ! -t 1 ] || [ ! -t 0 ] && once="1"
+  FF_CLK_24="$mode24" FF_CLK_ONCE="$once" FF_CLK_ACC="$TUI_ACCENT_NAME" python3 - << 'PYCLOCK'
+import os, select, shutil, sys, termios, time, tty
+
+DIGITS = {
+    "0": ["█▀▀█", "█  █", "█  █", "█  █", "█▄▄█"],
+    "1": ["  ▄█", "   █", "   █", "   █", "   █"],
+    "2": ["█▀▀█", "   █", "▄▀▀█", "█   ", "█▄▄█"],
+    "3": ["█▀▀█", "   █", " ▀▀█", "   █", "█▄▄█"],
+    "4": ["█  █", "█  █", "█▄▄█", "   █", "   █"],
+    "5": ["█▀▀▀", "█   ", "▀▀▀█", "   █", "█▄▄█"],
+    "6": ["█▀▀▀", "█   ", "█▀▀█", "█  █", "█▄▄█"],
+    "7": ["▀▀▀█", "   █", "  █ ", "  █ ", "  █ "],
+    "8": ["█▀▀█", "█  █", "█▀▀█", "█  █", "█▄▄█"],
+    "9": ["█▀▀█", "█  █", "█▄▄█", "   █", "▄▄▄█"],
+    ":": ["    ", "  ▄ ", "    ", "  ▄ ", "    "],
+    " ": ["    ", "    ", "    ", "    ", "    "],
+}
+ACCENTS = [
+    ("cyan",     (56, 189, 248),  (125, 242, 255)),
+    ("lavender", (140, 132, 224), (196, 167, 255)),
+    ("emerald",  (52, 184, 138),  (80, 250, 165)),
+    ("amber",    (226, 158, 64),  (255, 208, 112)),
+    ("rose",     (226, 104, 136), (255, 122, 162)),
+    ("mono",     (150, 158, 172), (240, 245, 250)),
+]
+init_acc = os.environ.get("FF_CLK_ACC", "cyan")
+acc_idx = 0
+for i, (n, _, _) in enumerate(ACCENTS):
+    if n == init_acc:
+        acc_idx = i
+        break
+
+use_24 = os.environ.get("FF_CLK_24", "1") == "1"
+show_sec = True
+once = os.environ.get("FF_CLK_ONCE", "0") == "1"
+
+def mini_sys():
+    try:
+        la = os.getloadavg()[0]
+    except Exception:
+        la = 0.0
+    mem_pct = 0.0
+    try:
+        info = {}
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                p = ln.split()
+                if len(p) >= 2: info[p[0].rstrip(":")] = int(p[1])
+        mt = info.get("MemTotal", 0)
+        ma = info.get("MemAvailable", info.get("MemFree", 0))
+        if mt > 0:
+            mem_pct = (mt - ma) / mt * 100.0
+    except Exception:
+        pass
+    return f"LOAD {la:.2f}   ·   RAM {mem_pct:.0f}%"
+
+def render_lines():
+    _, bdr_rgb, hi_rgb = ACCENTS[acc_idx]
+    bdr = f"\033[38;2;{bdr_rgb[0]};{bdr_rgb[1]};{bdr_rgb[2]}m"
+    hi = f"\033[1;38;2;{hi_rgb[0]};{hi_rgb[1]};{hi_rgb[2]}m"
+    dim = "\033[38;2;125;135;152m"
+    rst = "\033[0m"
+    now = time.localtime()
+    fmt = "%H:%M:%S" if (use_24 and show_sec) else ("%H:%M" if use_24 else ("%I:%M:%S" if show_sec else "%I:%M"))
+    tstr = time.strftime(fmt, now)
+    ampm = "" if use_24 else time.strftime(" %p", now)
+    dstr = time.strftime("%A, %B %d, %Y", now)
+    rows = [""] * 5
+    for ch in tstr:
+        g = DIGITS.get(ch, DIGITS[" "])
+        for r in range(5):
+            rows[r] += g[r] + " "
+    out = [f"{hi}{r.rstrip()}{rst}" for r in rows]
+    out.append("")
+    out.append(f"{bdr}{dstr}{ampm}{rst}")
+    out.append(f"{dim}{mini_sys()}{rst}")
+    return out, len(rows[0].rstrip())
+
+if once:
+    lines, _ = render_lines()
+    print()
+    for ln in lines:
+        print("  " + ln)
+    print()
+    sys.exit(0)
+
+fd = sys.stdin.fileno()
+old_tty = termios.tcgetattr(fd)
+try:
+    tty.setraw(fd)
+    sys.stdout.write("\033[?1049h\033[?25l\033[2J")
+    sys.stdout.flush()
+    while True:
+        cols, rows = shutil.get_terminal_size((80, 24))
+        art, art_w = render_lines()
+        top_pad = max(1, (rows - len(art) - 2) // 2)
+        buf = ["\033[?2026h\033[2J"]
+        for idx, line in enumerate(art):
+            # Center clock art cleanly
+            vis_w = art_w if idx < 5 else len(line) - line.count("\033") * 12
+            if idx >= 5:
+                # Accurate strip length
+                clean = ""
+                i = 0
+                while i < len(line):
+                    if line[i] == "\033" and i + 1 < len(line) and line[i+1] == "[":
+                        i += 2
+                        while i < len(line) and not ("@" <= line[i] <= "~"):
+                            i += 1
+                        i += 1
+                    else:
+                        clean += line[i]
+                        i += 1
+                vis_w = len(clean)
+            left = max(1, (cols - vis_w) // 2)
+            buf.append(f"\033[{top_pad + idx};{left}H{line}")
+        hint = "[1/2] 12h/24h   [S] Seconds   [C] Accent   [Q/Esc] Exit"
+        hleft = max(1, (cols - len(hint)) // 2)
+        buf.append(f"\033[{max(1, rows - 1)};{hleft}H\033[2m{hint}\033[0m\033[?2026l")
+        sys.stdout.write("".join(buf))
+        sys.stdout.flush()
+
+        rlist, _, _ = select.select([fd], [], [], 0.25)
+        if rlist:
+            ch = os.read(fd, 8)
+            if ch in (b"q", b"Q", b"\x1b", b"\x03"):
+                break
+            elif ch in (b"1", b"2"):
+                use_24 = not use_24
+            elif ch in (b"s", b"S"):
+                show_sec = not show_sec
+            elif ch in (b"c", b"C"):
+                acc_idx = (acc_idx + 1) % len(ACCENTS)
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old_tty)
+    sys.stdout.write("\033[?25h\033[?1049l")
+    sys.stdout.flush()
+PYCLOCK
+}
+
+# ── Instant Clipboard Copy (`ff copy [txt|md|ansi]`) ───────────
+copy_snapshot() {
+  local fmt="${1:-txt}"
+  command -v fastfetch &>/dev/null || die "fastfetch is not installed"
+  local raw="" payload=""
+  raw=$(fastfetch --config "$CONFIG_FILE" --pipe false 2>&1 || true)
+  case "${fmt,,}" in
+    ansi|raw)
+      payload="$raw" ;;
+    md|markdown)
+      local clean=""
+      clean=$(printf '%s\n' "$raw" | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g')
+      payload=$'```text\n'"${clean}"$'\n```' ;;
+    txt|text|plain|"")
+      payload=$(printf '%s\n' "$raw" | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g') ;;
+    *)
+      echo "Usage: fastfetch-config copy [txt|md|ansi]"
+      return 1 ;;
+  esac
+
+  if command -v wl-copy &>/dev/null && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    printf '%s' "$payload" | wl-copy && { ok "Copied fastfetch ($fmt) to Wayland clipboard via wl-copy"; return 0; }
+  fi
+  if command -v xclip &>/dev/null && [ -n "${DISPLAY:-}" ]; then
+    printf '%s' "$payload" | xclip -selection clipboard && { ok "Copied fastfetch ($fmt) to clipboard via xclip"; return 0; }
+  fi
+  if command -v xsel &>/dev/null && [ -n "${DISPLAY:-}" ]; then
+    printf '%s' "$payload" | xsel --clipboard --input && { ok "Copied fastfetch ($fmt) to clipboard via xsel"; return 0; }
+  fi
+  if command -v pbcopy &>/dev/null; then
+    printf '%s' "$payload" | pbcopy && { ok "Copied fastfetch ($fmt) to macOS clipboard via pbcopy"; return 0; }
+  fi
+  if command -v clip.exe &>/dev/null; then
+    printf '%s' "$payload" | clip.exe && { ok "Copied fastfetch ($fmt) to Windows clipboard via clip.exe"; return 0; }
+  fi
+  # OSC 52 terminal clipboard fallback (works over SSH in Kitty/WezTerm/Ghostty/iTerm2/Alacritty/tmux)
+  if command -v base64 &>/dev/null; then
+    local b64=""
+    b64=$(printf '%s' "$payload" | base64 | tr -d '\n')
+    if [ -t 1 ]; then
+      printf '\033]52;c;%s\007' "$b64"
+    fi
+    ok "Sent fastfetch ($fmt, ${#payload} bytes) to terminal clipboard via OSC 52"
+    return 0
+  fi
+  warn "No clipboard utility found (install wl-copy, xclip, xsel, or pbcopy)"
+  return 1
+}
+
+# ── Interactive Undo Time-Machine Browser (`ff history`) ───────
+tui_history_browser() {
+  mkdir -p "$HISTORY_DIR" "$REDO_DIR"
+  shopt -s nullglob
+  local -a snaps=("$HISTORY_DIR"/*.jsonc)
+  shopt -u nullglob
+  local n=${#snaps[@]}
+
+  if [ "${1:-}" = "list" ] || [ ! -t 0 ] || [ ! -t 1 ]; then
+    list_undo_history
+    return 0
+  fi
+
+  local own_alt=0
+  if [ "$_ALT_ACTIVE" -eq 0 ]; then
+    _alt_enter
+    own_alt=1
+  fi
+  local sel=0 toast="" win=10
+
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    shopt -s nullglob
+    snaps=("$HISTORY_DIR"/*.jsonc)
+    shopt -u nullglob
+    n=${#snaps[@]}
+    [ "$sel" -ge "$n" ] && [ "$n" -gt 0 ] && sel=$((n - 1))
+    [ "$sel" -lt 0 ] && sel=0
+
+    _frame_begin
+    _f_top
+    _f_blank
+    _f_center "${C_ACC_B}${C_BOLD}Undo Time-Machine${C_RST}  ${C_DIM}(${n} snapshots)${C_RST}"
+    _f_center "${C_DIM}Browse & restore any point in your config history${C_RST}"
+    _f_blank
+    _f_sep
+    _f_blank
+
+    if [ "$n" -eq 0 ]; then
+      _f_center "${C_DIM}No undo snapshots yet.${C_RST}"
+      _f_center "${C_DIM}Snapshots are saved automatically before every config edit.${C_RST}"
+      local j=0
+      for ((j=0; j<win-2; j++)); do _f_blank; done
+    else
+      local start=0
+      [ "$sel" -ge "$win" ] && start=$((sel - win + 1))
+      local end=$((start + win - 1))
+      [ "$end" -ge "$n" ] && end=$((n - 1))
+      local row_i=0
+      for ((row_i=start; row_i<=end; row_i++)); do
+        local rev_idx=$((n - 1 - row_i))
+        local sf="${snaps[$rev_idx]}"
+        local bn="${sf##*/}"
+        local ts="${bn:0:15}"
+        local s_logo="" s_mods=""
+        IFS=$'\t' read -r s_logo s_mods < <(jq_read -r '[((.logo.source // "") | if . == "" then "auto" else . end), ((.modules // []) | length | tostring)] | @tsv' "$sf" 2>/dev/null || printf 'auto\t?')
+        s_logo="${s_logo##*/}"
+        [ "${#s_logo}" -gt 14 ] && s_logo="${s_logo:0:11}..."
+        local rcol=$(( TUI_W + _TUI_LM_W ))
+        _hit_add "$_FRAME_ROW" $((1 + _TUI_LM_W)) "$rcol" "row:${row_i}"
+        local lbl=""
+        printf -v lbl '#%-2d  %-15s  logo:%-14s  %s mods' "$((row_i + 1))" "$ts" "$s_logo" "$s_mods"
+        if [ "$row_i" -eq "$sel" ]; then
+          _f_gpad "${C_SEL_BG}${C_ACC_B}▸${C_RST}${C_SEL_BG} ${C_WHITE}${C_BOLD}${lbl}${C_RST}"
+        else
+          _f_gpad "  ${C_DIM}${lbl}${C_RST}"
+        fi
+      done
+      local pad_r=$(( win - (end - start + 1) )) j=0
+      for ((j=0; j<pad_r; j++)); do _f_blank; done
+    fi
+
+    _f_blank
+    _f_sep
+    _f_center "${C_GREEN_B}[Enter]${C_RST}Restore   ${C_ACC_B}[D]${C_RST}View Diff   ${C_YELLOW_B}[R]${C_RST}Redo   ${C_RED_B}[Q/Esc]${C_RST}Back"
+    _f_bot
+    if [ -n "$toast" ]; then
+      _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add "  ${C_DIM}[↑/↓] Browse timeline   [Enter] Restore selected snapshot${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)     [ "$n" -gt 0 ] && sel=$(( (sel - 1 + n) % n )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) [ "$n" -gt 0 ] && sel=$(( (sel + 1) % n )); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            row:*)
+              local crow="${_HIT_MATCH#row:}"
+              if [ "$crow" -eq "$sel" ]; then _KEY="ENTER"; else sel="$crow"; continue; fi ;;
+          esac
+        else
+          continue
+        fi ;;
+      MOUSE_RIGHT|q|Q|ESC) break ;;
+      r|R)
+        if [ "$(_redo_depth)" -gt 0 ]; then
+          redo_last >/dev/null 2>&1 || true
+          toast="Redid next snapshot"
+        else
+          toast="Nothing to redo"
+        fi
+        continue ;;
+    esac
+
+    if [ "$n" -gt 0 ]; then
+      local pick_sf="${snaps[$((n - 1 - sel))]}"
+      case "$_KEY" in
+        ENTER)
+          _push_undo_snapshot
+          cp -f "$pick_sf" "$CONFIG_FILE" 2>/dev/null || true
+          rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
+          toast="Restored snapshot #$((sel + 1)) (current config saved to undo)" ;;
+        d|D)
+          _cursor_show; printf '\033[2J\033[H'
+          echo -e "${C_ACC_B}${C_BOLD}Diff: snapshot #$((sel + 1)) -> current config${C_RST}\n"
+          _safe_diff "$pick_sf" "$CONFIG_FILE" || true
+          echo ""
+          _tui_pause
+          printf '\033[2J\033[H' ;;
+      esac
+    fi
+  done
+  [ "$own_alt" -eq 1 ] && _alt_leave
+  _cursor_show
+  [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
 # ── Clean Dotfiles Export Helper ───────────────────────────────
@@ -14441,1677 +15379,9 @@ def dispatch_game_name(gn):
     if gn == "life": return run_life_game()
     return None
 
-# ── LIVE AUDIO-REACTIVE MEDIA & TELEMETRY ENGINE (`ff --live` / `ff live`) ──
-class DiffScreen:
-    """Differential double-buffered terminal renderer with cursor-positioned row diffs."""
-    def __init__(self):
-        self.prev_rows = []
-        self.width = 0
-        self.height = 0
-        self.dirty_all = True
-
-    def invalidate(self):
-        self.dirty_all = True
-        self.prev_rows = []
-
-    def render(self, rows_list, cols, rows, write_fn=None):
-        if write_fn is None:
-            write_fn = write_tty
-        full_redraw = self.dirty_all or cols != self.width or rows != self.height or len(self.prev_rows) != rows
-        padded = list(rows_list[:rows])
-        if len(padded) < rows:
-            padded.extend([""] * (rows - len(padded)))
-
-        out = []
-        changed = 0
-        if full_redraw:
-            out.append("\x1b[?2026h\x1b[2J")
-            for idx, line in enumerate(padded):
-                out.append(f"\x1b[{idx + 1};1H{line}\x1b[K\x1b[0m")
-            out.append("\x1b[?2026l")
-            changed = len(padded)
-            self.dirty_all = False
-            self.width = cols
-            self.height = rows
-            self.prev_rows = list(padded)
-            write_fn("".join(out))
-            return changed
-
-        for idx, line in enumerate(padded):
-            if line != self.prev_rows[idx]:
-                if not out:
-                    out.append("\x1b[?2026h")
-                out.append(f"\x1b[{idx + 1};1H{line}\x1b[K\x1b[0m")
-                self.prev_rows[idx] = line
-                changed += 1
-        if out:
-            out.append("\x1b[?2026l")
-            write_fn("".join(out))
-        return changed
-
-
-_HANN_CACHE = {}
-
-def _hann_window(n):
-    w = _HANN_CACHE.get(n)
-    if w is None:
-        if n <= 1:
-            w = [1.0] * max(1, n)
-        else:
-            w = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (n - 1))) for i in range(n)]
-        _HANN_CACHE[n] = w
-    return w
-
-
-def fft_radix2(samples):
-    """Iterative Cooley-Tukey Radix-2 FFT returning complex spectrum of power-of-2 length."""
-    n = len(samples)
-    if n == 0:
-        return []
-    m = 1
-    while (m << 1) <= n:
-        m <<= 1
-    if m != n:
-        samples = samples[:m]
-        n = m
-    bits = n.bit_length() - 1
-    a = [complex(0.0, 0.0)] * n
-    for i in range(n):
-        rev = 0
-        x = i
-        for _ in range(bits):
-            rev = (rev << 1) | (x & 1)
-            x >>= 1
-        a[rev] = complex(float(samples[i]), 0.0)
-
-    size = 2
-    while size <= n:
-        half = size >> 1
-        ang = -2.0 * math.pi / size
-        w_step = complex(math.cos(ang), math.sin(ang))
-        for start in range(0, n, size):
-            w = complex(1.0, 0.0)
-            for k in range(half):
-                u = a[start + k]
-                v = a[start + k + half] * w
-                a[start + k] = u + v
-                a[start + k + half] = u - v
-                w *= w_step
-        size <<= 1
-    return a
-
-
-def compute_fft_bands(pcm_bytes, sample_rate=16000, n_bands=16, prev_bands=None, prev_energy=0.0):
-    """Extract normalized logarithmic frequency bands + bass/mid/treble/rms/beat from s16le mono PCM."""
-    n_samples = len(pcm_bytes) // 2
-    fft_n = 1
-    while (fft_n << 1) <= min(512, n_samples):
-        fft_n <<= 1
-    if fft_n < 32:
-        zeros = [0.0] * n_bands
-        return zeros, 0.0, 0.0, 0.0, 0.0, 0.0
-
-    raw = struct.unpack(f"<{fft_n}h", pcm_bytes[:fft_n * 2])
-    win = _hann_window(fft_n)
-    scaled = [(raw[i] / 32768.0) * win[i] for i in range(fft_n)]
-    rms = math.sqrt(sum(v * v for v in scaled) / float(fft_n))
-    spec = fft_radix2(scaled)
-    half = fft_n // 2
-    mags = [abs(spec[k]) / (fft_n * 0.25) for k in range(half)]
-
-    min_hz = 55.0
-    max_hz = min(float(sample_rate) * 0.48, 7600.0)
-    bin_hz = float(sample_rate) / float(fft_n)
-    bands = []
-    for bi in range(n_bands):
-        f0 = min_hz * ((max_hz / min_hz) ** (bi / float(n_bands)))
-        f1 = min_hz * ((max_hz / min_hz) ** ((bi + 1) / float(n_bands)))
-        k0 = max(1, min(half - 1, int(f0 / bin_hz)))
-        k1 = max(k0 + 1, min(half, int(math.ceil(f1 / bin_hz))))
-        peak = max(mags[k0:k1]) if k1 > k0 else 0.0
-        val = math.log1p(peak * 6.5) / math.log1p(6.5)
-        val = max(0.0, min(1.0, val))
-        if prev_bands and bi < len(prev_bands):
-            val = val * 0.68 + prev_bands[bi] * 0.32
-        bands.append(val)
-
-    b_cut = max(1, n_bands // 4)
-    m_cut = max(b_cut + 1, (n_bands * 3) // 4)
-    bass = sum(bands[:b_cut]) / float(b_cut)
-    mid = sum(bands[b_cut:m_cut]) / float(max(1, m_cut - b_cut))
-    treble = sum(bands[m_cut:]) / float(max(1, n_bands - m_cut))
-    beat = max(0.0, min(1.0, (bass - prev_energy * 0.88) * 3.4))
-    return bands, bass, mid, treble, min(1.0, rms * 3.0), beat
-
-
-def load_lyric_cues(path):
-    if not path or not os.path.isfile(path):
-        return []
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            data = json.load(f)
-        if isinstance(data, list):
-            out = []
-            for item in data:
-                if isinstance(item, dict) and "text" in item:
-                    st = float(item.get("start", 0.0))
-                    en = float(item.get("end", st + 4.0))
-                    tx = str(item.get("text", "")).strip()
-                    if tx:
-                        out.append({"start": st, "end": en, "text": tx})
-            out.sort(key=lambda c: c["start"])
-            return out
-    except Exception:
-        pass
-    return []
-
-
-def active_lyric_line(cues, pos_sec):
-    if not cues:
-        return "", ""
-    cur_txt = ""
-    nxt_txt = ""
-    for i, c in enumerate(cues):
-        if c["start"] <= pos_sec <= c["end"]:
-            cur_txt = c["text"]
-            if i + 1 < len(cues):
-                nxt_txt = cues[i + 1]["text"]
-            return cur_txt, nxt_txt
-        if c["start"] > pos_sec:
-            nxt_txt = c["text"]
-            if i > 0 and pos_sec - cues[i - 1]["end"] <= 2.5:
-                cur_txt = cues[i - 1]["text"]
-            return cur_txt, nxt_txt
-    if pos_sec >= cues[-1]["start"] and pos_sec <= cues[-1]["end"] + 3.0:
-        return cues[-1]["text"], ""
-    return "", ""
-
-
-class TelemetryWorker:
-    """Non-blocking background telemetry collector (CPU per-core, GPU, RAM/swap, Disk I/O, Net Rx/Tx, Battery, Top Procs)."""
-    def __init__(self, interval=0.55):
-        self.interval = max(0.2, float(interval))
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread = None
-        self._prev_cpu = {}
-        self._prev_disk = None
-        self._prev_net = None
-        self._prev_proc_cpu = {}
-        self._prev_ts = time.monotonic()
-        self._last_gpu_poll = 0.0
-        self._gpu_cache = {"load": None, "temp": None, "name": ""}
-        self._page_kb = 4
-        try:
-            self._page_kb = os.sysconf("SC_PAGE_SIZE") // 1024
-        except Exception:
-            self._page_kb = 4
-        self._clk_tck = 100
-        try:
-            self._clk_tck = os.sysconf("SC_CLK_TCK")
-        except Exception:
-            self._clk_tck = 100
-        self._snapshot = self._empty_snapshot()
-        self.poll_once()
-
-    def _empty_snapshot(self):
-        return {
-            "cpu_pct": 0.0,
-            "per_core": [],
-            "cpu_temp": None,
-            "gpu_pct": None,
-            "gpu_temp": None,
-            "gpu_name": "",
-            "mem_used_gb": 0.0,
-            "mem_tot_gb": 0.0,
-            "mem_pct": 0.0,
-            "swap_used_gb": 0.0,
-            "swap_tot_gb": 0.0,
-            "swap_pct": 0.0,
-            "disk_read_mbs": 0.0,
-            "disk_write_mbs": 0.0,
-            "net_rx_kbs": 0.0,
-            "net_tx_kbs": 0.0,
-            "bat_pct": None,
-            "bat_state": "",
-            "load_1": 0.0,
-            "load_5": 0.0,
-            "load_15": 0.0,
-            "procs": [],
-            "alerts": [],
-            "ts": time.monotonic(),
-        }
-
-    def start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, name="ff-telemetry", daemon=True)
-            self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
-            self._thread = None
-
-    def get_snapshot(self):
-        with self._lock:
-            return dict(self._snapshot)
-
-    def _run(self):
-        while not self._stop.is_set():
-            try:
-                self.poll_once()
-            except Exception:
-                pass
-            self._stop.wait(self.interval)
-
-    def _read_cpu(self):
-        cpu_pct = 0.0
-        per_core = []
-        try:
-            with open("/proc/stat", "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if not line.startswith("cpu"):
-                        break
-                    parts = line.split()
-                    key = parts[0]
-                    vals = [int(x) for x in parts[1:9]]
-                    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
-                    tot = sum(vals)
-                    prev = self._prev_cpu.get(key)
-                    self._prev_cpu[key] = (tot, idle)
-                    pct = 0.0
-                    if prev is not None:
-                        dt_t = tot - prev[0]
-                        dt_i = idle - prev[1]
-                        if dt_t > 0:
-                            pct = max(0.0, min(100.0, (dt_t - dt_i) * 100.0 / dt_t))
-                    if key == "cpu":
-                        cpu_pct = pct
-                    else:
-                        per_core.append(pct)
-        except Exception:
-            pass
-        return cpu_pct, per_core
-
-    def _read_mem(self):
-        mt = ma = st = sf = 0
-        try:
-            with open("/proc/meminfo", "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if line.startswith("MemTotal:"): mt = int(line.split()[1])
-                    elif line.startswith("MemAvailable:"): ma = int(line.split()[1])
-                    elif line.startswith("SwapTotal:"): st = int(line.split()[1])
-                    elif line.startswith("SwapFree:"): sf = int(line.split()[1])
-        except Exception:
-            pass
-        mu = max(0, mt - ma)
-        su = max(0, st - sf)
-        mp = (mu * 100.0 / mt) if mt > 0 else 0.0
-        sp = (su * 100.0 / st) if st > 0 else 0.0
-        return mu / 1048576.0, mt / 1048576.0, mp, su / 1048576.0, st / 1048576.0, sp
-
-    def _read_temps_and_gpu(self, now):
-        cpu_temp = None
-        try:
-            t_dir = "/sys/class/thermal"
-            if os.path.isdir(t_dir):
-                for name in sorted(os.listdir(t_dir)):
-                    if not name.startswith("thermal_zone"):
-                        continue
-                    tp = os.path.join(t_dir, name, "temp")
-                    if os.path.isfile(tp):
-                        v = int(open(tp).read().strip())
-                        c_val = v / 1000.0 if v > 200 else float(v)
-                        if 10.0 <= c_val <= 125.0:
-                            cpu_temp = c_val if cpu_temp is None else max(cpu_temp, c_val)
-        except Exception:
-            pass
-
-        if now - self._last_gpu_poll >= 1.8:
-            self._last_gpu_poll = now
-            g_load = None
-            g_temp = None
-            g_name = ""
-            try:
-                drm = "/sys/class/drm"
-                if os.path.isdir(drm):
-                    for card in sorted(os.listdir(drm)):
-                        if not re.match(r"^card\d+$", card):
-                            continue
-                        dev = os.path.join(drm, card, "device")
-                        busy_p = os.path.join(dev, "gpu_busy_percent")
-                        if os.path.isfile(busy_p):
-                            g_load = float(open(busy_p).read().strip())
-                            g_name = card.upper()
-                        hw = os.path.join(dev, "hwmon")
-                        if os.path.isdir(hw):
-                            for hm in sorted(os.listdir(hw)):
-                                tp = os.path.join(hw, hm, "temp1_input")
-                                if os.path.isfile(tp):
-                                    tv = int(open(tp).read().strip())
-                                    g_temp = tv / 1000.0 if tv > 200 else float(tv)
-                                    break
-                        if g_load is not None or g_temp is not None:
-                            break
-            except Exception:
-                pass
-            if g_load is None and shutil.which("nvidia-smi"):
-                try:
-                    out = subprocess.check_output(
-                        ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,name", "--format=csv,noheader,nounits"],
-                        stderr=subprocess.DEVNULL, timeout=0.6
-                    ).decode("utf-8", errors="ignore").strip().splitlines()
-                    if out:
-                        p = [x.strip() for x in out[0].split(",")]
-                        if len(p) >= 2:
-                            g_load = float(p[0])
-                            g_temp = float(p[1])
-                            g_name = p[2][:18] if len(p) >= 3 else "NVIDIA"
-                except Exception:
-                    pass
-            self._gpu_cache = {"load": g_load, "temp": g_temp, "name": g_name}
-        return cpu_temp, self._gpu_cache["load"], self._gpu_cache["temp"], self._gpu_cache["name"]
-
-    def _read_disk_io(self, dt):
-        r_sec = w_sec = 0
-        try:
-            with open("/proc/diskstats", "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    p = line.split()
-                    if len(p) < 14:
-                        continue
-                    dev = p[2]
-                    if re.match(r"^(sd[a-z]+|vd[a-z]+|nvme\d+n\d+|mmcblk\d+|hd[a-z]+)$", dev):
-                        r_sec += int(p[5])
-                        w_sec += int(p[9])
-        except Exception:
-            pass
-        r_mbs = w_mbs = 0.0
-        if self._prev_disk is not None and dt > 0.05:
-            dr = max(0, r_sec - self._prev_disk[0])
-            dw = max(0, w_sec - self._prev_disk[1])
-            r_mbs = (dr * 512.0) / (1048576.0 * dt)
-            w_mbs = (dw * 512.0) / (1048576.0 * dt)
-        self._prev_disk = (r_sec, w_sec)
-        return r_mbs, w_mbs
-
-    def _read_net_io(self, dt):
-        rx_b = tx_b = 0
-        try:
-            with open("/proc/net/dev", "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if ":" not in line:
-                        continue
-                    iface, rest = line.split(":", 1)
-                    iface = iface.strip()
-                    if iface == "lo" or iface.startswith("veth"):
-                        continue
-                    p = rest.split()
-                    if len(p) >= 10:
-                        rx_b += int(p[0])
-                        tx_b += int(p[8])
-        except Exception:
-            pass
-        rx_k = tx_k = 0.0
-        if self._prev_net is not None and dt > 0.05:
-            rx_k = max(0, rx_b - self._prev_net[0]) / (1024.0 * dt)
-            tx_k = max(0, tx_b - self._prev_net[1]) / (1024.0 * dt)
-        self._prev_net = (rx_b, tx_b)
-        return rx_k, tx_k
-
-    def _read_battery(self):
-        try:
-            pdir = "/sys/class/power_supply"
-            if os.path.isdir(pdir):
-                for name in sorted(os.listdir(pdir)):
-                    if not name.startswith("BAT"):
-                        continue
-                    cap_p = os.path.join(pdir, name, "capacity")
-                    st_p = os.path.join(pdir, name, "status")
-                    if os.path.isfile(cap_p):
-                        pct = int(open(cap_p).read().strip())
-                        st = open(st_p).read().strip() if os.path.isfile(st_p) else ""
-                        return pct, st
-        except Exception:
-            pass
-        return None, ""
-
-    def _read_top_procs(self, dt):
-        procs = []
-        new_cpu = {}
-        try:
-            for entry in os.listdir("/proc"):
-                if not entry.isdigit():
-                    continue
-                pid = int(entry)
-                try:
-                    with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="ignore") as f:
-                        st = f.read()
-                    rp = st.rfind(")")
-                    if rp < 0:
-                        continue
-                    lp = st.find("(")
-                    comm = st[lp + 1:rp] if lp >= 0 else str(pid)
-                    rest = st[rp + 2:].split()
-                    if len(rest) < 22:
-                        continue
-                    ticks = int(rest[11]) + int(rest[12])
-                    rss_pages = int(rest[21])
-                    mem_mb = (rss_pages * self._page_kb) / 1024.0
-                    prev_t = self._prev_proc_cpu.get(pid)
-                    new_cpu[pid] = ticks
-                    cpu_p = 0.0
-                    if prev_t is not None and dt > 0.05:
-                        cpu_p = max(0.0, ((ticks - prev_t) / float(self._clk_tck)) * 100.0 / dt)
-                    procs.append({"pid": pid, "name": comm[:18], "cpu": cpu_p, "mem_mb": mem_mb})
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        self._prev_proc_cpu = new_cpu
-        return procs
-
-    def poll_once(self):
-        now = time.monotonic()
-        dt = max(0.05, now - self._prev_ts)
-        self._prev_ts = now
-        cpu_pct, per_core = self._read_cpu()
-        mu, mt, mp, su, st, sp = self._read_mem()
-        cpu_temp, gpu_pct, gpu_temp, gpu_name = self._read_temps_and_gpu(now)
-        dr, dw = self._read_disk_io(dt)
-        nrx, ntx = self._read_net_io(dt)
-        bat_pct, bat_state = self._read_battery()
-        try:
-            l1, l5, l15 = os.getloadavg()
-        except Exception:
-            l1 = l5 = l15 = 0.0
-        procs = self._read_top_procs(dt)
-
-        alerts = []
-        if cpu_pct >= 85.0:
-            alerts.append(f"CPU HIGH {cpu_pct:.0f}%")
-        if cpu_temp is not None and cpu_temp >= 80.0:
-            alerts.append(f"CPU TEMP {cpu_temp:.0f}C")
-        if gpu_pct is not None and gpu_pct >= 88.0:
-            alerts.append(f"GPU HIGH {gpu_pct:.0f}%")
-        if gpu_temp is not None and gpu_temp >= 80.0:
-            alerts.append(f"GPU TEMP {gpu_temp:.0f}C")
-        if mp >= 90.0:
-            alerts.append(f"RAM HIGH {mp:.0f}%")
-
-        snap = {
-            "cpu_pct": cpu_pct,
-            "per_core": per_core,
-            "cpu_temp": cpu_temp,
-            "gpu_pct": gpu_pct,
-            "gpu_temp": gpu_temp,
-            "gpu_name": gpu_name,
-            "mem_used_gb": mu,
-            "mem_tot_gb": mt,
-            "mem_pct": mp,
-            "swap_used_gb": su,
-            "swap_tot_gb": st,
-            "swap_pct": sp,
-            "disk_read_mbs": dr,
-            "disk_write_mbs": dw,
-            "net_rx_kbs": nrx,
-            "net_tx_kbs": ntx,
-            "bat_pct": bat_pct,
-            "bat_state": bat_state,
-            "load_1": l1,
-            "load_5": l5,
-            "load_15": l15,
-            "procs": procs,
-            "alerts": alerts,
-            "ts": now,
-        }
-        with self._lock:
-            self._snapshot = snap
-        return snap
-
-
-class AudioMediaWorker:
-    """Background audio playback + real-time FFT PCM stream or PipeWire/PulseAudio loopback monitor."""
-    def __init__(self, media_path="", title="", channel="", duration=0.0, start_sec=0.0, trim_dur=0.0,
-                 volume=80, lyrics_path="", playlist=None, allow_loopback=True, telemetry=None):
-        self.media_path = media_path or ""
-        self.title = title or (os.path.basename(self.media_path) if self.media_path else "Live System Telemetry")
-        self.channel = channel or ""
-        self.duration = float(duration or 0.0)
-        self.start_sec = max(0.0, float(start_sec or 0.0))
-        self.trim_dur = max(0.0, float(trim_dur or 0.0))
-        self.volume = max(0, min(100, int(volume)))
-        self.lyrics_path = lyrics_path or ""
-        self.cues = load_lyric_cues(self.lyrics_path)
-        self.playlist = list(playlist or [])
-        self.track_idx = 0
-        if self.media_path and self.playlist:
-            for i, tr in enumerate(self.playlist):
-                if tr.get("path") == self.media_path:
-                    self.track_idx = i
-                    break
-        self.allow_loopback = allow_loopback
-        self.telemetry = telemetry
-
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._restart_ev = threading.Event()
-        self._thread = None
-        self._audio_proc = None
-        self._pcm_proc = None
-
-        self.paused = False
-        self.pos_sec = self.start_sec
-        self._anchor_ts = time.monotonic()
-        self._anchor_pos = self.start_sec
-        self.source_tag = "TELEMETRY"
-        self.bands = [0.0] * 16
-        self.peaks = [0.0] * 16
-        self.bass = 0.0
-        self.mid = 0.0
-        self.treble = 0.0
-        self.rms = 0.0
-        self.beat = 0.0
-        self.revision = 0
-
-    def _kill_proc(self, proc):
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=0.35)
-                except Exception:
-                    proc.kill()
-        except Exception:
-            pass
-
-    def _stop_procs(self):
-        p1, p2 = self._audio_proc, self._pcm_proc
-        self._audio_proc = None
-        self._pcm_proc = None
-        self._kill_proc(p1)
-        self._kill_proc(p2)
-
-    def start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, name="ff-audio-fft", daemon=True)
-            self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-        self._restart_ev.set()
-        self._stop_procs()
-        if self._thread is not None:
-            self._thread.join(timeout=1.2)
-            self._thread = None
-
-    def current_position(self):
-        with self._lock:
-            if self.paused:
-                return self._anchor_pos
-            elapsed = max(0.0, time.monotonic() - self._anchor_ts)
-            pos = self._anchor_pos + elapsed
-            loop_len = self.trim_dur if self.trim_dur > 0.5 else (self.duration - self.start_sec if self.duration > self.start_sec + 1.0 else 0.0)
-            if loop_len > 0.5:
-                pos = self.start_sec + ((pos - self.start_sec) % loop_len)
-            return pos
-
-    def toggle_pause(self):
-        with self._lock:
-            if not self.paused:
-                self._anchor_pos = self.current_position() if False else (self._anchor_pos + max(0.0, time.monotonic() - self._anchor_ts))
-                self.paused = True
-            else:
-                self._anchor_ts = time.monotonic()
-                self.paused = False
-            self.revision += 1
-        self._restart_ev.set()
-        return self.paused
-
-    def seek(self, delta_sec):
-        with self._lock:
-            cur = self._anchor_pos if self.paused else (self._anchor_pos + max(0.0, time.monotonic() - self._anchor_ts))
-            nxt = max(0.0, cur + float(delta_sec))
-            if self.duration > 1.0:
-                nxt = min(max(0.0, self.duration - 1.0), nxt)
-            self._anchor_pos = nxt
-            self._anchor_ts = time.monotonic()
-            self.pos_sec = nxt
-            self.revision += 1
-        self._restart_ev.set()
-        return nxt
-
-    def set_volume(self, delta):
-        with self._lock:
-            self.volume = max(0, min(100, self.volume + int(delta)))
-            if not self.paused:
-                self._anchor_pos = self._anchor_pos + max(0.0, time.monotonic() - self._anchor_ts)
-                self._anchor_ts = time.monotonic()
-            self.revision += 1
-        self._restart_ev.set()
-        return self.volume
-
-    def switch_track(self, delta):
-        if not self.playlist:
-            return None
-        with self._lock:
-            self.track_idx = (self.track_idx + int(delta)) % len(self.playlist)
-            tr = self.playlist[self.track_idx]
-            self.media_path = tr.get("path", "")
-            self.title = tr.get("title") or os.path.basename(self.media_path)
-            self.channel = tr.get("channel", "")
-            self.duration = float(tr.get("duration", 0.0) or 0.0)
-            self.lyrics_path = tr.get("lyrics", "")
-            self.cues = load_lyric_cues(self.lyrics_path)
-            self.start_sec = 0.0
-            self.trim_dur = 0.0
-            self._anchor_pos = 0.0
-            self._anchor_ts = time.monotonic()
-            self.paused = False
-            self.revision += 1
-        self._restart_ev.set()
-        return self.title
-
-    def get_state(self):
-        pos = self.current_position()
-        with self._lock:
-            cur_l, nxt_l = active_lyric_line(self.cues, pos)
-            return {
-                "media_path": self.media_path,
-                "title": self.title,
-                "channel": self.channel,
-                "duration": self.duration,
-                "start_sec": self.start_sec,
-                "trim_dur": self.trim_dur,
-                "pos_sec": pos,
-                "paused": self.paused,
-                "volume": self.volume,
-                "source": self.source_tag,
-                "bands": list(self.bands),
-                "peaks": list(self.peaks),
-                "bass": self.bass,
-                "mid": self.mid,
-                "treble": self.treble,
-                "rms": self.rms,
-                "beat": self.beat,
-                "lyric_cur": cur_l,
-                "lyric_next": nxt_l,
-                "has_lyrics": bool(self.cues),
-                "track_count": len(self.playlist),
-                "track_idx": self.track_idx,
-                "revision": self.revision,
-            }
-
-    def _spawn_audio_player(self, path, pos_sec, trim_dur, vol):
-        if not path or not os.path.isfile(path) or vol <= 0:
-            return None
-        cmd = None
-        if shutil.which("ffplay"):
-            cmd = ["ffplay", "-nodisp", "-loglevel", "quiet", "-volume", str(vol)]
-            if pos_sec > 0.1:
-                cmd += ["-ss", f"{pos_sec:.2f}"]
-            if trim_dur > 0.5:
-                cmd += ["-t", f"{trim_dur:.2f}"]
-            cmd += ["-loop", "0", path]
-        elif shutil.which("mpv"):
-            cmd = ["mpv", "--no-video", "--really-quiet", f"--volume={vol}", "--loop-file=inf"]
-            if pos_sec > 0.1:
-                cmd += [f"--start={pos_sec:.2f}"]
-            if trim_dur > 0.5:
-                cmd += [f"--length={trim_dur:.2f}"]
-            cmd += [path]
-        elif shutil.which("cvlc"):
-            cmd = ["cvlc", "--no-video", "--quiet", "--loop", path]
-        if not cmd:
-            return None
-        try:
-            return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            return None
-
-    def _spawn_pcm_tap(self, path, pos_sec, trim_dur):
-        if path and os.path.isfile(path) and shutil.which("ffmpeg"):
-            cmd = ["ffmpeg", "-nostdin", "-loglevel", "quiet", "-re", "-stream_loop", "-1"]
-            if pos_sec > 0.1:
-                cmd += ["-ss", f"{pos_sec:.2f}"]
-            if trim_dur > 0.5:
-                cmd += ["-t", f"{trim_dur:.2f}"]
-            cmd += ["-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"]
-            try:
-                return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL), "MEDIA"
-            except Exception:
-                pass
-        if self.allow_loopback:
-            if shutil.which("pw-record"):
-                try:
-                    p = subprocess.Popen(
-                        ["pw-record", "--target=@DEFAULT_MONITOR@", "--format=s16", "--rate=16000", "--channels=1", "-"],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-                    )
-                    return p, "PIPEWIRE"
-                except Exception:
-                    pass
-            if shutil.which("parec"):
-                try:
-                    p = subprocess.Popen(
-                        ["parec", "--format=s16le", "--rate=16000", "--channels=1"],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-                    )
-                    return p, "PULSE"
-                except Exception:
-                    pass
-        return None, "TELEMETRY"
-
-    def _update_telemetry_fallback(self, t_now):
-        snap = self.telemetry.get_snapshot() if self.telemetry else {}
-        cpu = float(snap.get("cpu_pct", 18.0)) / 100.0
-        net = min(1.0, (float(snap.get("net_rx_kbs", 0.0)) + float(snap.get("net_tx_kbs", 0.0))) / 1500.0)
-        dsk = min(1.0, (float(snap.get("disk_read_mbs", 0.0)) + float(snap.get("disk_write_mbs", 0.0))) / 80.0)
-        base_amp = 0.14 + 0.58 * cpu + 0.18 * net + 0.10 * dsk
-        with self._lock:
-            prev_b = list(self.bands)
-            prev_e = self.bass
-        new_b = []
-        for i in range(16):
-            ph = t_now * (2.6 + i * 0.22) + i * 0.55
-            w = 0.5 + 0.5 * math.sin(ph) * math.cos(ph * 0.43 + cpu * 3.1)
-            val = max(0.03, min(0.98, base_amp * (0.45 + 0.72 * w) * (1.0 - i * 0.025)))
-            val = val * 0.55 + prev_b[i] * 0.45
-            new_b.append(val)
-        bass = sum(new_b[:4]) / 4.0
-        mid = sum(new_b[4:11]) / 7.0
-        treble = sum(new_b[11:]) / 5.0
-        beat = max(0.0, min(1.0, (bass - prev_e * 0.90) * 3.0))
-        with self._lock:
-            self.source_tag = "TELEMETRY"
-            self.bands = new_b
-            self.peaks = [max(new_b[i], self.peaks[i] * 0.94) for i in range(16)]
-            self.bass = bass
-            self.mid = mid
-            self.treble = treble
-            self.rms = (bass + mid + treble) / 3.0
-            self.beat = beat
-
-    def _run(self):
-        chunk_bytes = 1024  # 512 mono s16le samples (~32ms @ 16kHz)
-        while not self._stop.is_set():
-            self._restart_ev.clear()
-            self._stop_procs()
-            with self._lock:
-                paused = self.paused
-                path = self.media_path
-                pos = self._anchor_pos
-                trim = self.trim_dur
-                vol = self.volume
-            if paused:
-                with self._lock:
-                    self.bands = [b * 0.85 for b in self.bands]
-                    self.peaks = [p * 0.92 for p in self.peaks]
-                    self.bass *= 0.82
-                    self.mid *= 0.82
-                    self.treble *= 0.82
-                    self.beat = 0.0
-                self._restart_ev.wait(0.06)
-                continue
-
-            if path and os.path.isfile(path):
-                self._audio_proc = self._spawn_audio_player(path, pos, trim, vol)
-            pcm_proc, tag = self._spawn_pcm_tap(path, pos, trim)
-            self._pcm_proc = pcm_proc
-            with self._lock:
-                self.source_tag = tag
-
-            if pcm_proc is None or pcm_proc.stdout is None:
-                while not self._stop.is_set() and not self._restart_ev.is_set():
-                    self._update_telemetry_fallback(time.monotonic())
-                    self._restart_ev.wait(0.05)
-                continue
-
-            fd = pcm_proc.stdout.fileno()
-            buf = bytearray()
-            stall_start = time.monotonic()
-            while not self._stop.is_set() and not self._restart_ev.is_set():
-                r, _, _ = select.select([fd], [], [], 0.08)
-                if not r:
-                    if pcm_proc.poll() is not None:
-                        break
-                    if time.monotonic() - stall_start > 1.2:
-                        self._update_telemetry_fallback(time.monotonic())
-                    continue
-                try:
-                    data = os.read(fd, chunk_bytes)
-                except Exception:
-                    break
-                if not data:
-                    break
-                stall_start = time.monotonic()
-                buf.extend(data)
-                if len(buf) >= chunk_bytes:
-                    frame = bytes(buf[:chunk_bytes])
-                    del buf[:chunk_bytes]
-                    with self._lock:
-                        prev_b = list(self.bands)
-                        prev_e = self.bass
-                    bands, bass, mid, treble, rms, beat = compute_fft_bands(
-                        frame, sample_rate=16000, n_bands=16, prev_bands=prev_b, prev_energy=prev_e
-                    )
-                    with self._lock:
-                        self.source_tag = tag
-                        self.bands = bands
-                        self.peaks = [max(bands[i], self.peaks[i] * 0.94) for i in range(16)]
-                        self.bass = bass
-                        self.mid = mid
-                        self.treble = treble
-                        self.rms = rms
-                        self.beat = beat
-            self._stop_procs()
-            if not self._stop.is_set() and not self._restart_ev.is_set():
-                # Brief fallback before retry if loopback/media ended
-                self._update_telemetry_fallback(time.monotonic())
-                self._restart_ev.wait(0.15)
-
-
-class VideoLayerWorker:
-    """Non-blocking video frame decoder for the Layered Visual Compositor with capability-aware degradation."""
-    def __init__(self, cap_color_mode="truecolor"):
-        self.cap_color_mode = cap_color_mode
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._cfg_ev = threading.Event()
-        self._thread = None
-        self._proc = None
-        self._active = False
-        self._path = ""
-        self._w = 40
-        self._h = 18
-        self._pos = 0.0
-        self._trim = 0.0
-        self._paused = False
-        self._frame_rows = []
-        self._frame_seq = 0
-
-    def start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, name="ff-video-layer", daemon=True)
-            self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-        self._cfg_ev.set()
-        self._kill_proc()
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
-            self._thread = None
-
-    def _kill_proc(self):
-        p = self._proc
-        self._proc = None
-        if p is not None:
-            try:
-                if p.poll() is None:
-                    p.terminate()
-                    try:
-                        p.wait(timeout=0.3)
-                    except Exception:
-                        p.kill()
-            except Exception:
-                pass
-
-    def configure(self, active, path, w, h, pos_sec=0.0, trim_dur=0.0, paused=False):
-        with self._lock:
-            changed = (
-                active != self._active or path != self._path
-                or abs(w - self._w) > 1 or abs(h - self._h) > 1
-                or paused != self._paused
-            )
-            self._active = bool(active)
-            self._path = path or ""
-            self._w = max(16, min(96, int(w)))
-            self._h = max(8, min(42, int(h)))
-            self._pos = max(0.0, float(pos_sec))
-            self._trim = max(0.0, float(trim_dur))
-            self._paused = bool(paused)
-        if changed:
-            self._cfg_ev.set()
-
-    def resync(self, pos_sec):
-        with self._lock:
-            self._pos = max(0.0, float(pos_sec))
-        self._cfg_ev.set()
-
-    def get_frame(self):
-        with self._lock:
-            return list(self._frame_rows), self._frame_seq
-
-    def _rgb_to_256(self, r, g, b):
-        return 16 + 36 * int(r * 5 / 255) + 6 * int(g * 5 / 255) + int(b * 5 / 255)
-
-    def _render_rgb24(self, raw, w, h_rows):
-        rows_out = []
-        stride = w * 3
-        if self.cap_color_mode == "truecolor":
-            for y in range(h_rows):
-                top_off = (y * 2) * stride
-                bot_off = (y * 2 + 1) * stride
-                parts = []
-                last_pair = None
-                for x in range(w):
-                    ti = top_off + x * 3
-                    bi = bot_off + x * 3
-                    tr, tg, tb = raw[ti], raw[ti + 1], raw[ti + 2]
-                    br, bg, bb = raw[bi], raw[bi + 1], raw[bi + 2]
-                    pair = (tr, tg, tb, br, bg, bb)
-                    if pair != last_pair:
-                        parts.append(f"\x1b[38;2;{tr};{tg};{tb};48;2;{br};{bg};{bb}m")
-                        last_pair = pair
-                    parts.append("▀")
-                parts.append("\x1b[0m")
-                rows_out.append("".join(parts))
-        elif self.cap_color_mode == "256":
-            for y in range(h_rows):
-                top_off = (y * 2) * stride
-                bot_off = (y * 2 + 1) * stride
-                parts = []
-                last_pair = None
-                for x in range(w):
-                    ti = top_off + x * 3
-                    bi = bot_off + x * 3
-                    fc = self._rgb_to_256(raw[ti], raw[ti + 1], raw[ti + 2])
-                    bc = self._rgb_to_256(raw[bi], raw[bi + 1], raw[bi + 2])
-                    pair = (fc, bc)
-                    if pair != last_pair:
-                        parts.append(f"\x1b[38;5;{fc};48;5;{bc}m")
-                        last_pair = pair
-                    parts.append("▀")
-                parts.append("\x1b[0m")
-                rows_out.append("".join(parts))
-        else:
-            ramp = " .:-=+*#%@"
-            for y in range(h_rows):
-                top_off = (y * 2) * stride
-                parts = []
-                for x in range(w):
-                    ti = top_off + x * 3
-                    lum = (raw[ti] * 77 + raw[ti + 1] * 150 + raw[ti + 2] * 29) >> 8
-                    parts.append(ramp[min(len(ramp) - 1, lum * len(ramp) // 256)])
-                rows_out.append("".join(parts))
-        return rows_out
-
-    def _run(self):
-        while not self._stop.is_set():
-            self._cfg_ev.clear()
-            self._kill_proc()
-            with self._lock:
-                active = self._active
-                path = self._path
-                w = self._w
-                h_rows = self._h
-                pos = self._pos
-                trim = self._trim
-                paused = self._paused
-            if not active or paused or not path or not os.path.isfile(path) or not shutil.which("ffmpeg"):
-                self._cfg_ev.wait(0.15)
-                continue
-
-            px_h = h_rows * 2
-            frame_bytes = w * px_h * 3
-            cmd = ["ffmpeg", "-nostdin", "-loglevel", "quiet", "-re", "-stream_loop", "-1"]
-            if pos > 0.1:
-                cmd += ["-ss", f"{pos:.2f}"]
-            if trim > 0.5:
-                cmd += ["-t", f"{trim:.2f}"]
-            cmd += [
-                "-i", path, "-an", "-vf", f"fps=22,scale={w}:{px_h}:flags=fast_bilinear",
-                "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
-            ]
-            try:
-                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                self._proc = proc
-            except Exception:
-                self._cfg_ev.wait(0.3)
-                continue
-
-            fd = proc.stdout.fileno()
-            buf = bytearray()
-            while not self._stop.is_set() and not self._cfg_ev.is_set():
-                r, _, _ = select.select([fd], [], [], 0.08)
-                if not r:
-                    if proc.poll() is not None:
-                        break
-                    continue
-                try:
-                    chunk = os.read(fd, max(4096, frame_bytes - len(buf)))
-                except Exception:
-                    break
-                if not chunk:
-                    break
-                buf.extend(chunk)
-                while len(buf) >= frame_bytes:
-                    raw = bytes(buf[:frame_bytes])
-                    del buf[:frame_bytes]
-                    rendered = self._render_rgb24(raw, w, h_rows)
-                    with self._lock:
-                        self._frame_rows = rendered
-                        self._frame_seq += 1
-            self._kill_proc()
-
-
-def _load_yt_playlist(cfg_path):
-    cfg_dir = os.path.dirname(cfg_path)
-    logos_dir = os.path.join(cfg_dir, "logos")
-    idx_file = os.path.join(cfg_dir, ".yt_index.tsv")
-    tracks = []
-    seen = set()
-    if os.path.isfile(idx_file):
-        try:
-            with open(idx_file, "r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    p = line.rstrip("\r\n").split("\t")
-                    if len(p) >= 2:
-                        vid, title = p[0], p[1]
-                        chan = p[2] if len(p) > 2 else ""
-                        dur_s = p[3] if len(p) > 3 else ""
-                        dur = 0.0
-                        if ":" in dur_s:
-                            sp = dur_s.split(":")
-                            try:
-                                if len(sp) == 2: dur = int(sp[0]) * 60 + int(sp[1])
-                                elif len(sp) == 3: dur = int(sp[0]) * 3600 + int(sp[1]) * 60 + int(sp[2])
-                            except Exception:
-                                dur = 0.0
-                        for cand in (
-                            os.path.join(logos_dir, f"yt-{vid}.mp4"),
-                            os.path.join(logos_dir, f"yt-{vid}.mkv"),
-                            os.path.join(logos_dir, f"yt-{vid}.webm"),
-                            os.path.join(logos_dir, f"yt-{vid}.m4a"),
-                            os.path.join(logos_dir, f"yt-{vid}.mp3"),
-                            os.path.join(logos_dir, f"yt-{vid}.opus"),
-                        ):
-                            if os.path.isfile(cand) and cand not in seen:
-                                seen.add(cand)
-                                lyr = os.path.join(cfg_dir, f".yt_lyrics_{vid}.json")
-                                tracks.append({
-                                    "id": vid, "path": cand, "title": title, "channel": chan,
-                                    "duration": dur, "lyrics": lyr if os.path.isfile(lyr) else "",
-                                })
-                                break
-        except Exception:
-            pass
-    return tracks
-
-
-def run_live_engine():
-    """Unified Live Audio-Reactive Media & Real-Time Telemetry Dashboard (--live)."""
-    global resized_flag, clean_mode
-    diff = DiffScreen()
-
-    media_path = os.environ.get("FF_LIVE_MEDIA", "").strip()
-    media_title = os.environ.get("FF_LIVE_TITLE", "").strip()
-    media_chan = os.environ.get("FF_LIVE_CHAN", "").strip()
-    media_lyrics = os.environ.get("FF_LIVE_LYRICS", "").strip()
-    try:
-        media_dur = float(os.environ.get("FF_LIVE_DUR", "0") or 0.0)
-    except Exception:
-        media_dur = 0.0
-    try:
-        start_sec = float(os.environ.get("FF_VIDEO_START", "0") or 0.0)
-    except Exception:
-        start_sec = 0.0
-    try:
-        trim_dur = float(os.environ.get("FF_VIDEO_DURATION", "0") or 0.0)
-    except Exception:
-        trim_dur = 0.0
-    try:
-        init_vol = int(os.environ.get("FF_AUDIO_VOL", "80") or 80)
-    except Exception:
-        init_vol = 80
-    allow_loopback = (os.environ.get("FF_LIVE_LOOPBACK", "1") != "0")
-
-    playlist = _load_yt_playlist(cfg_file)
-    if media_path and os.path.isfile(media_path):
-        if not any(tr.get("path") == media_path for tr in playlist):
-            playlist.insert(0, {
-                "id": os.environ.get("FF_LIVE_YT_ID", ""),
-                "path": media_path,
-                "title": media_title or os.path.basename(media_path),
-                "channel": media_chan,
-                "duration": media_dur,
-                "lyrics": media_lyrics,
-            })
-
-    init_layer = os.environ.get("FF_LIVE_LAYER", "").strip().lower()
-    if init_layer not in ("3d", "video", "static"):
-        if media_path and os.path.isfile(media_path) and os.path.splitext(media_path)[1].lower() in (".mp4", ".mkv", ".webm", ".mov", ".gif"):
-            init_layer = "video"
-        else:
-            init_layer = "3d"
-    layer_cycle = ["3d", "video", "static"]
-    layer_idx = layer_cycle.index(init_layer)
-
-    telemetry = TelemetryWorker(interval=0.55)
-    audio = AudioMediaWorker(
-        media_path=media_path, title=media_title, channel=media_chan,
-        duration=media_dur, start_sec=start_sec, trim_dur=trim_dur,
-        volume=init_vol, lyrics_path=media_lyrics, playlist=playlist,
-        allow_loopback=allow_loopback, telemetry=telemetry,
-    )
-    video = VideoLayerWorker(cap_color_mode=cap_color)
-    telemetry.start()
-    audio.start()
-    video.start()
-
-    # Build 3D extruded point cloud from current logo
-    def build_3d_points():
-        pts = []
-        min_c, max_c, min_r, max_r = logo_w, 0, logo_h, 0
-        for r, row_cells in enumerate(logo_cells):
-            for c, (ch, _sgr, c_rgb) in enumerate(row_cells):
-                if ch != " ":
-                    pts.append((c, r, ch, c_rgb or (90, 215, 245)))
-                    if c < min_c: min_c = c
-                    if c > max_c: max_c = c
-                    if r < min_r: min_r = r
-                    if r > max_r: max_r = r
-        if not pts:
-            return [(0.0, 0.0, "#", (90, 215, 245))]
-        span_c = max(2.0, (max_c - min_c + 1) * 0.5)
-        span_r = max(2.0, float(max_r - min_r + 1))
-        mid_c = (min_c + max_c) / 2.0
-        mid_r = (min_r + max_r) / 2.0
-        norm_r = 10.0 / max(1.0, max(span_c * 0.5, span_r * 0.5))
-        return [((c - mid_c) * 0.5 * norm_r, (r - mid_r) * norm_r, ch, c_rgb) for c, r, ch, c_rgb in pts]
-
-    pts_2d = build_3d_points()
-    shader_names = ["Audio-Theme 3D", "True-Color 3D", "Audio Chrome", "Thermal Plasma", "Cyber Hologram"]
-    shader_mode = int(fx_prefs.get("live_shader", 0)) % len(shader_names)
-    thermal_bind = bool(fx_prefs.get("live_thermal_bind", True))
-    theme_acc = fx_prefs.get("theme_accent_rgb") or [80, 215, 245]
-    theme_sec = fx_prefs.get("theme_secondary_rgb") or [175, 115, 255]
-    if not (isinstance(theme_acc, list) and len(theme_acc) == 3): theme_acc = [80, 215, 245]
-    if not (isinstance(theme_sec, list) and len(theme_sec) == 3): theme_sec = [175, 115, 255]
-
-    presets_map = {
-        "1": "default", "2": "minimal", "3": "pfetch", "4": "neofetch",
-        "5": "hardware", "6": "server", "7": "full", "8": "logo-only", "9": "compact",
-    }
-    hw_modules = ["CPU", "GPU", "MEM", "DISK", "NET", "BAT"]
-    sel_hw = 0
-    drilldown_open = False
-    proc_sort = "cpu"  # "cpu" or "mem"
-    active_preset = "current"
-    toast_msg = ""
-    toast_until = 0.0
-    yaw = 0.0
-    last_video_rev = -1
-
-    def set_toast(msg, secs=2.4):
-        nonlocal toast_msg, toast_until
-        toast_msg = msg
-        toast_until = time.monotonic() + secs
-
-    def fmt_bar(pct, width, color_rgb=None):
-        pct = max(0.0, min(100.0, float(pct)))
-        w = max(6, int(width))
-        fill = int(round(pct * w / 100.0))
-        if cap_color == "truecolor":
-            if color_rgb is None:
-                if pct >= 85.0: color_rgb = (245, 78, 88)
-                elif pct >= 65.0: color_rgb = (245, 185, 66)
-                else: color_rgb = (78, 224, 155)
-            fc = rgb_fg(*color_rgb)
-            return f"{fc}{'█' * fill}\x1b[38;2;58;64;78m{'░' * (w - fill)}\x1b[0m"
-        elif cap_color == "256":
-            c = "\x1b[38;5;196m" if pct >= 85 else ("\x1b[38;5;214m" if pct >= 65 else "\x1b[38;5;78m")
-            return f"{c}{'#' * fill}\x1b[38;5;240m{'.' * (w - fill)}\x1b[0m"
-        return f"[{'#' * fill}{'-' * (w - fill)}]"
-
-    def fmt_clock(sec):
-        sec = max(0, int(sec))
-        return f"{sec // 60:02d}:{sec % 60:02d}"
-
-    def render_3d_layer(box_w, box_h, t_now, ast, snap):
-        nonlocal yaw
-        bass = ast["bass"]
-        mid = ast["mid"]
-        treble = ast["treble"]
-        beat = ast["beat"]
-        cpu_pct = snap["cpu_pct"]
-        cpu_temp = snap["cpu_temp"] or 0.0
-        gpu_temp = snap["gpu_temp"] or 0.0
-        max_temp = max(cpu_temp, gpu_temp)
-
-        # Deterministic thermal/load stress factor (0.0 .. 1.0)
-        stress = 0.0
-        if thermal_bind:
-            load_s = max(0.0, min(1.0, (cpu_pct - 45.0) / 45.0))
-            temp_s = max(0.0, min(1.0, (max_temp - 55.0) / 30.0)) if max_temp > 0 else 0.0
-            stress = max(load_s, temp_s)
-
-        yaw += 0.045 + bass * 0.055 + beat * 0.03
-        pitch = math.sin(t_now * 0.85) * 0.24 + treble * 0.14
-        scale_pulse = 1.0 + bass * 0.24 + beat * 0.10
-        depth_layers = 4
-        cos_y, sin_y = math.cos(yaw), math.sin(yaw)
-        cos_x, sin_x = math.cos(pitch), math.sin(pitch)
-        zbuf = [[-999.0] * box_w for _ in range(box_h)]
-        cbuf = [[" "] * box_w for _ in range(box_h)]
-        colbuf = [[""] * box_w for _ in range(box_h)]
-        half_w = box_w / 2.0
-        half_h = box_h / 2.0
-        fit_s = min((box_w - 2) / 42.0, (box_h - 2) / 21.0) * scale_pulse
-        shades = "·░▒▓█"
-
-        for z_idx in range(depth_layers):
-            z0 = (z_idx - (depth_layers - 1) / 2.0) * 1.15
-            is_edge = (z_idx == 0 or z_idx == depth_layers - 1)
-            for x0, y0, ch, (cr, cg, cb) in pts_2d:
-                rx = x0 * cos_y + z0 * sin_y
-                rz = -x0 * sin_y + z0 * cos_y
-                ry = y0 * cos_x - rz * sin_x
-                rz2 = y0 * sin_x + rz * cos_x
-                fov = 34.0
-                persp = (fov / max(8.0, fov - rz2)) * fit_s
-                sx = int(round(half_w + rx * persp * 2.0))
-                sy = int(round(half_h + ry * persp))
-                if 0 <= sx < box_w and 0 <= sy < box_h and rz2 > zbuf[sy][sx]:
-                    zbuf[sy][sx] = rz2
-                    lum = max(0.0, min(1.0, (rz2 + 10.0) / 20.0 + treble * 0.22 + beat * 0.14))
-                    if shader_mode == 0:
-                        tm = max(0.0, min(1.0, (sy / max(1.0, float(box_h - 1))) * 0.6 + mid * 0.4))
-                        r_c = theme_acc[0] * (1.0 - tm) + theme_sec[0] * tm
-                        g_c = theme_acc[1] * (1.0 - tm) + theme_sec[1] * tm
-                        b_c = theme_acc[2] * (1.0 - tm) + theme_sec[2] * tm
-                        cbuf[sy][sx] = ch if is_edge else ("▓" if lum > 0.55 else "▒")
-                    elif shader_mode == 1:
-                        r_c, g_c, b_c = float(cr), float(cg), float(cb)
-                        cbuf[sy][sx] = ch if is_edge else ("▓" if lum > 0.5 else "░")
-                    elif shader_mode == 2:
-                        hue = (t_now * 0.22 + (sx + sy) * 0.028 + bass * 0.25) % 1.0
-                        r_c, g_c, b_c = hsv_to_rgb(hue, 0.86, 0.40 + 0.60 * lum)
-                        cbuf[sy][sx] = shades[min(4, int(lum * 5))]
-                    elif shader_mode == 3:
-                        r_c, g_c, b_c = 255.0, 70.0 + 165.0 * (1.0 - lum), 45.0
-                        cbuf[sy][sx] = shades[min(4, int(lum * 5))]
-                    else:
-                        scan = 1.0 if (sy + int(t_now * 14)) % 3 != 0 else 0.55
-                        r_c, g_c, b_c = 28.0 * scan, 245.0 * lum * scan, 195.0 * lum * scan
-                        cbuf[sy][sx] = "▓" if is_edge else "░"
-
-                    if stress > 0.05:
-                        # Blend deterministically toward amber -> crimson on high CPU/thermal stress
-                        tr = 250.0
-                        tg = 175.0 * (1.0 - stress) + 55.0 * stress
-                        tb = 55.0
-                        r_c = r_c * (1.0 - stress * 0.72) + tr * (stress * 0.72)
-                        g_c = g_c * (1.0 - stress * 0.72) + tg * (stress * 0.72)
-                        b_c = b_c * (1.0 - stress * 0.72) + tb * (stress * 0.72)
-
-                    lit = 0.46 + 0.64 * lum
-                    if cap_color == "truecolor":
-                        colbuf[sy][sx] = rgb_fg(min(255, r_c * lit), min(255, g_c * lit), min(255, b_c * lit))
-                    elif cap_color == "256":
-                        idx256 = 16 + 36 * int(min(255, r_c * lit) * 5 / 255) + 6 * int(min(255, g_c * lit) * 5 / 255) + int(min(255, b_c * lit) * 5 / 255)
-                        colbuf[sy][sx] = f"\x1b[38;5;{idx256}m"
-                    else:
-                        colbuf[sy][sx] = "\x1b[1;31m" if stress > 0.6 else "\x1b[1;36m"
-
-        out_rows = []
-        for r in range(box_h):
-            parts = []
-            last_c = ""
-            for c in range(box_w):
-                ch = cbuf[r][c]
-                if ch != " ":
-                    col = colbuf[r][c]
-                    if col != last_c:
-                        parts.append(col)
-                        last_c = col
-                    parts.append(ch)
-                else:
-                    if last_c:
-                        parts.append("\x1b[0m")
-                        last_c = ""
-                    parts.append(" ")
-            if last_c:
-                parts.append("\x1b[0m")
-            out_rows.append("".join(parts))
-        return out_rows
-
-    def render_spectrum_rows(box_w, ast):
-        bands = ast["bands"]
-        peaks = ast["peaks"]
-        bars = " ▁▂▃▄▅▆▇█"
-        braille_lvl = " ⠀⠄⠆⠇⠧⠷⠿"
-        use_glyphs = bars if cap_color != "basic" else " .:-=+*#@"
-        nb = len(bands)
-        cell_w = max(1, (box_w - 2) // nb)
-        row_top = []
-        row_bot = []
-        for i in range(nb):
-            v = max(0.0, min(1.0, bands[i]))
-            pk = max(0.0, min(1.0, peaks[i]))
-            # Two-row tall spectrum (16 discrete levels)
-            lvl16 = int(round(v * 16.0))
-            top_v = max(0, min(8, lvl16 - 8))
-            bot_v = max(0, min(8, lvl16))
-            g_top = use_glyphs[top_v] if top_v > 0 else ("▔" if pk > 0.56 and cap_color != "basic" else " ")
-            g_bot = use_glyphs[bot_v]
-            if cap_color == "truecolor":
-                frac = i / float(max(1, nb - 1))
-                r_c = theme_acc[0] * (1.0 - frac) + theme_sec[0] * frac
-                g_c = theme_acc[1] * (1.0 - frac) + theme_sec[1] * frac
-                b_c = theme_acc[2] * (1.0 - frac) + theme_sec[2] * frac
-                if v > 0.80:
-                    r_c, g_c, b_c = 250, 95, 130
-                c_top = rgb_fg(min(255, r_c * 1.1), min(255, g_c * 1.1), min(255, b_c * 1.1))
-                c_bot = rgb_fg(r_c * 0.85, g_c * 0.85, b_c * 0.85)
-                row_top.append(f"{c_top}{g_top * cell_w}\x1b[0m")
-                row_bot.append(f"{c_bot}{g_bot * cell_w}\x1b[0m")
-            elif cap_color == "256":
-                c_code = "\x1b[38;5;205m" if v > 0.8 else ("\x1b[38;5;51m" if i < 8 else "\x1b[38;5;141m")
-                row_top.append(f"{c_code}{g_top * cell_w}\x1b[0m")
-                row_bot.append(f"{c_code}{g_bot * cell_w}\x1b[0m")
-            else:
-                row_top.append(g_top * cell_w)
-                row_bot.append(g_bot * cell_w)
-        # Braille waveform summary line
-        wave_chars = []
-        for i in range(min(box_w - 14, nb * 2)):
-            bv = bands[i % nb]
-            wave_chars.append(braille_lvl[min(7, int(bv * 7.9))] if cap_color != "basic" else ("=" if bv > 0.4 else "-"))
-        pad = " " * max(0, box_w - nb * cell_w - 2)
-        src_hdr = f"\x1b[2mFFT:{ast['source']:<9} B:{int(ast['bass']*100):02d} M:{int(ast['mid']*100):02d} T:{int(ast['treble']*100):02d}\x1b[0m"
-        return [
-            " " + "".join(row_top) + pad,
-            " " + "".join(row_bot) + pad,
-            f" {src_hdr[:box_w - 1]}",
-        ]
-
-    try:
-        while not stop_flag:
-            t0 = time.monotonic()
-            cols, rows = get_term_size()
-            if resized_flag:
-                resized_flag = False
-                diff.invalidate()
-
-            # Non-blocking keyboard input
-            for ev in poll_inputs():
-                if ev[0] == "KEY":
-                    k = ev[1]
-                    if k in ("q", "Q", "QUIT"):
-                        return None
-                    elif k == "ESC":
-                        if drilldown_open:
-                            drilldown_open = False
-                        else:
-                            return None
-                    elif k == " ":
-                        p_st = audio.toggle_pause()
-                        set_toast("Playback PAUSED" if p_st else "Playback RESUMED")
-                    elif k == "[":
-                        if audio.media_path:
-                            np = audio.seek(-10.0)
-                            video.resync(np)
-                            set_toast(f"Seek -10s -> {fmt_clock(np)}")
-                        else:
-                            tname = audio.switch_track(-1)
-                            if tname:
-                                set_toast(f"Track: {tname[:34]}")
-                    elif k == "]":
-                        if audio.media_path:
-                            np = audio.seek(10.0)
-                            video.resync(np)
-                            set_toast(f"Seek +10s -> {fmt_clock(np)}")
-                        else:
-                            tname = audio.switch_track(1)
-                            if tname:
-                                set_toast(f"Track: {tname[:34]}")
-                    elif k in ("<", "{"):
-                        tname = audio.switch_track(-1)
-                        if tname:
-                            set_toast(f"Prev Track: {tname[:32]}")
-                        else:
-                            set_toast("No cached YouTube playlist tracks")
-                    elif k in (">", "}"):
-                        tname = audio.switch_track(1)
-                        if tname:
-                            set_toast(f"Next Track: {tname[:32]}")
-                        else:
-                            set_toast("No cached YouTube playlist tracks")
-                    elif k in ("v", "V"):
-                        layer_idx = (layer_idx + 1) % len(layer_cycle)
-                        set_toast(f"Viewport Layer: {layer_cycle[layer_idx].upper()}")
-                    elif k in ("+", "="):
-                        nv = audio.set_volume(10)
-                        set_toast(f"Volume: {nv}%")
-                    elif k in ("-", "_"):
-                        nv = audio.set_volume(-10)
-                        set_toast(f"Volume: {nv}%")
-                    elif k in ("s", "S"):
-                        shader_mode = (shader_mode + 1) % len(shader_names)
-                        fx_prefs["live_shader"] = shader_mode
-                        save_fx_prefs()
-                        set_toast(f"3D Shader: {shader_names[shader_mode]}")
-                    elif k in ("t", "T"):
-                        thermal_bind = not thermal_bind
-                        fx_prefs["live_thermal_bind"] = thermal_bind
-                        save_fx_prefs()
-                        set_toast("Thermal/Load Color Binding: " + ("ON" if thermal_bind else "OFF"))
-                    elif k in ("h", "H"):
-                        clean_mode = not clean_mode
-                        diff.invalidate()
-                        set_toast("Zen Header: " + ("MINIMAL" if clean_mode else "FULL"))
-                    elif k in ("p", "P"):
-                        try:
-                            ts = time.strftime("%Y%m%d-%H%M%S")
-                            sp = os.path.join(cfg_dir, f"live-snapshot-{ts}.md")
-                            snap_now = telemetry.get_snapshot()
-                            with open(sp, "w", encoding="utf-8") as sfh:
-                                sfh.write(f"# Fastfetch Live Telemetry Snapshot ({ts})\n\n")
-                                sfh.write(f"- CPU: {snap_now.get('cpu_total', 0.0):.1f}%\n")
-                                sfh.write(f"- RAM: {snap_now.get('ram_pct', 0.0):.1f}% ({snap_now.get('ram_used_gb', 0.0):.1f}/{snap_now.get('ram_total_gb', 0.0):.1f} GB)\n")
-                                if snap_now.get("gpu_load") is not None:
-                                    sfh.write(f"- GPU: {snap_now.get('gpu_load'):.0f}% ({snap_now.get('gpu_temp') or 0:.0f}C)\n")
-                                sfh.write(f"- Net: Rx {snap_now.get('net_rx_kbs', 0.0):.1f} KB/s | Tx {snap_now.get('net_tx_kbs', 0.0):.1f} KB/s\n")
-                                sfh.write(f"- Layer: {layer_cycle[layer_idx]} | Preset: {active_preset}\n")
-                            set_toast(f"Saved snapshot -> {os.path.basename(sp)}")
-                        except Exception:
-                            set_toast("Snapshot write failed")
-                    elif k in ("TAB", "DOWN", "j"):
-                        sel_hw = (sel_hw + 1) % len(hw_modules)
-                    elif k in ("UP", "k"):
-                        sel_hw = (sel_hw - 1) % len(hw_modules)
-                    elif k in ("ENTER", "d", "D"):
-                        drilldown_open = not drilldown_open
-                    elif k in ("o", "O") and drilldown_open:
-                        proc_sort = "mem" if proc_sort == "cpu" else "cpu"
-                        set_toast(f"Process Sort: {proc_sort.upper()}")
-                    elif k in presets_map:
-                        pname = presets_map[k]
-                        try:
-                            subprocess.run(
-                                [self_bin, "preset", pname],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.5
-                            )
-                            reload_canvas_state(reload_logo=True, reload_info=True)
-                            pts_2d = build_3d_points()
-                            active_preset = pname
-                            diff.invalidate()
-                            set_toast(f"Preset hot-swapped: {pname}")
-                        except Exception:
-                            set_toast(f"Preset switch failed: {pname}")
-
-            snap = telemetry.get_snapshot()
-            ast = audio.get_state()
-            cur_layer = layer_cycle[layer_idx]
-
-            # Layout geometry
-            hdr_h = 0 if clean_mode else 2
-            ftr_h = 0 if clean_mode else 2
-            body_h = max(12, rows - hdr_h - ftr_h)
-            left_w = max(28, min(50, int(cols * 0.42)))
-            right_w = max(24, cols - left_w - 3)
-            media_h = 3
-            spec_h = 3
-            vp_h = max(8, body_h - media_h - spec_h)
-
-            # Configure background video decoder only when video layer is active
-            want_vid = (cur_layer == "video") and bool(ast["media_path"]) and os.path.isfile(ast["media_path"])
-            video.configure(want_vid, ast["media_path"], left_w - 2, vp_h, ast["pos_sec"], ast["trim_dur"], ast["paused"])
-            if ast["revision"] != last_video_rev:
-                last_video_rev = ast["revision"]
-                if want_vid:
-                    video.resync(ast["pos_sec"])
-
-            # Build left viewport rows
-            if cur_layer == "video" and want_vid:
-                v_rows, _ = video.get_frame()
-                if v_rows:
-                    vp_rows = [" " + r for r in v_rows[:vp_h]]
-                else:
-                    vp_rows = [f" \x1b[2mDecoding video stream ({cap_color})...\x1b[0m"]
-                while len(vp_rows) < vp_h:
-                    vp_rows.append(" " * left_w)
-            elif cur_layer == "static":
-                vp_rows = []
-                for r in range(vp_h):
-                    if r < len(logo_cells):
-                        vp_rows.append(" " + cells_to_ansi(logo_cells[r], max_w=left_w - 2))
-                    else:
-                        vp_rows.append(" " * left_w)
-            else:
-                vp_rows = [" " + r for r in render_3d_layer(left_w - 2, vp_h, t0, ast, snap)]
-
-            # Embedded FFT Spectrum + Now Playing / Synced Lyrics
-            spec_rows = render_spectrum_rows(left_w, ast)
-            st_icon = "||" if ast["paused"] else ">>"
-            t_disp = (ast["title"] or "No Media Loaded")[:max(10, left_w - 14)]
-            dur_str = f"{fmt_clock(ast['pos_sec'])}/{fmt_clock(ast['duration'])}" if ast["duration"] > 0 else fmt_clock(ast["pos_sec"])
-            np_row1 = f" \x1b[1;36m[{st_icon}]\x1b[0m \x1b[1;37m{t_disp}\x1b[0m"
-            np_row2 = f" \x1b[2m{dur_str} | Vol:{ast['volume']:3d}% | Layer:{cur_layer.upper()}\x1b[0m"
-            if ast["lyric_cur"]:
-                l_txt = ast["lyric_cur"]
-                if len(l_txt) > left_w - 4:
-                    shift = int(t0 * 6) % max(1, len(l_txt) - (left_w - 6))
-                    l_txt = l_txt[shift:shift + left_w - 4]
-                np_row3 = f" \x1b[1;33m~ {l_txt}\x1b[0m"
-            elif ast["lyric_next"]:
-                np_row3 = f" \x1b[2m.. {ast['lyric_next'][:left_w - 5]}\x1b[0m"
-            elif ast["channel"]:
-                np_row3 = f" \x1b[2m{ast['channel'][:left_w - 3]}\x1b[0m"
-            else:
-                np_row3 = f" \x1b[2mCaps:{cap_proto}/{cap_color} Preset:{active_preset}\x1b[0m"
-
-            left_col_rows = (vp_rows[:vp_h] + spec_rows + [np_row1, np_row2, np_row3])[:body_h]
-            while len(left_col_rows) < body_h:
-                left_col_rows.append(" " * left_w)
-
-            # Build right column: Fastfetch header + Interactive Telemetry Modules (+ optional Drill-Down)
-            right_rows = []
-            # Top 3 fastfetch identity lines (host, sep, OS/Kernel)
-            for idx_i in range(min(4, len(info_lines))):
-                right_rows.append(format_info_line(info_lines[idx_i], right_w, row_idx=idx_i))
-
-            bar_w = max(8, min(20, right_w - 28))
-            def hw_row(idx_m, tag, val_str):
-                sel = (idx_m == sel_hw)
-                ptr = "\x1b[1;33m>\x1b[0m " if sel else "  "
-                hl = "\x1b[48;5;236m" if sel else ""
-                return f"{ptr}{hl}\x1b[1;36m{tag:<4}\x1b[0m{hl} {val_str}\x1b[0m"
-
-            cpu_t_s = f" {snap['cpu_temp']:.0f}C" if snap["cpu_temp"] is not None else ""
-            right_rows.append(hw_row(0, "CPU", f"{fmt_bar(snap['cpu_pct'], bar_w)} {snap['cpu_pct']:5.1f}%{cpu_t_s}"))
-            # Per-core compact sparkline row
-            if snap["per_core"]:
-                core_glyphs = "▁▂▃▄▅▆▇█" if cap_color != "basic" else ".:-=+*#@"
-                c_bars = []
-                for cp in snap["per_core"][:min(16, max(4, right_w - 14))]:
-                    g = core_glyphs[min(7, int(cp * 7.9 / 100.0))]
-                    if cap_color == "truecolor":
-                        cc = rgb_fg(245, 78, 88) if cp >= 85 else (rgb_fg(245, 185, 66) if cp >= 60 else rgb_fg(80, 220, 155))
-                        c_bars.append(f"{cc}{g}\x1b[0m")
-                    else:
-                        c_bars.append(g)
-                right_rows.append(f"      \x1b[2mCores({len(snap['per_core'])}):\x1b[0m {''.join(c_bars)} \x1b[2mLoad {snap['load_1']:.2f}\x1b[0m")
-
-            if snap["gpu_pct"] is not None:
-                gt = f" {snap['gpu_temp']:.0f}C" if snap["gpu_temp"] is not None else ""
-                right_rows.append(hw_row(1, "GPU", f"{fmt_bar(snap['gpu_pct'], bar_w)} {snap['gpu_pct']:5.1f}%{gt}"))
-            elif snap["gpu_temp"] is not None:
-                right_rows.append(hw_row(1, "GPU", f"Temp {snap['gpu_temp']:.0f}C {snap['gpu_name']}"))
-            else:
-                right_rows.append(hw_row(1, "GPU", "\x1b[2mNo DRM/NVML telemetry sensor\x1b[0m"))
-
-            sw_s = f" Swp:{snap['swap_used_gb']:.1f}G" if snap["swap_tot_gb"] > 0.05 else ""
-            right_rows.append(hw_row(2, "MEM", f"{fmt_bar(snap['mem_pct'], bar_w)} {snap['mem_used_gb']:.1f}/{snap['mem_tot_gb']:.1f}G{sw_s}"))
-            right_rows.append(hw_row(3, "DISK", f"R:{snap['disk_read_mbs']:5.1f} MB/s  W:{snap['disk_write_mbs']:5.1f} MB/s"))
-            right_rows.append(hw_row(4, "NET", f"Rx:{snap['net_rx_kbs']:6.1f} KB/s  Tx:{snap['net_tx_kbs']:6.1f} KB/s"))
-            if snap["bat_pct"] is not None:
-                right_rows.append(hw_row(5, "BAT", f"{fmt_bar(snap['bat_pct'], bar_w)} {snap['bat_pct']:3d}% {snap['bat_state']}"))
-            else:
-                right_rows.append(hw_row(5, "BAT", "\x1b[2mAC Power / Desktop\x1b[0m"))
-
-            if snap["alerts"]:
-                right_rows.append(f"  \x1b[1;31m[ALERT]\x1b[0m \x1b[31m{' | '.join(snap['alerts'])[:right_w - 10]}\x1b[0m")
-
-            if drilldown_open:
-                right_rows.append(f" \x1b[1;33m-- Top Processes ({hw_modules[sel_hw]} | sort:{proc_sort.upper()} [o]) --\x1b[0m")
-                procs = list(snap.get("procs") or [])
-                if proc_sort == "mem":
-                    procs.sort(key=lambda p: p["mem_mb"], reverse=True)
-                else:
-                    procs.sort(key=lambda p: p["cpu"], reverse=True)
-                avail_p = max(3, body_h - len(right_rows))
-                for pr in procs[:avail_p]:
-                    right_rows.append(f"  \x1b[2m{pr['pid']:>6}\x1b[0m \x1b[1;37m{pr['name']:<16}\x1b[0m \x1b[36m{pr['cpu']:5.1f}%\x1b[0m \x1b[33m{pr['mem_mb']:6.1f}M\x1b[0m")
-            else:
-                # Fill remaining lines with real fastfetch info lines
-                for idx_i in range(4, len(info_lines)):
-                    if len(right_rows) >= body_h:
-                        break
-                    right_rows.append(format_info_line(info_lines[idx_i], right_w, row_idx=idx_i))
-
-            while len(right_rows) < body_h:
-                right_rows.append("")
-
-            # Compose full frame buffer for differential renderer
-            frame_lines = []
-            if not clean_mode:
-                therm_tag = "THERM:ON" if thermal_bind else "THERM:OFF"
-                hdr = f" \x1b[1;36mFASTFETCH LIVE ENGINE\x1b[0m \x1b[2m| Layer:\x1b[1;33m{cur_layer.upper()}\x1b[0m \x1b[2m| Shader:\x1b[1;35m{shader_names[shader_mode]}\x1b[0m \x1b[2m| {therm_tag} | Caps:{cap_proto}/{cap_color}\x1b[0m"
-                frame_lines.append(hdr)
-                frame_lines.append("\x1b[36m" + ("─" * max(10, cols - 1)) + "\x1b[0m")
-
-            for r in range(body_h):
-                # Position right column explicitly so ANSI escape lengths in left viewport never shift right pane
-                frame_lines.append(f"{left_col_rows[r]}\x1b[{left_w + 2}G\x1b[2m│\x1b[0m {right_rows[r]}")
-
-            if not clean_mode:
-                if toast_msg and time.monotonic() < toast_until:
-                    frame_lines.append(f" \x1b[1;32m* {toast_msg}\x1b[0m")
-                else:
-                    frame_lines.append(f" \x1b[2m[Tab/Arrows] {hw_modules[sel_hw]}  [Enter/d] Procs  [1-9] Preset  [s] Shader  [t] Thermal  [h] Zen  [p] Snap\x1b[0m")
-                frame_lines.append("\x1b[48;5;235m\x1b[1;36m [Space]\x1b[0m\x1b[48;5;235m Play/Pause \x1b[1;33m[[/]]\x1b[0m\x1b[48;5;235m Seek \x1b[1;32m[v]\x1b[0m\x1b[48;5;235m Layer \x1b[1;35m[+/-]\x1b[0m\x1b[48;5;235m Vol \x1b[1;36m[</>/1-9]\x1b[0m\x1b[48;5;235m Track/Preset \x1b[1;31m[q]\x1b[0m\x1b[48;5;235m Quit")
-
-            diff.render(frame_lines, cols, rows)
-
-            dt = time.monotonic() - t0
-            if dt < 0.032:
-                time.sleep(0.032 - dt)
-    finally:
-        video.stop()
-        audio.stop()
-        telemetry.stop()
-
-
 def dispatch_fx_name(fn):
     fn = fx_aliases.get(fn, game_aliases.get(fn, fn))
     if fn in game_aliases: return dispatch_game_name(fn)
-    if fn == "live": return run_live_engine()
     if fn == "canvas": return run_interact_sandbox()
     if fn == "hand": return run_hand_fx()
     if fn == "3d": return run_3d_fx()
@@ -16126,9 +15396,7 @@ def dispatch_fx_name(fn):
 
 try:
     enter_screen()
-    if category == "live" or mode == "live":
-        run_live_engine()
-    elif category == "game":
+    if category == "game":
         if mode in game_aliases:
             dispatch_game_name(mode)
         else:
@@ -16282,10 +15550,6 @@ run_ff_fx() {
       rm -f "$ACTIVE_FX_FILE" "$FAST_META" 2>/dev/null || true
       echo "Default startup effect disabled"
       return 0 ;;
-    live)
-      shift || true
-      run_ff_live "$@"
-      return $? ;;
     canvas|interact|sandbox)
       _ff_run_interactive_engine "interact" "sandbox"
       return $? ;;
@@ -16327,106 +15591,6 @@ run_ff_interact() {
   else
     _ff_run_interactive_engine "interact" "sandbox"
   fi
-}
-
-run_ff_live() {
-  local yt_spec="${FF_LIVE_YT_SPEC:-}"
-  local live_layer="${FF_LIVE_LAYER:-}"
-  local media_file="${FF_LIVE_MEDIA:-}"
-  local yt_id="${FF_LIVE_YT_ID:-}"
-  local media_title="${FF_LIVE_TITLE:-}"
-  local media_chan="${FF_LIVE_CHAN:-}"
-  local media_dur="${FF_LIVE_DUR:-0}"
-  local start_s="${FF_VIDEO_START:-0}"
-  local dur_s="${FF_VIDEO_DURATION:-0}"
-  local no_loopback=0
-  local want_clean="${FF_CLEAN_DISPLAY:-0}"
-
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --yt)        yt_spec="${2:-}"; shift 2 || break ;;
-      --yt=*)      yt_spec="${1#--yt=}"; shift ;;
-      --media)     media_file="${2:-}"; shift 2 || break ;;
-      --media=*)   media_file="${1#--media=}"; shift ;;
-      --start)     start_s=$(_parse_time_sec "${2:-0}"); shift 2 || break ;;
-      --start=*)   start_s=$(_parse_time_sec "${1#--start=}"); shift ;;
-      --duration)  dur_s=$(_parse_time_sec "${2:-0}"); shift 2 || break ;;
-      --duration=*) dur_s=$(_parse_time_sec "${1#--duration=}"); shift ;;
-      --layer|--mode|--live-mode)
-        live_layer="${2:-3d}"; shift 2 || break ;;
-      --layer=*|--mode=*|--live-mode=*)
-        live_layer="${1#*=}"; shift ;;
-      --visualizer|--viz|--audio)
-        live_layer="3d"; shift ;;
-      --video)
-        live_layer="video"; shift ;;
-      --static)
-        live_layer="static"; shift ;;
-      --no-loopback)
-        no_loopback=1; shift ;;
-      --clean|--no-controls)
-        want_clean=1; shift ;;
-      *)
-        if [ -z "$yt_spec" ] && [ -z "$media_file" ]; then
-          if [ -f "$1" ]; then media_file="$1"; else yt_spec="$1"; fi
-        fi
-        shift ;;
-    esac
-  done
-
-  if [ -n "$yt_spec" ]; then
-    local resolved=""
-    if resolved=$(_yt_resolve_for_live "$yt_spec"); then
-      IFS=$'\t' read -r media_file yt_id media_title media_chan media_dur <<< "$resolved"
-    fi
-  fi
-
-  # Auto-discover active video logo from config.jsonc if none explicitly provided
-  if [ -z "$media_file" ] && [ -f "$CONFIG_FILE" ]; then
-    local cfg_src=""
-    cfg_src=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-    if [ -n "$cfg_src" ] && [ -f "$cfg_src" ]; then
-      case "${cfg_src,,}" in
-        *.mp4|*.mkv|*.webm|*.mov|*.gif|*.m4a|*.mp3|*.opus|*.wav)
-          media_file="$cfg_src"
-          local bn
-          bn=$(basename "$cfg_src")
-          if [[ "$bn" =~ ^yt-([A-Za-z0-9_-]{11})\. ]]; then
-            yt_id="${BASH_REMATCH[1]}"
-          fi
-          ;;
-      esac
-    fi
-  fi
-
-  [ -n "$media_dur" ] && media_dur=$(_parse_time_sec "$media_dur")
-
-  local lyrics_file=""
-  if [ -n "$yt_id" ] || [ -n "$media_file" ]; then
-    local tmp_lyr=""
-    tmp_lyr=$(mktemp "$CONFIG_DIR/.live_lyrics.XXXXXX.json" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/ff_lyrics.XXXXXX.json")
-    CLEANUP_FILES+=("$tmp_lyr")
-    if _yt_fetch_captions "$media_file" "$yt_id" "$tmp_lyr" 2>/dev/null && [ -s "$tmp_lyr" ]; then
-      lyrics_file="$tmp_lyr"
-    fi
-  fi
-
-  local loopback_flag="1"
-  [ "$no_loopback" -eq 1 ] && loopback_flag="0"
-
-  FF_CLEAN_DISPLAY="$want_clean" \
-  FF_LIVE_MEDIA="$media_file" \
-  FF_LIVE_YT_ID="$yt_id" \
-  FF_LIVE_TITLE="$media_title" \
-  FF_LIVE_CHAN="$media_chan" \
-  FF_LIVE_DUR="${media_dur:-0}" \
-  FF_LIVE_LYRICS="$lyrics_file" \
-  FF_LIVE_LAYER="$live_layer" \
-  FF_VIDEO_START="$start_s" \
-  FF_VIDEO_DURATION="$dur_s" \
-  FF_LIVE_LOOPBACK="$loopback_flag" \
-    _ff_run_interactive_engine "live" "live"
-  return 0
 }
 
 # ── Doctor (with --fix auto-repair) ─────────────────────────
@@ -16728,11 +15892,14 @@ _ff_complete() {
       local _ldir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/logos"
       local _lfiles=""
       [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
-      COMPREPLY=( $(compgen -W "preset fit preview install remove random width height size padding position auto none ${_lfiles}" -- "$cur") ); return ;;
-    color)     COMPREPLY=( $(compgen -W "list names search theme audit reset" -- "$cur") ); return ;;
+      COMPREPLY=( $(compgen -W "preset fit preview install remove random ascii fetch width height size padding position auto none ${_lfiles}" -- "$cur") ); return ;;
+    color)     COMPREPLY=( $(compgen -W "list names search theme gradient audit reset" -- "$cur") ); return ;;
+    gradient|grad) COMPREPLY=( $(compgen -W "list cyber aurora ember mint vapor gold ocean sunset" -- "$cur") ); return ;;
     theme)     COMPREPLY=( $(compgen -W "list nord catppuccin dracula gruvbox gruvbox-light tokyonight rosepine monokai matrix sunset ocean everforest kanagawa onedark solarized ayu material synthwave random" -- "$cur") ); return ;;
     audit)     COMPREPLY=( $(compgen -W "--fix --dark --light" -- "$cur") ); return ;;
-    display)   COMPREPLY=( $(compgen -W "tui show separator color bars keywidth icons frame compact reset" -- "$cur") ); return ;;
+    display)   COMPREPLY=( $(compgen -W "tui show separator color bars keywidth icons frame compact responsive reset" -- "$cur") ); return ;;
+    responsive|auto-layout) COMPREPLY=( $(compgen -W "on off toggle status" -- "$cur") ); return ;;
+    style|recipe|recipes) COMPREPLY=( $(compgen -W "list minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass" -- "$cur") ); return ;;
     bars|bar)  COMPREPLY=( $(compgen -W "on blocks line pill dots width off" -- "$cur") ); return ;;
     icons|icon) COMPREPLY=( $(compgen -W "nerd icon-only ascii none" -- "$cur") ); return ;;
     frame)     COMPREPLY=( $(compgen -W "rounded sharp double minimal none" -- "$cur") ); return ;;
@@ -16743,8 +15910,7 @@ _ff_complete() {
       local _lfiles=""
       [ -d "$_ldir" ] && _lfiles=$(ls -1 "$_ldir" 2>/dev/null | tr '\n' ' ')
       COMPREPLY=( $(compgen -W "play --audio --fps --speed --start --duration --once --no-loop --volume ${_lfiles}" -- "$cur") ); return ;;
-    youtube|yt) COMPREPLY=( $(compgen -W "search cookies --audio --play --live --visualizer --start --duration --fps -f" -- "$cur") ); return ;;
-    live|--live) COMPREPLY=( $(compgen -W "--yt --media --start --duration --layer --video --visualizer --static --no-loopback --clean" -- "$cur") ); return ;;
+    youtube|yt) COMPREPLY=( $(compgen -W "search cookies --audio --play --start --duration --fps -f" -- "$cur") ); return ;;
     sync-theme|--sync-theme) COMPREPLY=( $(compgen -W "auto wallpaper terminal" -- "$cur") ); return ;;
     fetch)     COMPREPLY=( $(compgen -W "tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style help" -- "$cur") ); return ;;
     neofetch)  COMPREPLY=( $(compgen -W "tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell" -- "$cur") ); return ;;
@@ -16753,19 +15919,23 @@ _ff_complete() {
     preset)    COMPREPLY=( $(compgen -W "default minimal dev laptop compact-nerd logo-only player pfetch neofetch hardware server full" -- "$cur") ); return ;;
     profile)   COMPREPLY=( $(compgen -W "list save load clone rename diff export delete" -- "$cur") ); return ;;
     snapshot|snap) COMPREPLY=( $(compgen -W "svg ansi md txt" -- "$cur") ); return ;;
+    copy|clip|clipboard) COMPREPLY=( $(compgen -W "txt md ansi" -- "$cur") ); return ;;
+    clock)     COMPREPLY=( $(compgen -W "12h 24h --once" -- "$cur") ); return ;;
+    history|timeline) COMPREPLY=( $(compgen -W "list" -- "$cur") ); return ;;
+    tui-theme|accent) COMPREPLY=( $(compgen -W "status list cycle cyan lavender emerald amber rose mono" -- "$cur") ); return ;;
     lint)      COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
     bench|benchmark) COMPREPLY=( $(compgen -W "--modules 3 5 10" -- "$cur") ); return ;;
     cache)     COMPREPLY=( $(compgen -W "status prune" -- "$cur") ); return ;;
-    autostart) COMPREPLY=( $(compgen -W "status on live off" -- "$cur") ); return ;;
+    autostart) COMPREPLY=( $(compgen -W "status on off" -- "$cur") ); return ;;
     dotfiles)  COMPREPLY=( $(compgen -W "export" -- "$cur") ); return ;;
     undo)      COMPREPLY=( $(compgen -W "list 1 2 3 5" -- "$cur") ); return ;;
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
-    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status live canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks pulse sysmon matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
+    fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks pulse sysmon matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
     game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--live --yt --start --duration --live-mode --visualizer --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact live sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -16780,20 +15950,20 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--live --yt --start --duration --live-mode --visualizer --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact live sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
   fi
   case "${words[2]}" in
-    logo)      _values 'logo' preset fit preview install remove random width height size padding position auto none ;;
-    color)     _values 'color' list names search theme audit reset ;;
-    display)   _values 'display' tui show separator color bars keywidth icons frame compact reset auto off on ;;
+    logo)      _values 'logo' preset fit preview install remove random ascii fetch width height size padding position auto none ;;
+    color)     _values 'color' list names search theme gradient audit reset ;;
+    display)   _values 'display' tui show separator color bars keywidth icons frame compact responsive reset auto off on ;;
+    style|recipe|recipes) _values 'style' list minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass ;;
     chafa)     _values 'chafa' on off raw fit size ;;
     kitty)     _values 'kitty' on icat direct protocol off size ;;
     gif|video) _values 'gif' play --audio --fps --speed --start --duration --once --no-loop --volume ;;
-    youtube|yt) _values 'youtube' search cookies --audio --play --live --visualizer --start --duration --fps -f ;;
-    live|--live) _values 'live' --yt --media --start --duration --layer --video --visualizer --static --no-loopback --clean ;;
+    youtube|yt) _values 'youtube' search cookies --audio --play --start --duration --fps -f ;;
     sync-theme|--sync-theme) _values 'sync-theme' auto wallpaper terminal ;;
     fetch)     _values 'fetch' tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style ;;
     neofetch)  _values 'neofetch' tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell ;;
@@ -16802,13 +15972,17 @@ _ff() {
     preset)    _values 'preset' default minimal dev laptop compact-nerd logo-only player pfetch neofetch hardware server full ;;
     profile)   _values 'profile' list save load clone rename diff export delete ;;
     snapshot|snap) _values 'snapshot' svg ansi md txt ;;
+    copy|clip|clipboard) _values 'copy' txt md ansi ;;
+    clock)     _values 'clock' 12h 24h --once ;;
+    history|timeline) _values 'history' list ;;
+    tui-theme|accent) _values 'accent' status list cycle cyan lavender emerald amber rose mono ;;
     lint)      _values 'lint' --fix ;;
     bench|benchmark) _values 'bench' --modules 3 5 10 ;;
     cache)     _values 'cache' status prune ;;
-    autostart) _values 'autostart' status on live off ;;
+    autostart) _values 'autostart' status on off ;;
     dotfiles)  _values 'dotfiles' export ;;
     undo)      _values 'undo' list 1 2 3 5 ;;
-    fx|effect|effects) _values 'fx' tui list toggle on off set status live canvas hand grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire random ;;
+    fx|effect|effects) _values 'fx' tui list toggle on off set status canvas hand grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire random ;;
     game|games|play|arcade) _values 'game' tui list doom snake breakout tetris invaders pong 2048 flappy life random ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
     update)    _values 'update' check testing --force ;;
@@ -16885,17 +16059,22 @@ complete -c ff -n '__fish_use_subcommand' -a tui -d 'Open the interactive TUI'
 complete -c ff -n '__fish_use_subcommand' -a gallery -d 'Browse built-in & custom logos'
 complete -c ff -n '__fish_use_subcommand' -a fx -d 'Interactive FX studio or startup effect'
 complete -c ff -n '__fish_use_subcommand' -a toggle-fx -d 'Toggle interactive FX on normal ff'
-complete -c ff -n '__fish_use_subcommand' -a live -d 'Launch Live Audio-Reactive Media & Telemetry Dashboard'
+complete -c ff -n '__fish_use_subcommand' -a style -d 'Apply a curated one-command style recipe'
+complete -c ff -n '__fish_use_subcommand' -a recipe -d 'Alias for style'
+complete -c ff -n '__fish_use_subcommand' -a card -d 'Instant truecolor hardware spec card'
+complete -c ff -n '__fish_use_subcommand' -a flex -d 'Alias for card'
+complete -c ff -n '__fish_use_subcommand' -a clock -d 'Centered big-font digital clock screen'
+complete -c ff -n '__fish_use_subcommand' -a copy -d 'Copy fastfetch output to clipboard (OSC 52 fallback)'
+complete -c ff -n '__fish_use_subcommand' -a history -d 'Interactive Undo Time-Machine browser'
+complete -c ff -n '__fish_use_subcommand' -a tui-theme -d 'Switch TUI accent theme (cyan/lavender/emerald/amber/rose/mono)'
 complete -c ff -n '__fish_use_subcommand' -a sync-theme -d 'Auto-extract contrast-checked palette from wallpaper/thumbnail'
 complete -c ff -n '__fish_use_subcommand' -a caps -d 'Inspect Terminal Capability & Auto-Fallback Matrix'
 complete -c ff -n '__fish_use_subcommand' -a interact -d 'Open Unified Interactive Canvas'
 complete -c ff -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c ff -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
-complete -c ff -n '__fish_use_subcommand' -l live -d 'Launch Live Audio-Reactive Media & Telemetry Dashboard'
-complete -c ff -n '__fish_use_subcommand' -l yt -d 'Route a YouTube query or URL directly into live mode'
 complete -c ff -n '__fish_use_subcommand' -l watch -d 'Zero-flicker auto-refreshing fetch monitor'
-complete -c ff -n '__fish_use_subcommand' -l start -d 'Trim/start timestamp for video or live playback (sec or MM:SS)'
-complete -c ff -n '__fish_use_subcommand' -l duration -d 'Loop duration for video or live playback (seconds)'
+complete -c ff -n '__fish_use_subcommand' -l start -d 'Trim/start timestamp for video playback (sec or MM:SS)'
+complete -c ff -n '__fish_use_subcommand' -l duration -d 'Loop duration for video playback (seconds)'
 complete -c ff -n '__fish_use_subcommand' -l sync-theme -d 'Sync palette from wallpaper, terminal, or YouTube thumbnail'
 complete -c ff -n '__fish_use_subcommand' -l audio -d 'Play audio along with video logo'
 complete -c ff -n '__fish_use_subcommand' -l once -d 'Play video logo once and exit without looping'
@@ -16906,14 +16085,15 @@ complete -c ff -n '__fish_use_subcommand' -l static -d 'Render animated/video lo
 complete -c ff -n '__fish_use_subcommand' -l no-fx -d 'Run normal fastfetch without startup FX'
 complete -c ff -n '__fish_use_subcommand' -l toggle-fx -d 'Toggle startup FX on normal ff'
 complete -c ff -n '__fish_use_subcommand' -l chafa -d 'Force chafa rendering for this run'
-complete -c ff -n '__fish_seen_subcommand_from fx' -a 'toggle on off set status list live hand 3d gravity vortex laser chomp fireworks pulse sysmon matrix rainbow glitch fire wave canvas'
-complete -c ff -n '__fish_seen_subcommand_from logo' -a 'preset fit preview install remove random width height size padding position auto none'
-complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme audit reset'
-complete -c ff -n '__fish_seen_subcommand_from display' -a 'tui show separator color bars keywidth icons frame compact reset auto off on'
+complete -c ff -n '__fish_seen_subcommand_from fx' -a 'toggle on off set status list hand 3d gravity vortex laser chomp fireworks pulse sysmon matrix rainbow glitch fire wave canvas'
+complete -c ff -n '__fish_seen_subcommand_from logo' -a 'preset fit preview install remove random ascii fetch width height size padding position auto none'
+complete -c ff -n '__fish_seen_subcommand_from color' -a 'list names search theme gradient audit reset'
+complete -c ff -n '__fish_seen_subcommand_from style recipe' -a 'list minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass'
+complete -c ff -n '__fish_seen_subcommand_from display' -a 'tui show separator color bars keywidth icons frame compact responsive reset auto off on'
 complete -c ff -n '__fish_seen_subcommand_from chafa' -a 'on off raw fit size'
 complete -c ff -n '__fish_seen_subcommand_from kitty' -a 'on icat direct protocol off size'
 complete -c ff -n '__fish_seen_subcommand_from gif video' -a 'play --audio --fps --speed --start --duration --once --no-loop --volume'
-complete -c ff -n '__fish_seen_subcommand_from youtube yt' -a 'search cookies --audio --play --live --visualizer --start --duration --fps -f'
+complete -c ff -n '__fish_seen_subcommand_from youtube yt' -a 'search cookies --audio --play --start --duration --fps -f'
 complete -c ff -n '__fish_seen_subcommand_from fetch' -a 'tui gallery logo speed spin size depth light shading solid-edges box title color separator field custom status edit undo reset style'
 complete -c ff -n '__fish_seen_subcommand_from neofetch' -a 'tui gallery logo backend separator color status edit undo reset import apply real cpu gpu ram os host kernel uptime shell'
 complete -c ff -n '__fish_seen_subcommand_from image' -a 'on raw off'
@@ -16921,10 +16101,13 @@ complete -c ff -n '__fish_seen_subcommand_from module' -a 'list add custom cmd r
 complete -c ff -n '__fish_seen_subcommand_from preset' -a 'default minimal dev laptop compact-nerd logo-only player pfetch neofetch hardware server full'
 complete -c ff -n '__fish_seen_subcommand_from profile' -a 'list save load clone rename diff export delete'
 complete -c ff -n '__fish_seen_subcommand_from snapshot snap' -a 'svg ansi md txt'
+complete -c ff -n '__fish_seen_subcommand_from copy clip' -a 'txt md ansi'
+complete -c ff -n '__fish_seen_subcommand_from clock' -a '12h 24h --once'
+complete -c ff -n '__fish_seen_subcommand_from tui-theme accent' -a 'status list cycle cyan lavender emerald amber rose mono'
 complete -c ff -n '__fish_seen_subcommand_from lint' -a '--fix'
 complete -c ff -n '__fish_seen_subcommand_from bench benchmark' -a '--modules 3 5 10'
 complete -c ff -n '__fish_seen_subcommand_from cache' -a 'status prune'
-complete -c ff -n '__fish_seen_subcommand_from autostart' -a 'status on live off'
+complete -c ff -n '__fish_seen_subcommand_from autostart' -a 'status on off'
 complete -c ff -n '__fish_seen_subcommand_from dotfiles' -a 'export'
 complete -c ff -n '__fish_seen_subcommand_from undo' -a 'list 1 2 3 5'
 complete -c ff -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish install'
@@ -16984,21 +16167,25 @@ Configuration, History & Direct Edit:
   set <dot.path> <val>  Set any dot-path in config.jsonc (auto-typed JSON + undo safe)
   undo [list|N]         Multi-step undo history (up to 20 steps; 'undo list' shows timeline)
   redo                  Redo a previously undone config change
+  history [list]        Interactive Undo Time-Machine browser (preview, diff & restore)
   edit                  Open config in \$EDITOR with post-edit validation & auto-revert
   preview               Run fastfetch immediately with current config
   reset [name]          Reset config or individual module to default
   search <term>         Search modules and colors for a term
   diff [backup]         Diff current config against a backup
 
-Diagnostics, Profiling & Maintenance:
+Instant Views, Diagnostics & Maintenance:
+  card|flex             Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)
+  clock [12h|24h]       Centered big-font digital clock + system mini-strip (--once supported)
+  copy [txt|md|ansi]    Copy fastfetch output straight to clipboard (native + OSC 52 SSH)
+  watch [sec]           Zero-flicker auto-refreshing terminal monitor (alias: --watch)
   lint [--fix]          Config health score (0-100): syntax, paths, caps, dupes (--fix repairs)
   bench [runs|--modules] Benchmark startup time or profile per-module ms latency (--modules)
   caps                  Print detected Terminal Capability & Auto-Fallback Matrix
   cache [status|prune]  Inspect disk usage or safely prune stale caches & old backups
   doctor [--fix]        Check environment & binaries (pass --fix to auto-repair)
   diag                  Show full diagnostics report
-  watch [sec]           Zero-flicker auto-refreshing terminal monitor (alias: --watch)
-  autostart <status|on|live|off>  Configure guarded interactive-shell startup hook
+  autostart <status|on|off>  Configure guarded interactive-shell startup hook
 
 Share, Export & Profiles:
   snapshot <svg|ansi|md|txt> [out]  Render a truecolor SVG terminal card, ANSI, Markdown, or text
@@ -17008,8 +16195,10 @@ Share, Export & Profiles:
   profile <list|save|load|clone|rename|diff|export|delete> [args]  Manage named profiles
   workspace             Open Workspace, Profiles & Export TUI Hub
 
-Logo & Colors:
+Logo, Gradients & Colors:
   logo [name|fit|random|auto|none]  Show/set logo, "fit", "random", "auto", or "none"
+  logo ascii <img|path> [w] [blocks|braille|ascii]  Convert image to portable terminal art
+  logo fetch <url|gh:user> [--ascii]  Download GitHub avatar or image URL into logos/
   logo preset <compact|balanced|cinematic|banner>  Apply proportioned logo size & padding
   logo install          Install bundled ASCII art logos
   logo remove <name>    Delete a custom logo or saved YouTube video from logos/
@@ -17020,35 +16209,33 @@ Logo & Colors:
   logo position <p>     Set logo position: left, top, or right
   color <slot> <c>      Set logo color slot (1-9), e.g. ff color 1 blue
   color theme <name|list|random>  Apply one of 18 themes (also syncs 3D FX accents)
+  color gradient <preset|c1> [c2] Apply 6-stop truecolor RGB gradient (cyber, aurora, ember, ...)
   color audit [--fix] [--light|--dark]  WCAG 2.1 contrast ratio audit & auto-harmonizer
   sync-theme [src]      Extract contrast-checked palette from wallpaper, terminal, or yt:<id>
   color list|names|search|reset   Inspect, search with swatches, or reset logo colors
   random|shuffle        Roll a random logo + color theme combo and preview it
   list-logos            List available built-in and custom logos
   gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty)
-  youtube|yt search [q] Interactive YouTube Search TUI (Video Loop, Visualizer, Lyrics)
+  ff --audio|--once|--volume N|--speed X|--fps N|--static  Video playback flags
+  youtube|yt search [q] Interactive YouTube Search TUI (Instant Video, Audio & Loop)
   youtube|yt <url>      Download YouTube video as logo & set OS name
   kitty|chafa|image     Configure native Kitty or chafa image rendering
 
-Live Media & Telemetry:
-  live|--live [opts]    Live Audio-Reactive Media & Real-Time Telemetry Dashboard
-                        Controls: [Space] Play/Pause [[/]] Seek [v] Layer [+/-] Vol
-                                  [h] Zen Header [p] Save Snapshot [1-9] Preset [q] Quit
-  ff --yt "<q-or-url>"  Stream/launch YouTube directly in --live (--visualizer, --video)
-  ff --audio|--once|--volume N|--speed X|--fps N|--static  Video playback flags
-
-Display, OS & Quick Module Setters:
+Style Recipes, Display & Quick Module Setters:
+  style|recipe <name|list>  One-command cohesive styles (minimal-mac, cyberpunk, nordic, ...)
+  tui-theme <name|cycle> Switch TUI accent palette (cyan, lavender, emerald, amber, rose, mono)
   <module> "<text>"     Quick-set any module output! e.g. ff cpu "Core X", ff gpu "RTX"
   <module> auto|off|on  Reset a module to real detection, hide/remove it, or enable it
   logo-only|player      Remove all info modules so only your logo or video shows
-  display [tui|show]    Open Display & Header TUI or show current settings
+  display [tui|show]    Open Display & Recipes TUI or show current settings
   display bars <on|blocks|line|pill|dots|width N|off>  Configure usage percentage bars
   display frame <rounded|sharp|double|minimal|none>    Apply clean box borders around info
   display keywidth <4-40|auto>    Align module keys to a fixed column width
   display icons <nerd|icon-only|ascii|none>  Switch Nerd Font / ASCII / plain key style
   display separator <s> Set key-value separator string (e.g. " -> " or "reset")
   display color <k> [t] Set key color (and optional separate title color, or "reset")
-  display compact <on|off>  Toggle compact spacing
+  display compact <on|off>     Toggle compact spacing
+  display responsive <on|off>  Auto-adapt logo position/visibility on narrow terminals
   os|osname [name|random|auto|off|on] Show/set OS name, roll random, reset auto, or hide
   osname-logo <n> [l]   Set OS name and logo (one arg sets both)
 
@@ -17632,9 +16819,9 @@ tui_workspace_hub() {
       _f_menu_item 4 "$sel" "5" "Export Clean Dotfiles"   "strip local caches to a dir"      "$C_YELLOW_B"
       _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     else
-      _f_menu_item 0 "$sel" "1" "Shell Autostart: Normal" "guarded interactive ff on login"  "$C_GREEN_B"
-      _f_menu_item 1 "$sel" "2" "Shell Autostart: Live"   "launch ff --live on login"        "$C_CYAN_B"
-      _f_menu_item 2 "$sel" "3" "Shell Autostart: Off"    "remove startup block cleanly"     "$C_YELLOW_B"
+      _f_menu_item 0 "$sel" "1" "Shell Autostart: On"     "guarded interactive ff on login"  "$C_GREEN_B"
+      _f_menu_item 1 "$sel" "2" "Shell Autostart: Off"    "remove startup block cleanly"     "$C_YELLOW_B"
+      _f_menu_item 2 "$sel" "3" "Copy Output (Clipboard)" "plain/md via wl-copy/xclip/OSC52" "$C_CYAN_B"
       _f_blank
       _f_menu_item 3 "$sel" "4" "Watch Mode (Sidebar)"    "lightweight auto-refresh loop"    "$C_MAGENTA_B"
       _f_menu_item 4 "$sel" "5" "Direct JSONC Get / Set"  "inspect or patch any dot.path"    "$C_CYAN_B"
@@ -17771,8 +16958,8 @@ tui_workspace_hub() {
       case "$_KEY" in 1|2|3|4|5|0) act="$_KEY" ;; esac
       case "$act" in
         1) toast=$(manage_autostart on 2>&1 | head -n 1 || echo "Autostart updated") ;;
-        2) toast=$(manage_autostart live 2>&1 | head -n 1 || echo "Live autostart updated") ;;
-        3) toast=$(manage_autostart off 2>&1 | head -n 1 || echo "Autostart removed") ;;
+        2) toast=$(manage_autostart off 2>&1 | head -n 1 || echo "Autostart removed") ;;
+        3) toast=$(copy_snapshot txt 2>&1 | head -n 1 || echo "Copied snapshot to clipboard") ;;
         4)
           _cursor_show
           local wsec=""
@@ -17905,7 +17092,7 @@ tui_system_hub() {
     else
       _f_menu_item 0 "$sel" "1" "Undo Previous Step"      "${st_undo} step(s) in history"    "$C_CYAN_B"
       _f_menu_item 1 "$sel" "2" "Redo Next Step"          "${st_redo} step(s) available"     "$C_GREEN_B"
-      _f_menu_item 2 "$sel" "3" "Inspect Undo Timeline"   "list 20-step history ring"        "$C_YELLOW_B"
+      _f_menu_item 2 "$sel" "3" "Undo Time-Machine"       "browse, diff & restore snapshots" "$C_YELLOW_B"
       _f_blank
       _f_menu_item 3 "$sel" "4" "Reset Single Module"     "restore one module to auto"       "$C_YELLOW_B"
       _f_menu_item 4 "$sel" "5" "Reset Default Modules"   "restore 18 default modules"       "$C_YELLOW_B"
@@ -18013,7 +17200,7 @@ tui_system_hub() {
       case "$act" in
         1) undo_last >/dev/null 2>&1 || true; toast="Undid previous step"; dirty=1 ;;
         2) redo_last >/dev/null 2>&1 || true; toast="Redid next step"; dirty=1 ;;
-        3) _cursor_show; printf '\033[2J\033[H'; list_undo_history; echo ""; _tui_pause; printf '\033[2J\033[H' ;;
+        3) tui_history_browser; dirty=1; printf '\033[2J\033[H' ;;
         4)
           _cursor_show
           local rname=""
@@ -18031,9 +17218,19 @@ tui_system_hub() {
 # ── TUI Interactive Display, Bars & OS Header Studio ─────────
 tui_display() {
   local tab="${1:-1}"
-  [[ "$tab" =~ ^[12]$ ]] || tab=1
+  [[ "$tab" =~ ^[123]$ ]] || tab=1
   local sel=0 dirty=1 toast=""
-  local cur_sep="(default)" cur_kcol="(default)" cur_tcol="(default)" cur_comp="off" cur_bars="off" cur_kw="auto" cur_icons="string" cur_os="auto" cur_fx_disp="off"
+  local cur_sep="(default)" cur_kcol="(default)" cur_tcol="(default)" cur_comp="off" cur_bars="off" cur_kw="auto" cur_icons="string" cur_os="auto" cur_fx_disp="off" cur_resp="off"
+  local -a recipes=(minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass)
+  local -a recipe_desc=(
+    "macOS minimal, slate palette, clean spacing"
+    "neon cyber gradient, sharp frame, pill bars"
+    "Nord ice palette, rounded frame, slim bars"
+    "phosphor Matrix green, double border, blocks"
+    "Tokyo Night, 12-col aligned keys, slim bars"
+    "6-line pfetch ultra-fast, Catppuccin palette"
+    "Rose-Pine glass look, dots bars, icon-only"
+  )
   printf '\033[2J\033[H'
   while true; do
     _cursor_hide
@@ -18050,55 +17247,70 @@ tui_display() {
       cur_os=$(get_osname 2>/dev/null || echo "auto")
       [ "${#cur_os}" -gt 38 ] && cur_os="${cur_os:0:35}..."
       cur_fx_disp="off"
-      [ -s "$ACTIVE_FX_FILE" ] && cur_fx_disp=$(cat "$ACTIVE_FX_FILE" 2>/dev/null || echo "off")
+      [ -s "$ACTIVE_FX_FILE" ] && IFS= read -r cur_fx_disp < "$ACTIVE_FX_FILE" 2>/dev/null || cur_fx_disp="off"
       [ -z "$cur_fx_disp" ] && cur_fx_disp="off"
+      cur_resp="off"
+      [ -f "$CONFIG_DIR/.responsive_mode" ] && cur_resp="on"
       dirty=0
     fi
 
-    local count=9
+    local count=10
     [ "$tab" -eq 2 ] && count=7
+    [ "$tab" -eq 3 ] && count=8
     [ "$sel" -ge "$count" ] && sel=$((count - 1))
 
-    local t1="${C_DIM}   Layout, Bars & Frames   ${C_RST}"
-    local t2="${C_DIM}   OS Name & Header Line   ${C_RST}"
-    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_CYAN_B}${C_BOLD}▸  Layout, Bars & Frames   ${C_RST}"
-    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸  OS Name & Header Line   ${C_RST}"
+    local t1="${C_DIM}  Layout & Bars   ${C_RST}"
+    local t2="${C_DIM}  OS & Header     ${C_RST}"
+    local t3="${C_DIM}  Style Recipes   ${C_RST}"
+    [ "$tab" -eq 1 ] && t1="${C_SEL_BG}${C_ACC_B}${C_BOLD}▸ Layout & Bars   ${C_RST}"
+    [ "$tab" -eq 2 ] && t2="${C_SEL_BG}${C_GREEN_B}${C_BOLD}▸ OS & Header     ${C_RST}"
+    [ "$tab" -eq 3 ] && t3="${C_SEL_BG}${C_MAGENTA_B}${C_BOLD}▸ Style Recipes   ${C_RST}"
 
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}Display, Formatting & OS Header${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Display, Recipes & OS Header${C_RST}"
     _f_blank
     _f_sep
     local tab_row="$_FRAME_ROW"
-    _hit_add "$tab_row" 4  34 "tab:1"
-    _hit_add "$tab_row" 35 68 "tab:2"
-    _f_row "   ${t1}   ${t2}"
+    _hit_add "$tab_row" $((4 + _TUI_LM_W))  $((23 + _TUI_LM_W)) "tab:1"
+    _hit_add "$tab_row" $((24 + _TUI_LM_W)) $((44 + _TUI_LM_W)) "tab:2"
+    _hit_add "$tab_row" $((45 + _TUI_LM_W)) $((66 + _TUI_LM_W)) "tab:3"
+    _f_row "   ${t1}  ${t2}  ${t3}"
     _f_sep
     _f_blank
 
     if [ "$tab" -eq 1 ]; then
-      _f_gpad "${C_DIM}Sep:${C_RST} '${cur_sep}'   ${C_DIM}Bars:${C_RST} ${C_CYAN}${cur_bars}${C_RST}   ${C_DIM}KeyW:${C_RST} ${cur_kw}   ${C_DIM}Icons:${C_RST} ${cur_icons}"
+      _f_gpad "${C_DIM}Sep:${C_RST} '${cur_sep}'  ${C_DIM}Bars:${C_RST} ${C_ACC}${cur_bars}${C_RST}  ${C_DIM}KeyW:${C_RST} ${cur_kw}  ${C_DIM}Resp:${C_RST} ${cur_resp}"
       _f_blank
       _f_menu_item 0 "$sel" "1" "Cycle Key Separator"     "currently: '${cur_sep}'"         "$C_GREEN_B"
-      _f_menu_item 1 "$sel" "2" "Cycle Progress Bars"     "blocks / line / pill / dots / off" "$C_CYAN_B"
-      _f_menu_item 2 "$sel" "3" "Cycle Frame Style"       "rounded / sharp / double / min" "$C_CYAN_B"
+      _f_menu_item 1 "$sel" "2" "Cycle Progress Bars"     "blocks / line / pill / dots / off" "$C_ACC_B"
+      _f_menu_item 2 "$sel" "3" "Cycle Frame Style"       "rounded / sharp / double / min" "$C_ACC_B"
       _f_menu_item 3 "$sel" "4" "Align Key Column Width"  "currently: ${cur_kw}"            "$C_GREEN_B"
       _f_menu_item 4 "$sel" "5" "Cycle Key Icon Style"    "nerd / icon-only / ascii / none" "$C_MAGENTA_B"
       _f_menu_item 5 "$sel" "6" "Key & Title Color"       "keys:${cur_kcol}"                "$C_YELLOW_B"
-      _f_menu_item 6 "$sel" "7" "Toggle Compact Mode"     "currently: ${cur_comp}"          "$C_GREEN_B"
-      _f_menu_item 7 "$sel" "8" "Startup FX on 'ff'"      "currently: ${cur_fx_disp}"       "$C_CYAN_B"
-      _f_menu_item 8 "$sel" "0" "Back to Main Menu"       ""                                "$C_RED_B"
-    else
+      _f_menu_item 6 "$sel" "7" "Responsive Auto-Layout"  "narrow panes auto-fit: ${cur_resp}" "$C_GREEN_B"
+      _f_menu_item 7 "$sel" "8" "Toggle Compact Mode"     "currently: ${cur_comp}"          "$C_GREEN_B"
+      _f_menu_item 8 "$sel" "9" "Startup FX on 'ff'"      "currently: ${cur_fx_disp}"       "$C_ACC_B"
+      _f_menu_item 9 "$sel" "0" "Back to Main Menu"       ""                                "$C_RED_B"
+    elif [ "$tab" -eq 2 ]; then
       _f_gpad "${C_DIM}Current OS line:${C_RST} ${C_WHITE}${cur_os}${C_RST}"
       _f_blank
       _f_menu_item 0 "$sel" "1" "Set Custom OS Name"      "override OS label cleanly"       "$C_GREEN_B"
-      _f_menu_item 1 "$sel" "2" "Roll Random OS Name"     "150+ distros & retro OSes"       "$C_CYAN_B"
+      _f_menu_item 1 "$sel" "2" "Roll Random OS Name"     "150+ distros & retro OSes"       "$C_ACC_B"
       _f_menu_item 2 "$sel" "3" "Restore Auto OS"         "detect real system OS"           "$C_GREEN_B"
       _f_menu_item 3 "$sel" "4" "Hide OS Line"            "remove OS row (ff os off)"       "$C_YELLOW_B"
       _f_menu_item 4 "$sel" "5" "Toggle User@Host Title"  "show/hide header & divider"      "$C_YELLOW_B"
       _f_menu_item 5 "$sel" "6" "Logo-Only Mode"          "hide all info rows"              "$C_MAGENTA_B"
       _f_menu_item 6 "$sel" "0" "Back to Main Menu"       ""                                "$C_RED_B"
+    else
+      _f_gpad "${C_DIM}One-click curated look (theme + preset + frame + bars, 1 undo step)${C_RST}"
+      _f_blank
+      local ri=0
+      for ((ri=0; ri<${#recipes[@]}; ri++)); do
+        _f_menu_item "$ri" "$sel" "$((ri + 1))" "${recipes[$ri]}" "${recipe_desc[$ri]}" "$C_ACC_B"
+      done
+      _f_menu_item 7 "$sel" "0" "Back to Main Menu" "" "$C_RED_B"
     fi
 
     _f_blank
@@ -18126,7 +17338,8 @@ tui_display() {
 
     case "$_KEY" in
       RESIZE) continue ;;
-      TAB|SHIFT_TAB|LEFT|RIGHT|h|l) [ "$tab" -eq 1 ] && tab=2 || tab=1; sel=0; continue ;;
+      TAB|RIGHT|l) tab=$(( (tab % 3) + 1 )); sel=0; continue ;;
+      SHIFT_TAB|LEFT|h) tab=$(( ((tab + 1) % 3) + 1 )); sel=0; continue ;;
       UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
       DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H'; continue ;;
@@ -18201,28 +17414,32 @@ tui_display() {
         6)
           _cursor_show
           local kcol="" tcol=""
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Key color (blue, cyan, #7AA2F7, or 'reset'): ")" kcol </dev/tty
+          read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Key color (blue, cyan, #7AA2F7, or 'reset'): ")" kcol </dev/tty
           if [ -n "$kcol" ]; then
-            [ "$kcol" != "reset" ] && [ "$kcol" != "auto" ] && read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Title color (Enter for same): ")" tcol </dev/tty
+            [ "$kcol" != "reset" ] && [ "$kcol" != "auto" ] && read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Title color (Enter for same): ")" tcol </dev/tty
             manage_display color "$kcol" "${tcol:-$kcol}" >/dev/null 2>&1 || true
             toast="Updated display colors"; dirty=1
           fi
           printf '\033[2J\033[H' ;;
         7)
+          manage_display responsive toggle >/dev/null 2>&1 || true
+          [ -f "$CONFIG_DIR/.responsive_mode" ] && toast="Responsive auto-layout: ON" || toast="Responsive auto-layout: OFF"
+          dirty=1 ;;
+        8)
           local ncomp="on"
           [ "$cur_comp" = "on" ] && ncomp="off"
           manage_display compact "$ncomp" >/dev/null 2>&1 || true
           toast="Compact mode: ${ncomp}"; dirty=1 ;;
-        8)
+        9)
           toast=$(run_ff_fx toggle 2>/dev/null | head -n 1 || echo "Toggled startup FX"); dirty=1 ;;
         0) _cursor_show; break ;;
       esac
-    else
+    elif [ "$tab" -eq 2 ]; then
       case "$act" in
         1)
           _cursor_show
           local name=""
-          read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} OS name (or 'auto' / 'off'): ")" name </dev/tty
+          read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} OS name (or 'auto' / 'off'): ")" name </dev/tty
           [ -n "$name" ] && { set_osname "$name" >/dev/null 2>&1 || true; toast="OS updated"; dirty=1; }
           printf '\033[2J\033[H' ;;
         2) toast=$(set_osname_random 2>&1 | head -n 1 || echo "Rolled OS name"); dirty=1 ;;
@@ -18240,13 +17457,21 @@ tui_display() {
         6) clear_all_modules >/dev/null 2>&1 || true; toast="Logo-Only mode active"; dirty=1 ;;
         0) _cursor_show; break ;;
       esac
+    else
+      case "$act" in
+        1|2|3|4|5|6|7)
+          local rname="${recipes[$((act - 1))]}"
+          apply_style_recipe "$rname" >/dev/null 2>&1 || true
+          toast="Applied style recipe: ${rname} (press [v] to preview)"; dirty=1 ;;
+        0) _cursor_show; break ;;
+      esac
     fi
   done
 }
 
 # ── TUI Unified Logo, Media & Renderer Hub ──────────────────
 tui_logo() {
-  local sel=0 count=10 dirty=1 toast=""
+  local sel=0 count=11 dirty=1 toast=""
   local ltype="auto" lsrc="auto" lpos="left" cur_img="disabled" cap_proto="ansi"
   _detect_term_caps 0 0 2>/dev/null || true
   cap_proto="${CAP_PROTO:-ansi}"
@@ -18265,36 +17490,38 @@ tui_logo() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}Logo, Media & Renderer Hub${C_RST}"
-    _f_center "${C_DIM}logo: ${C_WHITE}${ldisp}${C_DIM} (${ltype}, ${lpos})  |  caps: ${C_CYAN}${cap_proto}${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Logo, ASCII & Remote Fetch Hub${C_RST}"
+    _f_center "${C_DIM}logo: ${C_WHITE}${ldisp}${C_DIM} (${ltype}, ${lpos})  ·  caps: ${C_ACC}${cap_proto}${C_RST}"
     _f_blank
     _f_sep
     _f_blank
-    _f_menu_item 0 "$sel" "1" "Logo Gallery"            "browse built-in & custom art"     "$C_CYAN_B"
-    _f_menu_item 1 "$sel" "2" "Set Logo / Image / URL"  "name, file, GIF, video, or YT"    "$C_GREEN_B"
-    _f_menu_item 2 "$sel" "3" "Play Animated Preview"   "GIF/video in logo viewport"       "$C_MAGENTA_B"
+    _f_menu_item 0  "$sel" "1" "Logo Gallery"            "browse built-in & custom art"     "$C_ACC_B"
+    _f_menu_item 1  "$sel" "2" "Set Logo / Image / URL"  "name, file, GIF, video, or YT"    "$C_GREEN_B"
+    _f_menu_item 2  "$sel" "3" "Image -> ASCII / Blocks" "convert PNG/JPG to portable .txt" "$C_MAGENTA_B"
+    _f_menu_item 3  "$sel" "4" "Fetch URL / GitHub"      "gh:username or direct image URL"  "$C_ACC_B"
     _f_blank
-    _f_menu_item 3 "$sel" "4" "Cycle Image Renderer"    "Auto / Kitty / Chafa / Raw"       "$C_YELLOW_B"
-    _f_menu_item 4 "$sel" "5" "Resize or Auto-Fit"      "width, WxH box, or auto-fit"      "$C_GREEN_B"
-    _f_menu_item 5 "$sel" "6" "Layout Presets"          "compact / balanced / cinematic / banner" "$C_CYAN_B"
-    _f_menu_item 6 "$sel" "7" "Position & Padding"      "left / top / right + margins"     "$C_GREEN_B"
+    _f_menu_item 4  "$sel" "5" "Play Animated Preview"   "GIF/video in logo viewport"       "$C_MAGENTA_B"
+    _f_menu_item 5  "$sel" "6" "Cycle Image Renderer"    "Auto / Kitty / Chafa / Raw"       "$C_YELLOW_B"
+    _f_menu_item 6  "$sel" "7" "Resize, Fit & Presets"   "width, WxH, compact/banner/pad"   "$C_GREEN_B"
+    _f_menu_item 7  "$sel" "8" "Position & Padding"      "left / top / right + margins"     "$C_GREEN_B"
     _f_blank
-    _f_menu_item 7 "$sel" "8" "Roll Random Logo"        "instant random built-in logo"     "$C_CYAN_B"
-    _f_menu_item 8 "$sel" "9" "Reset to Auto OS Logo"   "clear custom overrides"           "$C_YELLOW_B"
-    _f_menu_item 9 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
+    _f_menu_item 8  "$sel" "9" "Roll Random Logo"        "instant random built-in logo"     "$C_ACC_B"
+    _f_menu_item 9  "$sel" "r" "Reset to Auto OS Logo"   "clear custom overrides"           "$C_YELLOW_B"
+    _f_menu_item 10 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     _f_blank
     _f_bot
     _frame_add ""
     if [ -n "$toast" ]; then
       _frame_add " ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add " ${C_DIM}[Enter] Select  [v] Preview  [r] Random Logo  [z] Undo  [0/q] Back${C_RST}"
+      _frame_add " ${C_DIM}[Enter] Select  [v] Preview  [z] Undo  [0/q] Back${C_RST}"
     fi
     _frame_flush
 
     _read_key
     toast=""
     local act=""
+    local -a logo_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "r" "0")
     case "$_KEY" in
       RESIZE)   continue ;;
       UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
@@ -18304,14 +17531,13 @@ tui_logo() {
       MOUSE_CLICK)
         if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
           case "$_HIT_MATCH" in
-            item:*) sel="${_HIT_MATCH#item:}"; [ "$sel" -eq 9 ] && act="0" || act=$((sel + 1)) ;;
+            item:*) sel="${_HIT_MATCH#item:}"; act="${logo_keys[$sel]}" ;;
           esac
         else
           continue
         fi ;;
-      ENTER) [ "$sel" -eq 9 ] && act="0" || act=$((sel + 1)) ;;
-      r|R) act="8" ;;
-      v|V|z|Z|1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
+      ENTER) act="${logo_keys[$sel]}" ;;
+      v|V|z|Z|r|R|1|2|3|4|5|6|7|8|9|0|q|Q) act="$_KEY" ;;
       MOUSE_RIGHT|ESC) _cursor_show; break ;;
       *) continue ;;
     esac
@@ -18321,7 +17547,7 @@ tui_logo() {
       2)
         _cursor_show
         local name="" resolved=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Logo name, file/GIF/video path, YouTube URL, or 'none': ")" name </dev/tty
+        read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Logo name, file/GIF/video path, YouTube URL, or 'none': ")" name </dev/tty
         if [ -n "$name" ]; then
           if [[ "$name" =~ ^https?:// ]] && [[ "$name" == *"youtu"* ]]; then
             set_youtube_logo "$name" || true
@@ -18334,10 +17560,35 @@ tui_logo() {
         fi
         printf '\033[2J\033[H' ;;
       3)
+        _cursor_show
+        local img_p="" img_w="" img_st=""
+        read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Image path (PNG/JPG/WebP): ")" img_p </dev/tty
+        if [ -n "$img_p" ]; then
+          read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Width in cols (Enter for 34): ")" img_w </dev/tty
+          read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Style (blocks / braille / ascii, Enter for blocks): ")" img_st </dev/tty
+          convert_logo_ascii "$img_p" "${img_w:-34}" "${img_st:-blocks}" || true
+          dirty=1; _tui_pause
+        fi
+        printf '\033[2J\033[H' ;;
+      4)
+        _cursor_show
+        local fspec="" fasc=""
+        read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} GitHub (gh:username) or https:// image URL: ")" fspec </dev/tty
+        if [ -n "$fspec" ]; then
+          read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Convert to portable ANSI blocks? (y/N): ")" fasc </dev/tty
+          if [[ "${fasc,,}" == y* ]]; then
+            fetch_remote_logo "$fspec" --ascii || true
+          else
+            fetch_remote_logo "$fspec" || true
+          fi
+          dirty=1; _tui_pause
+        fi
+        printf '\033[2J\033[H' ;;
+      5)
         _cursor_show; printf '\033[2J\033[H'
         play_gif_fetch || true
         echo ""; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
-      4)
+      6)
         case "$ltype" in
           auto|builtin|file|none)
             if in_kitty; then set_kitty on >/dev/null 2>&1 || true; toast="Renderer: Kitty native"
@@ -18350,43 +17601,30 @@ tui_logo() {
             set_chafa off >/dev/null 2>&1 || true; toast="Renderer: Auto / ASCII" ;;
         esac
         dirty=1 ;;
-      5)
-        _cursor_show
-        local sz=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Width (e.g. 32), WxH (e.g. 36x18), or Enter to auto-fit: ")" sz </dev/tty
-        if [ -z "$sz" ]; then set_logo_fit
-        elif is_numeric "$sz"; then logo_width "$sz"
-        else set_logo_size "$sz"; fi
-        dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
-      6)
-        local np="balanced"
-        case "$lpos" in
-          top) np="compact" ;;
-          *)
-            local cur_pr=""
-            cur_pr=$(jq_read -r '.logo.padding.right // 4' "$CONFIG_FILE" 2>/dev/null || echo 4)
-            case "$cur_pr" in
-              2) np="balanced" ;;
-              4) np="cinematic" ;;
-              6) np="banner" ;;
-              *) np="compact" ;;
-            esac ;;
-        esac
-        set_logo_preset "$np" >/dev/null 2>&1 || true
-        toast="Logo layout preset: ${np}"; dirty=1 ;;
       7)
         _cursor_show
+        local sz=""
+        read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Width (32), WxH (36x18), preset (compact/balanced/cinematic/banner), or Enter=fit: ")" sz </dev/tty
+        case "$sz" in
+          "") set_logo_fit ;;
+          compact|balanced|cinematic|banner) set_logo_preset "$sz" ;;
+          *)
+            if is_numeric "$sz"; then logo_width "$sz"; else set_logo_size "$sz"; fi ;;
+        esac
+        dirty=1; _tui_pause; printf '\033[2J\033[H' ;;
+      8)
+        _cursor_show
         local pos="" p1="" p2="" p3=""
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Position (left / top / right, Enter to keep '${lpos}'): ")" pos </dev/tty
+        read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Position (left / top / right, Enter to keep '${lpos}'): ")" pos </dev/tty
         [ -n "$pos" ] && { set_logo_position "$pos" || true; dirty=1; }
-        read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Padding (e.g. '4', '1 4 2', 'reset', or Enter to skip): ")" p1 p2 p3 </dev/tty
+        read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Padding (e.g. '4', '1 4 2', 'reset', or Enter to skip): ")" p1 p2 p3 </dev/tty
         [ -n "$p1" ] && { set_logo_padding "$p1" "$p2" "$p3" || true; dirty=1; }
         toast="Updated position/padding"; printf '\033[2J\033[H' ;;
-      8)
+      9)
         local picked=""
         picked=$(set_random_logo 2>&1 | head -n 1 || true)
         toast="${picked:-Rolled random logo}"; dirty=1 ;;
-      9)
+      r|R)
         set_logo "auto" >/dev/null 2>&1 || true
         toast="Logo reset to auto-detect"; dirty=1 ;;
       v|V) tui_live_preview; dirty=1; printf '\033[2J\033[H' ;;
@@ -18469,22 +17707,22 @@ tui_colors() {
     _f_blank
     _f_sep
     local ar1="$_FRAME_ROW"
-    _hit_add "$ar1" 4  24 "act:w"
-    _hit_add "$ar1" 25 46 "act:a"
-    _hit_add "$ar1" 47 68 "act:c"
-    _f_gpad "${C_CYAN_B}w${C_RST}) Sync Wallpaper   ${C_GREEN_B}a${C_RST}) WCAG Contrast Fix  ${C_YELLOW_B}c${C_RST}) Key Color"
+    _hit_add "$ar1" $((4 + _TUI_LM_W))  $((24 + _TUI_LM_W)) "act:g"
+    _hit_add "$ar1" $((25 + _TUI_LM_W)) $((46 + _TUI_LM_W)) "act:w"
+    _hit_add "$ar1" $((47 + _TUI_LM_W)) $((66 + _TUI_LM_W)) "act:a"
+    _f_gpad "${C_MAGENTA_B}g${C_RST}) RGB Gradient     ${C_ACC_B}w${C_RST}) Sync Wallpaper     ${C_GREEN_B}a${C_RST}) WCAG Contrast Fix"
     local ar2="$_FRAME_ROW"
-    _hit_add "$ar2" 4  24 "act:s"
-    _hit_add "$ar2" 25 46 "act:r"
-    _hit_add "$ar2" 47 68 "act:0"
-    _f_gpad "${C_GREEN_B}s${C_RST}) Edit Slot 1-9    ${C_MAGENTA_B}r${C_RST}) Random Theme       ${C_RED_B}0${C_RST}) Reset Palette"
+    _hit_add "$ar2" $((4 + _TUI_LM_W))  $((24 + _TUI_LM_W)) "act:s"
+    _hit_add "$ar2" $((25 + _TUI_LM_W)) $((46 + _TUI_LM_W)) "act:c"
+    _hit_add "$ar2" $((47 + _TUI_LM_W)) $((66 + _TUI_LM_W)) "act:0"
+    _f_gpad "${C_GREEN_B}s${C_RST}) Edit Slot 1-9    ${C_YELLOW_B}c${C_RST}) Key Color          ${C_RED_B}0${C_RST}) Reset Palette"
     _f_blank
     _f_bot
     _frame_add ""
     if [ -n "$toast" ]; then
       _frame_add " ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add " ${C_DIM}[Enter] Apply  [j/k/↑↓] Scroll  [/] Search 175+  [v] Preview  [z] Undo  [q] Back${C_RST}"
+      _frame_add " ${C_DIM}[Enter] Apply  [r] Random  [/] Search 175+  [v] Preview  [z] Undo  [q] Back${C_RST}"
     fi
     _frame_flush
 
@@ -18504,8 +17742,18 @@ tui_colors() {
       RESIZE) continue ;;
       UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )) ;;
       DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )) ;;
-      HOME|g) sel=0 ;;
+      HOME) sel=0 ;;
       END|G)  sel=$((count - 1)) ;;
+      g)
+        _cursor_show
+        local gspec="" g1="" g2=""
+        read -r -p "$(echo -e "${C_ACC_B}▸${C_RST} Gradient preset (cyber/aurora/ember/mint/vapor/gold/ocean/sunset) or 'hex1 hex2': ")" gspec </dev/tty
+        if [ -n "$gspec" ]; then
+          read -r g1 g2 <<< "$gspec"
+          apply_color_gradient "$g1" "$g2" >/dev/null 2>&1 && toast="Applied RGB gradient: ${gspec}" || toast="Invalid gradient input"
+          dirty=1
+        fi
+        printf '\033[2J\033[H' ;;
       ENTER)
         apply_color_theme "${themes[$sel]}" >/dev/null 2>&1 || true
         toast="Applied theme: ${themes[$sel]} (+ synced 3D FX accents)"
@@ -18560,7 +17808,10 @@ tui_live_preview() {
     [ -n "$_tn" ] && preview_themes+=("$_tn")
   done < <(_theme_registry)
   [ "${#preview_themes[@]}" -eq 0 ] && preview_themes=(nord catppuccin dracula gruvbox tokyonight rosepine)
-  local pt_idx=0 status_msg=""
+  local -a pv_recipes=(minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass)
+  local -a pv_frames=(rounded sharp double minimal none)
+  local -a pv_bars=(blocks line pill dots off)
+  local pt_idx=0 pr_idx=0 pf_idx=0 pb_idx=0 status_msg=""
   while true; do
     _cursor_hide
     printf '\033[2J\033[H'
@@ -18568,9 +17819,9 @@ tui_live_preview() {
     _frame_begin
     _f_top
     if [ -n "$status_msg" ]; then
-      _f_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}   ${C_GREEN_B}${status_msg}${C_RST}"
+      _f_center "${C_ACC_B}${C_BOLD}Live Fastfetch Preview${C_RST}   ${C_GREEN_B}${status_msg}${C_RST}"
     else
-      _f_center "${C_CYAN_B}${C_BOLD}Live Fastfetch Preview${C_RST}"
+      _f_center "${C_ACC_B}${C_BOLD}Live Fastfetch Preview${C_RST}"
     fi
     _f_bot
     _frame_flush
@@ -18610,9 +17861,9 @@ tui_live_preview() {
     fi
     echo ""
     if [ "$pv_is_anim" -eq 1 ]; then
-      echo -e "  ${C_GREEN_B}[a] Audio  [p] Animate${C_RST}  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Theme  [s] SVG Card  [z] Undo  [q] Back${C_RST}"
+      echo -e "  ${C_GREEN_B}[a] Audio  [p] Animate${C_RST}  ${C_DIM}[e] Recipe  [c] Theme  [f] Frame  [d] Bars  [y] Copy  [s] SVG  [z] Undo  [q] Back${C_RST}"
     else
-      echo -e "  ${C_DIM}[x] Shuffle  [l] Rand Logo  [c] Theme  [s] SVG Card  [z] Undo  [b] Bench  [q/Enter] Back${C_RST}"
+      echo -e "  ${C_DIM}[e] Recipe  [c] Theme  [f] Frame  [d] Bars  [x] Shuffle  [l] Logo  [y] Copy  [s] SVG  [z] Undo  [q] Back${C_RST}"
     fi
 
     _read_key
@@ -18637,6 +17888,23 @@ tui_live_preview() {
         auto_fit_and_run || true
         if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
         echo ""; _tui_pause ;;
+      e|E)
+        local rcp="${pv_recipes[$pr_idx]}"
+        apply_style_recipe "$rcp" >/dev/null 2>&1 || true
+        pr_idx=$(( (pr_idx + 1) % ${#pv_recipes[@]} ))
+        status_msg="(recipe: ${rcp})" ;;
+      f|F)
+        local frm="${pv_frames[$pf_idx]}"
+        manage_display frame "$frm" >/dev/null 2>&1 || true
+        pf_idx=$(( (pf_idx + 1) % ${#pv_frames[@]} ))
+        status_msg="(frame: ${frm})" ;;
+      d|D)
+        local br="${pv_bars[$pb_idx]}"
+        manage_display bars "$br" >/dev/null 2>&1 || true
+        pb_idx=$(( (pb_idx + 1) % ${#pv_bars[@]} ))
+        status_msg="(bars: ${br})" ;;
+      y|Y)
+        copy_snapshot txt >/dev/null 2>&1 && status_msg="(copied to clipboard)" || status_msg="(clipboard unavailable)" ;;
       s|S)
         local svg_out="fastfetch-card-$(date +%Y%m%d-%H%M%S).svg"
         export_snapshot svg "$svg_out" >/dev/null 2>&1 && status_msg="(saved ${svg_out})" || status_msg="(svg failed)" ;;
@@ -18661,6 +17929,68 @@ tui_live_preview() {
       MOUSE_RIGHT|q|Q|ESC|ENTER)
         in_kitty && printf '\033_Ga=d,d=A\033\\' || true
         _cursor_show; break ;;
+    esac
+  done
+}
+
+# ── Quick Tools Submenu (Spec Card, Clock, Clipboard, Watch) ──
+tui_quick_tools() {
+  local sel=0 count=6 toast=""
+  printf '\033[2J\033[H'
+  while true; do
+    _cursor_hide
+    _frame_begin
+    _f_top
+    _f_blank
+    _f_center "${C_ACC_B}${C_BOLD}Spec Card, Clock & Instant Tools${C_RST}"
+    _f_center "${C_DIM}Zero-bloat native terminal utilities${C_RST}"
+    _f_blank
+    _f_sep
+    _f_blank
+    _f_menu_item 0 "$sel" "1" "Instant Spec Card"       "live CPU/RAM/Disk bars + palette" "$C_ACC_B"
+    _f_menu_item 1 "$sel" "2" "Big-Font Digital Clock"  "clean centered clock + sys strip" "$C_MAGENTA_B"
+    _f_menu_item 2 "$sel" "3" "Copy Snapshot (Plain)"   "clipboard via wl-copy/xclip/OSC52" "$C_GREEN_B"
+    _f_menu_item 3 "$sel" "4" "Copy Snapshot (Markdown)" "fenced code block for GitHub/chat" "$C_GREEN_B"
+    _f_menu_item 4 "$sel" "5" "Watch Mode (2s Sidebar)" "zero-flicker auto-refresh view"   "$C_YELLOW_B"
+    _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
+    _f_blank
+    _f_bot
+    _frame_add ""
+    if [ -n "$toast" ]; then
+      _frame_add " ${C_GREEN_B}${toast}${C_RST}"
+    else
+      _frame_add " ${C_DIM}[Enter/Click] Launch   [q/Esc] Back${C_RST}"
+    fi
+    _frame_flush
+
+    _read_key
+    toast=""
+    local act=""
+    case "$_KEY" in
+      RESIZE) continue ;;
+      UP|k|K|WHEEL_UP)     sel=$(( (sel - 1 + count) % count )); continue ;;
+      DOWN|j|J|WHEEL_DOWN) sel=$(( (sel + 1) % count )); continue ;;
+      MOUSE_CLICK)
+        if _hit_test "$_MOUSE_COL" "$_MOUSE_ROW"; then
+          case "$_HIT_MATCH" in
+            item:*) sel="${_HIT_MATCH#item:}"; [ "$sel" -eq 5 ] && act="0" || act=$((sel + 1)) ;;
+          esac
+        else
+          continue
+        fi ;;
+      ENTER) [ "$sel" -eq 5 ] && act="0" || act=$((sel + 1)) ;;
+      1|2|3|4|5|0|q|Q) act="$_KEY" ;;
+      MOUSE_RIGHT|ESC) _cursor_show; break ;;
+      *) continue ;;
+    esac
+
+    case "$act" in
+      1) _cursor_show; printf '\033[2J\033[H'; show_spec_card || true; _tui_pause; printf '\033[2J\033[H' ;;
+      2) run_clock_mode; _alt_enter; printf '\033[2J\033[H' ;;
+      3) toast=$(copy_snapshot txt 2>&1 | head -n 1 || echo "Copied plain snapshot") ;;
+      4) toast=$(copy_snapshot md 2>&1 | head -n 1 || echo "Copied Markdown snapshot") ;;
+      5) run_watch_mode 2; _alt_enter; printf '\033[2J\033[H' ;;
+      0|q|Q) _cursor_show; break ;;
     esac
   done
 }
@@ -18982,34 +18312,40 @@ _tui_command_palette() {
     $'1\tModules & Presets | modules edit add remove toggle custom cmd\tModules & Presets\tmodules edit custom cmd presets'
     $'s\tModule Catalog | catalog browse all fastfetch modules\tModule Catalog\tcatalog browse all modules'
     $'p\tPreset Switcher | presets minimal dev laptop compact-nerd pfetch neofetch server full\tPreset Switcher\tdev laptop minimal server full'
-    $'2\tLogo & Media Hub | logo image gif video chafa kitty size preset\tLogo & Media Hub\tlogo image gif video preset'
+    $'2\tLogo, ASCII & Remote Fetch | logo image gif video ascii blocks braille github url chafa kitty\tLogo, ASCII & Fetch\tgallery ascii gh:user video'
     $'l\tLogo Gallery | gallery browse built-in custom logos\tLogo Gallery\tgallery browse logos'
-    $'3\tColors & Themes | colors theme palette 18 nord catppuccin dracula synthwave onedark\tColors & Themes\t18 themes palette wallpaper'
+    $'3\tColors, Themes & Gradients | colors theme gradient rgb palette 18 nord catppuccin dracula\tColors & Gradients\t18 themes rgb gradients wcag'
     $'P_AUDIT\tWCAG Contrast Audit | audit contrast accessibility readability colors fix\tWCAG Contrast Audit\tcontrast ratio audit auto-fix'
     $'P_SYNC_THEME\tAuto-Sync Theme Palette | sync-theme wallpaper thumbnail contrast colors\tAuto-Sync Theme Palette\twallpaper thumbnail palette'
-    $'4\tDisplay, Bars & Header | display bars frame keywidth icons osname separator compact\tDisplay, Bars & Header\tbars frame keywidth icons osname'
-    $'5\tLive Telemetry Dashboard | live fft spectrum lyrics telemetry cpu gpu zen\tLive Telemetry Dashboard\tlive telemetry fft lyrics'
-    $'6\tYouTube Search & Play | youtube yt search video audio download stream\tYouTube Search & Play\tyoutube stream video audio'
-    $'7\tFX & Arcade Studio | fx studio hand 3d laser chomp gravity pulse game doom snake\tFX & Arcade Studio\t3d fx shaders arcade games'
+    $'4\tDisplay, Recipes & Header | display style recipe minimal-mac cyberpunk nordic retro-crt bars frame responsive\tDisplay & Recipes\t7 style recipes bars frames'
+    $'P_RECIPES\tCurated Style Recipes | style recipe minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass\tCurated Style Recipes\tone-click cohesive looks'
+    $'5\tYouTube Media | youtube yt search video audio download stream\tYouTube Media\tyoutube search video audio'
+    $'6\tFX & Arcade Studio | fx studio hand 3d laser chomp gravity pulse game doom snake\tFX & Arcade Studio\t3d fx shaders arcade games'
     $'P_ARCADE\tPlay Logo Arcade Games | game doom snake tetris breakout invaders pong 2048 flappy life\tPlay Logo Arcade Games\tdoom snake tetris pong 2048'
-    $'P_PULSE\tLive Pulse System Monitor | fx pulse sysmon monitor cpu ram load sparkline\tLive Pulse System Monitor\tpulse telemetry sparkline'
+    $'P_PULSE\tPulse System Monitor FX | fx pulse sysmon monitor cpu ram load sparkline\tPulse System Monitor\tpulse telemetry sparkline'
     $'P_3D\t3D Extruded Spinning Logo | fx 3d spin holo shader depth zoom\t3D Extruded Spinning Logo\t3d extruded logo spin'
-    $'i\tUnified Interactive Canvas | interact sandbox edit output\tUnified Interactive Canvas\tinteract live sandbox'
+    $'i\tUnified Interactive Canvas | interact sandbox edit output\tUnified Interactive Canvas\tinteract sandbox'
+    $'7\tSpec Card, Clock & Tools | card flex clock copy clipboard watch\tSpec Card & Clock\tinstant card big clock copy'
+    $'P_CARD\tInstant Spec Card | card flex cpu ram disk battery top procs palette\tInstant Spec Card\trounded hardware card'
+    $'P_CLOCK\tBig-Font Digital Clock | clock time date 12h 24h\tBig-Font Digital Clock\tcentered digital clock'
+    $'P_COPY\tCopy Snapshot to Clipboard | copy clip clipboard txt md osc52\tCopy to Clipboard\twl-copy xclip pbcopy osc52'
     $'8\tWorkspace, Profiles & Export | workspace profile clone rename diff ffpack svg dotfiles\tWorkspace & Export\tprofiles ffpack svg autostart'
     $'P_PROFILES\tProfile Manager | profile save load clone rename diff export\tProfile Manager\tsave load clone rename diff'
     $'P_SNAP\tRender SVG Terminal Card | snapshot snap svg card screenshot markdown share\tRender SVG Terminal Card\tsvg screenshot ansi markdown'
     $'P_FFPACK\tExport Portable .ffpack Bundle | export ffpack bundle archive share\tExport .ffpack Bundle\tportable bundle archive'
     $'P_DOTFILES\tExport Clean Dotfiles Folder | dotfiles export stow git repo\tExport Clean Dotfiles\tclean git stow export'
     $'P_AUTOSTART\tShell Autostart Manager | autostart bashrc zshrc fish startup login\tShell Autostart Manager\tbashrc zshrc fish startup'
-    $'P_WATCH\tLive Watch Mode | watch monitor loop refresh interval\tLive Watch Mode\tzero-flicker watch loop'
-    $'9\tSystem, Linter & Health | system lint profiler bench cache backups undo redo doctor\tSystem & Health\tlint profiler cache undo'
+    $'P_WATCH\tWatch Mode Sidebar | watch monitor loop refresh interval\tWatch Mode Sidebar\tzero-flicker watch loop'
+    $'9\tSystem, Linter & History | system lint profiler bench cache backups undo redo history doctor\tSystem & History\tlint profiler time-machine'
+    $'P_HISTORY\tUndo Time-Machine | history timeline undo snapshots restore diff\tUndo Time-Machine\tbrowse diff restore history'
     $'P_LINT\tConfig Linter & Health Score | lint check validate score fix broken\tConfig Linter (0-100)\tcheck syntax paths caps fix'
     $'P_PROF\tModule Latency Profiler | bench benchmark modules speed slow ms profile\tModule Latency Profiler\tper-module ms benchmark'
     $'P_CACHE\tCache & Storage Manager | cache disk usage prune clean temp backups\tCache & Storage Manager\tdisk usage safe prune'
     $'P_CAPS\tTerminal Capability Matrix | caps kitty sixel iterm truecolor ssh fallback\tTerminal Capabilities\tkitty sixel truecolor ssh'
     $'b\tBackups & Cache | backup restore reset config cache\tBackups & Cache\tbackup restore cache prune'
     $'0\tFetch 3D & Neofetch | fetch neofetch gallery import\tFetch 3D & Neofetch\tfetch 3d neofetch import'
-    $'v\tLive Fastfetch Preview | preview run fastfetch svg\tLive Fastfetch Preview\tpreview live output'
+    $'c\tCycle TUI Accent Theme | accent tui-theme cyan lavender emerald amber rose mono\tCycle TUI Accent Theme\tcyan lavender emerald amber'
+    $'v\tLive Fastfetch Preview | preview run fastfetch recipe theme svg\tLive Fastfetch Preview\tpreview live cycling'
     $'x\tShuffle Random Combo | random shuffle logo theme\tShuffle Random Combo\trandom logo theme'
     $'z\tUndo Last Change | undo history revert\tUndo Last Change\t20-step undo history'
     $'P_REDO\tRedo Undone Change | redo restore forward\tRedo Undone Change\tredo forward step'
@@ -19021,11 +18357,11 @@ _tui_command_palette() {
   _cursor_show
   printf '\033[2J\033[H'
   echo ""
-  echo -e "  ${C_CYAN_B}${C_BOLD}Command Palette${C_RST}  ${C_DIM}(fuzzy jump - type partial words, empty to cancel)${C_RST}"
+  echo -e "  ${C_ACC_B}${C_BOLD}Command Palette${C_RST}  ${C_DIM}(fuzzy jump - type partial words, empty to cancel)${C_RST}"
   echo -e "  ${C_DIM}──────────────────────────────────────────────────────────────────${C_RST}"
   echo ""
   local q=""
-  read -r -p "$(echo -e "  ${C_CYAN_B}▸${C_RST} Jump to: ")" q </dev/tty || return 1
+  read -r -p "$(echo -e "  ${C_ACC_B}▸${C_RST} Jump to: ")" q </dev/tty || return 1
   q="${q#"${q%%[![:space:]]*}"}"; q="${q%"${q##*[![:space:]]}"}"
   [ -z "$q" ] && return 1
 
@@ -19056,7 +18392,7 @@ _tui_command_palette() {
   done
   echo ""
   local pick=""
-  read -r -p "$(echo -e "  ${C_CYAN_B}▸${C_RST} Pick 1-${#top_acts[@]} (Enter=#1, q=cancel): ")" pick </dev/tty || return 1
+  read -r -p "$(echo -e "  ${C_ACC_B}▸${C_RST} Pick 1-${#top_acts[@]} (Enter=#1, q=cancel): ")" pick </dev/tty || return 1
   [ "$pick" = "q" ] || [ "$pick" = "Q" ] && return 1
   [ -z "$pick" ] && pick="1"
   if [[ "$pick" =~ ^[1-9]$ ]] && [ "$pick" -le "${#top_acts[@]}" ]; then
@@ -19066,15 +18402,17 @@ _tui_command_palette() {
   return 1
 }
 
-# ── Main Breathable TUI Menu ─────────────────────────────────
+# ── Main Breathable Centered TUI Menu ────────────────────────
 tui_menu() {
   auto_logo_mode; check_update_quiet
   local ver="$VERSION"
-  local sel=0 count=10 dirty=1 toast="" respects=0
-  local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_ff_fx="off" u_dep=0 r_dep=0
-  local -a actions=("1" "2" "3" "4" "5" "6" "7" "8" "9" "0")
+  local sel=0 count=9 dirty=1 toast="" respects=0
+  local cur_logo="auto" cur_ltype="auto" cur_mods="0" cur_ff_fx="off" u_dep=0 r_dep=0 pal_dots=""
+  local -a actions=("1" "2" "3" "4" "5" "6" "7" "8" "9")
 
   _alt_enter
+  _term_dims
+  _tui_update_margin
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
@@ -19086,6 +18424,7 @@ tui_menu() {
       [ -z "$cur_ff_fx" ] && cur_ff_fx="off"
       u_dep=$(_undo_depth)
       r_dep=$(_redo_depth)
+      pal_dots=$(_tui_palette_swatches)
       dirty=0
     fi
     local fx_hdr="${C_DIM}fx:off${C_RST}"
@@ -19098,43 +18437,46 @@ tui_menu() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}fastfetch-config${C_RST}  ${C_DIM}${ver}${C_RST}"
+    if [ -n "$pal_dots" ]; then
+      _f_center "${C_ACC_B}${C_BOLD}fastfetch-config${C_RST}  ${C_DIM}${ver}${C_RST}   ${pal_dots}"
+    else
+      _f_center "${C_ACC_B}${C_BOLD}fastfetch-config${C_RST}  ${C_DIM}${ver}${C_RST}"
+    fi
     _f_center "${C_DIM}logo ${C_WHITE}${cur_logo}${C_DIM} (${cur_ltype})  ·  ${cur_mods} mods  ·  ${hist_hdr}  ·  ${fx_hdr}"
     _f_blank
     _f_sep
 
     _f_section "APPEARANCE"
-    _f_menu_item 0 "$sel" "1" "Modules & Presets"   "Edit, custom/cmd, presets"    "$C_CYAN_B"
-    _f_menu_item 1 "$sel" "2" "Logo & Media Hub"    "Gallery, image, video, sizes" "$C_CYAN_B"
-    _f_menu_item 2 "$sel" "3" "Colors & Themes"     "18 themes, wallpaper, WCAG"   "$C_CYAN_B"
-    _f_menu_item 3 "$sel" "4" "Display & Header"    "Bars, frames, icons, OS name" "$C_CYAN_B"
+    _f_menu_item 0 "$sel" "1" "Modules & Presets"   "Edit, custom/cmd, presets"    "$C_ACC_B"
+    _f_menu_item 1 "$sel" "2" "Logo, ASCII & Fetch" "Gallery, ASCII, gh:user, vid" "$C_ACC_B"
+    _f_menu_item 2 "$sel" "3" "Colors & Gradients"  "18 themes, RGB grad, WCAG"    "$C_ACC_B"
+    _f_menu_item 3 "$sel" "4" "Display & Recipes"   "7 style recipes, bars, auto"  "$C_ACC_B"
 
-    _f_section "LIVE & INTERACTIVE"
-    _f_menu_item 4 "$sel" "5" "Live Telemetry"      "Real-time FFT & hardware HUD" "$C_GREEN_B"
-    _f_menu_item 5 "$sel" "6" "YouTube Media"       "Stream video, audio & lyrics" "$C_YELLOW_B"
-    _f_menu_item 6 "$sel" "7" "FX & Arcade Studio"  "3D shaders, sandbox & games"  "$C_MAGENTA_B"
+    _f_section "MEDIA & TOOLS"
+    _f_menu_item 4 "$sel" "5" "YouTube Media"       "Search, video loop & audio"   "$C_YELLOW_B"
+    _f_menu_item 5 "$sel" "6" "FX & Arcade Studio"  "3D shaders, sandbox & games"  "$C_MAGENTA_B"
+    _f_menu_item 6 "$sel" "7" "Spec Card & Clock"   "Instant card, clock & copy"   "$C_GREEN_B"
 
     _f_section "WORKSPACE & SYSTEM"
-    _f_menu_item 7 "$sel" "8" "Workspace & Export"  "Profiles, .ffpack, SVG card"  "$C_GREEN_B"
-    _f_menu_item 8 "$sel" "9" "System & Health"     "Linter, profiler, cache, undo" "$C_GREEN_B"
-    _f_menu_item 9 "$sel" "0" "Fetch 3D & Neofetch" "3D spin, neofetch & import"   "$C_DIM"
+    _f_menu_item 7 "$sel" "8" "Workspace & Export"  "Profiles, .ffpack, SVG, clip" "$C_GREEN_B"
+    _f_menu_item 8 "$sel" "9" "System & History"    "Linter, profiler, Time-Machine" "$C_GREEN_B"
 
     _f_blank
     _f_sep
     local qb_row="$_FRAME_ROW"
-    _hit_add "$qb_row" 3  14 "act:v"
-    _hit_add "$qb_row" 15 26 "act:x"
-    _hit_add "$qb_row" 27 36 "act:z"
-    _hit_add "$qb_row" 37 46 "act:r"
-    _hit_add "$qb_row" 47 58 "act:/"
-    _hit_add "$qb_row" 59 69 "act:q"
-    _f_center "${C_CYAN_B}[V]${C_RST}Preview  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[Z]${C_RST}Undo  ${C_GREEN_B}[R]${C_RST}Redo  ${C_YELLOW_B}[/]${C_RST}Palette  ${C_RED_B}[Q]${C_RST}Exit"
+    _hit_add "$qb_row" $((3 + _TUI_LM_W))  $((14 + _TUI_LM_W)) "act:v"
+    _hit_add "$qb_row" $((15 + _TUI_LM_W)) $((26 + _TUI_LM_W)) "act:x"
+    _hit_add "$qb_row" $((27 + _TUI_LM_W)) $((35 + _TUI_LM_W)) "act:z"
+    _hit_add "$qb_row" $((36 + _TUI_LM_W)) $((46 + _TUI_LM_W)) "act:c"
+    _hit_add "$qb_row" $((47 + _TUI_LM_W)) $((58 + _TUI_LM_W)) "act:/"
+    _hit_add "$qb_row" $((59 + _TUI_LM_W)) $((67 + _TUI_LM_W)) "act:q"
+    _f_center "${C_ACC_B}[V]${C_RST}Preview  ${C_MAGENTA_B}[X]${C_RST}Shuffle  ${C_GREEN_B}[Z]${C_RST}Undo  ${C_ACC_B}[C]${C_RST}Accent  ${C_YELLOW_B}[/]${C_RST}Palette  ${C_RED_B}[Q]${C_RST}Exit"
     _f_bot
 
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Enter/Click] Open   [↑/↓] Move   [E] Edit   [T] Startup FX   [A] Help${C_RST}"
+      _frame_add "  ${C_DIM}[Enter/Click] Open  [R] Redo  [E] Edit  [T] FX  [0] Fetch/Neo  [A] Help${C_RST}"
     fi
     _frame_flush
 
@@ -19178,14 +18520,22 @@ tui_menu() {
       l|L) gallery; dirty=1; printf '\033[2J\033[H' ;;
       3) tui_colors; dirty=1; printf '\033[2J\033[H' ;;
       4|d|D) tui_display 1; dirty=1; printf '\033[2J\033[H' ;;
-      5|P_LIVE) run_ff_live; _alt_enter; dirty=1; printf '\033[2J\033[H' ;;
-      6|y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
-      7) tui_fx_studio 1; dirty=1; printf '\033[2J\033[H' ;;
+      P_RECIPES) tui_display 3; dirty=1; printf '\033[2J\033[H' ;;
+      5|y|Y) tui_youtube_search; dirty=1; printf '\033[2J\033[H' ;;
+      6) tui_fx_studio 1; dirty=1; printf '\033[2J\033[H' ;;
+      7) tui_quick_tools; dirty=1; printf '\033[2J\033[H' ;;
       8|P_PROFILES) tui_workspace_hub 1; dirty=1; printf '\033[2J\033[H' ;;
       9) tui_system_hub 1; dirty=1; printf '\033[2J\033[H' ;;
       0|n|N) tui_other_fetchers; dirty=1; printf '\033[2J\033[H' ;;
       b|B) tui_system_hub 2; dirty=1; printf '\033[2J\033[H' ;;
+      c|C)
+        set_tui_accent cycle >/dev/null 2>&1 || true
+        toast="TUI accent theme -> ${TUI_ACCENT_NAME}" ;;
       u|U) _cursor_show; printf '\033[2J\033[H'; self_update; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
+      P_CARD) _cursor_show; printf '\033[2J\033[H'; show_spec_card || true; _tui_pause; printf '\033[2J\033[H' ;;
+      P_CLOCK) run_clock_mode; _alt_enter; printf '\033[2J\033[H' ;;
+      P_COPY) toast=$(copy_snapshot txt 2>&1 | head -n 1 || echo "Copied snapshot") ;;
+      P_HISTORY) tui_history_browser; dirty=1; printf '\033[2J\033[H' ;;
       P_SYNC_THEME) _cursor_show; printf '\033[2J\033[H'; sync_theme auto || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
       P_AUDIT) _cursor_show; printf '\033[2J\033[H'; audit_colors || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
       P_FFPACK) _cursor_show; printf '\033[2J\033[H'; export_config "fastfetch-bundle.ffpack" || true; echo; _tui_pause; dirty=1; printf '\033[2J\033[H' ;;
@@ -19721,6 +19071,8 @@ main() {
         install) install_custom_logos ;;
         remove|rm|delete|del) remove_custom_logo "${3:-}" ;;
         random|rand) set_random_logo ;;
+        ascii|art|blocks|braille) shift 2; convert_logo_ascii "$@" ;;
+        fetch|dl|download|url) shift 2; fetch_remote_logo "$@" ;;
         "")  echo "Current logo: $(get_logo)" ;;
         *)   set_logo "$2" "${3:-}" ;;
       esac ;;
@@ -19769,19 +19121,21 @@ main() {
         names|list-names) list_color_names ;;
         theme)
           apply_color_theme "${3:-list}" ;;
+        gradient|grad)
+          apply_color_gradient "${3:-list}" "${4:-}" ;;
         audit)
           shift 2; audit_colors "$@" ;;
         search) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color search <term>"; exit 1; }
                 search_colors "$3" ;;
         reset) reset_colors ;;
         *)
-          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color off|on|toggle  (hide/show color blocks)"; echo "       fastfetch-config color theme <name|list|random>"; echo "       fastfetch-config color audit [--fix] [--light|--dark]"; echo "       fastfetch-config color list | reset"; exit 1; }
+          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color off|on|toggle  (hide/show color blocks)"; echo "       fastfetch-config color theme <name|list|random>"; echo "       fastfetch-config color gradient <preset|c1> [c2]"; echo "       fastfetch-config color audit [--fix] [--light|--dark]"; echo "       fastfetch-config color list | reset"; exit 1; }
           set_color "$2" "$3" ;;
       esac ;;
     display)
       case "${2:-}" in
         tui|menu) tui_display 1 ;;
-        ""|show|status|separator|sep|color|keycolor|bars|bar|keywidth|kw|icons|icon|frame|compact|reset)
+        ""|show|status|separator|sep|color|keycolor|bars|bar|keywidth|kw|icons|icon|frame|compact|responsive|auto-layout|reset)
           manage_display "${2:-}" "${3:-}" "${4:-}" ;;
         *)
           shift; quick_module_cmd display "$@" ;;
@@ -19893,6 +19247,12 @@ main() {
       search_config "$2" ;;
     undo) undo_last "${2:-}" ;;
     redo) redo_last ;;
+    history|timeline) tui_history_browser "${2:-}" ;;
+    style|recipe|recipes) apply_style_recipe "${2:-list}" ;;
+    card|flex) show_spec_card ;;
+    clock) shift; run_clock_mode "$@" ;;
+    copy|clip|clipboard) copy_snapshot "${2:-txt}" ;;
+    tui-theme|accent) set_tui_accent "${2:-status}" ;;
     get)  get_config_path "${2:-.}" ;;
     set)
       [ -z "${2:-}" ] || [ $# -lt 3 ] && { echo "Usage: fastfetch-config set <dot.path> <value>"; exit 1; }
@@ -20044,11 +19404,6 @@ main() {
       sync_theme "${2:-auto}" ;;
     --sync-theme=*)
       sync_theme "${1#--sync-theme=}" ;;
-    live|--live)
-      shift
-      run_ff_live "$@" ;;
-    --yt|--yt=*)
-      run_ff_live "$@" ;;
     interact|sandbox)
       shift
       run_ff_interact "$@" ;;
@@ -20281,21 +19636,27 @@ echo -e "${GREEN}║   Installation complete!              ║${NC}"
 echo -e "${GREEN}╚═══════════════════════════════════════╝${NC}"
 echo ""
 echo -e "  ${CYAN}Commands:${NC}"
-echo -e "    ff                      Run fastfetch with your config"
-echo -e "    ff tui                  Breathable interactive TUI menu (mouse + keyboard + [/] palette)"
-echo -e "    ff --live               Live Audio-Reactive Media & Telemetry Dashboard"
-echo -e "    ff --yt \"<query>\"       Launch YouTube track/loop into live visualizer/video"
+echo -e "    ff                      Run fastfetch with your config (zero-overhead responsive layout)"
+echo -e "    ff tui                  Centered truecolor TUI menu (mouse + keyboard + [/] palette + [C] accent)"
+echo -e "    ff style <recipe|list>  One-command curated styles (minimal-mac, cyberpunk, nordic, ...)"
+echo -e "    ff card                 Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)"
+echo -e "    ff clock [12h|24h]      Centered big-font digital clock with live system mini-strip"
+echo -e "    ff copy [txt|md|ansi]   Copy fastfetch output directly to clipboard (native + OSC 52 SSH)"
+echo -e "    ff color gradient <p>   Smooth 6-stop truecolor RGB gradient across logo, keys & 3D FX"
+echo -e "    ff logo ascii|fetch     Convert images to terminal art or fetch GitHub/URL logos"
+echo -e "    ff history              Interactive Undo Time-Machine browser (preview, diff & restore)"
+echo -e "    ff tui-theme <accent>   Switch TUI accent theme (cyan/lavender/emerald/amber/rose/mono)"
 echo -e "    ff lint [--fix]         Config health score (0-100) with auto-repair"
 echo -e "    ff bench --modules      Per-module millisecond latency profiler"
 echo -e "    ff snapshot svg         Render a shareable truecolor SVG terminal card"
-echo -e "    ff display bars|frame|icons|keywidth  Customize bars, box frames, icons & alignment"
+echo -e "    ff display bars|frame|icons|responsive  Customize bars, frames, icons & auto-layout"
 echo -e "    ff color theme <name>   Apply 1 of 18 themes (+ WCAG 'color audit --fix')"
 echo -e "    ff --sync-theme         Auto-sync contrast-checked theme from wallpaper/thumbnail"
 echo -e "    ff export/import .ffpack Portable config + asset + FX + YouTube bundle"
 echo -e "    ff profile <save|load|clone|rename|diff|export>  Full profile workflow"
 echo -e "    ff undo [list|N] / redo 20-step config undo & redo history"
 echo -e "    ff get/set <path> [val] Read or edit any JSONC dot-path directly"
-echo -e "    ff autostart on|live|off Guarded interactive shell startup hook"
+echo -e "    ff autostart on|off     Guarded interactive shell startup hook"
 echo -e "    ff watch [sec]          Zero-flicker auto-refreshing monitor"
 echo -e "    ff cache [status|prune] Inspect disk usage & safely prune stale caches"
 echo -e "    ff dotfiles export      Export clean git/stow-ready config + lightweight logos"
