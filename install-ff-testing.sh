@@ -551,6 +551,7 @@ _cursor_hide() {
     _CURSOR_HIDDEN=1
   fi
   [ "$_TUI_MOUSE_WANT" -eq 1 ] && _mouse_on
+  return 0
 }
 _cursor_show() {
   _mouse_off
@@ -3766,6 +3767,7 @@ search_colors() {
   done < <(color_map)
   shopt -u nocasematch
   [ "$found" -eq 0 ] && echo "No colors matching '$term'"
+  return 0
 }
 
 # ── Modules ──────────────────────────────────────────────────
@@ -4983,6 +4985,7 @@ tui_youtube_search() {
       fi
       [ "$sug_sel" -ge "${#sug_labels[@]}" ] && sug_sel=0
       [ "$sug_sel" -lt 0 ] && sug_sel=0
+      return 0
     }
 
     _build_suggestions "" 0
@@ -5001,7 +5004,7 @@ tui_youtube_search() {
       if [ "$dirty_sug" -eq 1 ]; then
         local now_ms=0
         now_ms=$(_now_ms)
-        if [ -z "$inp" ] || [ $((now_ms - last_edit_ms)) -ge 240 ]; then
+        if [ -z "$inp" ] || [ "$now_ms" -eq 0 ] || [ $((now_ms - last_edit_ms)) -ge 240 ]; then
           local do_rem=0
           [ -n "$inp" ] && [ "$inp" != "$last_fetch_q" ] && do_rem=1
           _build_suggestions "$inp" "$do_rem"
@@ -5470,6 +5473,7 @@ tui_youtube_search() {
   _cursor_show
   [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+  return 0
 }
 
 # Resilient multi-stage YouTube downloader that automatically bypasses
@@ -6515,6 +6519,7 @@ fetch_gallery() {
   _cursor_show
   [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+  return 0
 }
 
 _fetch_quick_field_cmd() {
@@ -6779,6 +6784,7 @@ tui_fetch() {
   _cursor_show
   [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+  return 0
 }
 
 manage_fetch_cmd() {
@@ -7442,6 +7448,7 @@ nf_gallery() {
   _cursor_show
   [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+  return 0
 }
 
 tui_neofetch() {
@@ -7605,6 +7612,7 @@ tui_neofetch() {
   _cursor_show
   [ "$own_alt" -eq 1 ] && _alt_leave
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+  return 0
 }
 
 import_neofetch_config() {
@@ -14875,6 +14883,7 @@ tui_fx_studio() {
   [ "$own_alt" -eq 1 ] && _alt_leave
   _cursor_show
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+  return 0
 }
 
 _tui_command_palette() {
@@ -15574,6 +15583,7 @@ gallery() {
   [ "$own_alt" -eq 1 ] && _alt_leave
   _cursor_show
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
+  return 0
 }
 
 # ── Main dispatch ────────────────────────────────────────────
