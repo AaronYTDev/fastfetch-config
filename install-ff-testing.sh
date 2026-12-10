@@ -171,45 +171,45 @@ install_deps() {
     return 0
   fi
 
-  local pkgs=""
-  command -v jq &>/dev/null || pkgs="$pkgs jq"
-  command -v chafa &>/dev/null || pkgs="$pkgs chafa"
+  local pkgs=()
+  command -v jq &>/dev/null || pkgs+=(jq)
+  command -v chafa &>/dev/null || pkgs+=(chafa)
   if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
     case "${DISTRO:-}" in
-      fedora|centos|rhel|nobara|rocky|almalinux) pkgs="$pkgs ImageMagick" ;;
-      *) pkgs="$pkgs imagemagick" ;;
+      fedora|centos|rhel|nobara|rocky|almalinux) pkgs+=(ImageMagick) ;;
+      *) pkgs+=(imagemagick) ;;
     esac
   fi
-  command -v ffmpeg &>/dev/null || pkgs="$pkgs ffmpeg"
-  [ -z "$pkgs" ] && { ok "Dependencies ready"; return 0; }
+  command -v ffmpeg &>/dev/null || pkgs+=(ffmpeg)
+  [ ${#pkgs[@]} -eq 0 ] && { ok "Dependencies ready"; return 0; }
 
   case "${DISTRO:-}" in
     arch|cachyos|endeavouros|garuda|manjaro|artix|arcolinux)
-      sudo pacman -S --noconfirm $pkgs ;;
+      sudo pacman -S --noconfirm "${pkgs[@]}" ;;
     ubuntu|debian|pop|linuxmint|elementary|kali|parrot|zorin|mx|raspbian)
-      sudo apt update && sudo apt install -y $pkgs ;;
+      sudo apt update && sudo apt install -y "${pkgs[@]}" ;;
     fedora|centos|rhel|nobara|rocky|almalinux|bazzite)
-      sudo dnf install -y $pkgs ;;
+      sudo dnf install -y "${pkgs[@]}" ;;
     opensuse*|suse)
-      sudo zypper install -y $pkgs ;;
+      sudo zypper install -y "${pkgs[@]}" ;;
     alpine)
-      sudo apk add $pkgs ;;
+      sudo apk add "${pkgs[@]}" ;;
     void)
-      sudo xbps-install -Sy $pkgs ;;
+      sudo xbps-install -Sy "${pkgs[@]}" ;;
     gentoo)
-      pkgs=""
-      command -v jq &>/dev/null || pkgs="$pkgs app-misc/jq"
-      command -v chafa &>/dev/null || pkgs="$pkgs media-gfx/chafa"
+      pkgs=()
+      command -v jq &>/dev/null || pkgs+=(app-misc/jq)
+      command -v chafa &>/dev/null || pkgs+=(media-gfx/chafa)
       if ! command -v convert &>/dev/null && ! command -v magick &>/dev/null; then
-        pkgs="$pkgs media-gfx/imagemagick"
+        pkgs+=(media-gfx/imagemagick)
       fi
-      command -v ffmpeg &>/dev/null || pkgs="$pkgs media-video/ffmpeg"
-      [ -n "$pkgs" ] && sudo emerge $pkgs ;;
+      command -v ffmpeg &>/dev/null || pkgs+=(media-video/ffmpeg)
+      [ ${#pkgs[@]} -gt 0 ] && sudo emerge "${pkgs[@]}" ;;
     macos|darwin)
       if command -v brew &>/dev/null; then
-        brew install $pkgs
+        brew install "${pkgs[@]}"
       elif command -v port &>/dev/null; then
-        sudo port install $pkgs
+        sudo port install "${pkgs[@]}"
       else
         die "No macOS package manager found. Install Homebrew first: https://brew.sh"
       fi ;;
@@ -252,6 +252,9 @@ install_scripts() {
   mkdir -p "$BIN_DIR"
   local tmp_cfg="$BIN_DIR/.fastfetch-config.tmp.$$"
   local tmp_ff="$BIN_DIR/.ff.tmp.$$"
+  local tmp_fetch="$BIN_DIR/.fetch.tmp.$$"
+  local tmp_nf="$BIN_DIR/.neofetch.tmp.$$"
+  trap 'rm -f "$tmp_cfg" "$tmp_ff" "$tmp_fetch" "$tmp_nf" 2>/dev/null || true' EXIT INT TERM
 
   cat > "$tmp_cfg" << 'FFSCRIPT'
 #!/usr/bin/env bash
@@ -717,20 +720,28 @@ _redo_depth() {
 
 # Atomic jq writer with automatic undo snapshot & empty-file guard
 _SKIP_UNDO=0
+FF_DRY_RUN=0
 jq_apply() {
   mkdir -p "$CONFIG_DIR"
-  if [ "$_SKIP_UNDO" -eq 0 ] && [ -f "$CONFIG_FILE" ]; then
-    _push_undo_snapshot
-  fi
   local tmp
   tmp=$(mktemp "$CONFIG_DIR/.config.XXXXXX")
   CLEANUP_FILES+=("$tmp")
+  local ok_json=0
   if jq "$@" "$CONFIG_FILE" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-    mv -f "$tmp" "$CONFIG_FILE"
-    rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
-    return 0
+    ok_json=1
+  elif strip_jsonc "$CONFIG_FILE" | jq "$@" > "$tmp" && [ -s "$tmp" ]; then
+    ok_json=1
   fi
-  if strip_jsonc "$CONFIG_FILE" | jq "$@" > "$tmp" && [ -s "$tmp" ]; then
+  if [ "$ok_json" -eq 1 ]; then
+    if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+      echo "[dry-run] Would update $CONFIG_FILE:"
+      diff -u "$CONFIG_FILE" "$tmp" 2>/dev/null || true
+      rm -f "$tmp"
+      return 0
+    fi
+    if [ "$_SKIP_UNDO" -eq 0 ] && [ -f "$CONFIG_FILE" ]; then
+      _push_undo_snapshot
+    fi
     mv -f "$tmp" "$CONFIG_FILE"
     rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
     return 0
@@ -2307,7 +2318,7 @@ scaled_logo_for_terminal() {
   lines="$TERM_LINES"
   cols="$TERM_COLS"
   if [ -z "$t" ]; then
-    IFS=$'\t' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE")
+    IFS=$'\x1f' read -r t src pos < <(jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | map(tostring) | join("\u001f")' "$CONFIG_FILE")
   fi
   [ "$t" = file ] || [ "$t" = builtin ] || return 1
   [ -z "$pos" ] && pos="left"
@@ -2954,8 +2965,8 @@ _render_gif_in_logo_area() {
   fi
 
   local pos="" pad_top="0" pad_left="0" pad_right="4" cfg_w="" cfg_h=""
-  IFS=$'\t' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
-    jq_read -r '[.logo.position // "left", (.logo.padding.top // 0 | tostring), (.logo.padding.left // 0 | tostring), (.logo.padding.right // 4 | tostring), (.logo.width // "" | tostring), (.logo.height // "" | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'left\t0\t0\t4\t\t'
+  IFS=$'\x1f' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
+    jq_read -r '[.logo.position // "left", (.logo.padding.top // 0 | tostring), (.logo.padding.left // 0 | tostring), (.logo.padding.right // 4 | tostring), (.logo.width // "" | tostring), (.logo.height // "" | tostring)] | join("\u001f")' "$CONFIG_FILE" 2>/dev/null || printf 'left\x1f0\x1f0\x1f4\x1f\x1f'
   )
   [ -z "$pos" ] && pos="left"
   is_numeric "$pad_top" || pad_top=0
@@ -3696,8 +3707,8 @@ _stream_video_in_logo_area() {
   fi
 
   local pos="" pad_top="0" pad_left="0" pad_right="4" cfg_w="" cfg_h=""
-  IFS=$'\t' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
-    jq_read -r '[.logo.position // "left", (.logo.padding.top // 0 | tostring), (.logo.padding.left // 0 | tostring), (.logo.padding.right // 4 | tostring), (.logo.width // "" | tostring), (.logo.height // "" | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'left\t0\t0\t4\t\t'
+  IFS=$'\x1f' read -r pos pad_top pad_left pad_right cfg_w cfg_h < <(
+    jq_read -r '[.logo.position // "left", (.logo.padding.top // 0 | tostring), (.logo.padding.left // 0 | tostring), (.logo.padding.right // 4 | tostring), (.logo.width // "" | tostring), (.logo.height // "" | tostring)] | join("\u001f")' "$CONFIG_FILE" 2>/dev/null || printf 'left\x1f0\x1f0\x1f4\x1f\x1f'
   )
   [ -z "$pos" ] && pos="left"
   is_numeric "$pad_top" || pad_top=0
@@ -4126,7 +4137,7 @@ _read_logo_cfg_fast() {
   local sig="" csig="" ct="" cs="" cp=""
   sig=$(_file_sig "$CONFIG_FILE")
   if [ -f "$FAST_META" ]; then
-    IFS=$'\t' read -r csig ct cs cp < "$FAST_META" 2>/dev/null || true
+    IFS=$'\x1f' read -r csig ct cs cp < "$FAST_META" 2>/dev/null || true
     if [ "$csig" = "$sig" ] && [ -n "$ct" ]; then
       FF_CFG_TYPE="$ct"
       FF_CFG_SRC="$cs"
@@ -4135,13 +4146,13 @@ _read_logo_cfg_fast() {
       return 0
     fi
   fi
-  IFS=$'\t' read -r FF_CFG_TYPE FF_CFG_SRC FF_CFG_POS < <(
-    jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | @tsv' "$CONFIG_FILE"
+  IFS=$'\x1f' read -r FF_CFG_TYPE FF_CFG_SRC FF_CFG_POS < <(
+    jq_read -r '[.logo.type // "auto", .logo.source // "", .logo.position // "left"] | map(tostring) | join("\u001f")' "$CONFIG_FILE"
   )
   [ -z "$FF_CFG_TYPE" ] && FF_CFG_TYPE="auto"
   [ -z "$FF_CFG_POS" ] && FF_CFG_POS="left"
   FF_CFG_LOADED=1
-  printf '%s\t%s\t%s\t%s\n' "$sig" "$FF_CFG_TYPE" "$FF_CFG_SRC" "$FF_CFG_POS" > "$FAST_META" 2>/dev/null || true
+  printf '%s\x1f%s\x1f%s\x1f%s\n' "$sig" "$FF_CFG_TYPE" "$FF_CFG_SRC" "$FF_CFG_POS" > "$FAST_META" 2>/dev/null || true
 }
 
 auto_logo_mode() {
@@ -9588,7 +9599,7 @@ manage_profile() {
 # Shared concise config summary helper (used by status, stats, and diag)
 _print_config_summary() {
   local logo_type="" logo_src="" mod_count="0"
-  IFS=$'\t' read -r logo_type logo_src mod_count < <(jq_read -r '[.logo.type // "auto", (.logo.source // ""), ((.modules // []) | length | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t\t0')
+  IFS=$'\x1f' read -r logo_type logo_src mod_count < <(jq_read -r '[.logo.type // "auto", (.logo.source // ""), ((.modules // []) | length | tostring)] | map(tostring) | join("\u001f")' "$CONFIG_FILE" 2>/dev/null || printf 'auto\x1f\x1f0')
   local img_mode="disabled"
   is_image_type "$logo_type" && img_mode="enabled ($logo_type)"
   echo "  Version:    $VERSION"
@@ -9624,6 +9635,7 @@ show_diag() {
 # ── Backup / Restore ─────────────────────────────────────────
 backup_config() {
   local name="${1:-}"
+  [ -f "$CONFIG_FILE" ] || { err "No config file found at $CONFIG_FILE"; return 1; }
   mkdir -p "$BACKUP_DIR"
   if [ -z "$name" ]; then
     name="backup-$(date +%Y%m%d-%H%M%S)"
@@ -9631,6 +9643,10 @@ backup_config() {
     name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   fi
   local dest="$BACKUP_DIR/$name.jsonc"
+  if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+    echo "[dry-run] Would save backup: $dest"
+    return 0
+  fi
   if [ -f "$dest" ]; then
     echo -n "Backup '$name' already exists. Overwrite? (y/N): "
     local ans=""
@@ -9670,10 +9686,19 @@ list_backups() {
 
 restore_config() {
   local name="${1:-}"
-  [ -z "$name" ] && { echo "Canceled (no backup name specified)"; return 0; }
+  [ -z "$name" ] && { err "No backup name specified"; return 1; }
   name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   local src="$BACKUP_DIR/$name.jsonc"
-  [ ! -f "$src" ] && { echo "Backup '$name' not found"; echo "Use 'ff backup list' to see available backups"; return 0; }
+  [ ! -f "$src" ] && { err "Backup '$name' not found (use 'ff backup list' to see available backups)"; return 1; }
+  if ! jq_read empty "$src" >/dev/null 2>&1; then
+    err "Backup '$name' contains invalid JSON/JSONC - aborting restore"
+    return 1
+  fi
+  if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+    echo "[dry-run] Would restore backup '$name' -> $CONFIG_FILE:"
+    diff -u "$CONFIG_FILE" "$src" 2>/dev/null || true
+    return 0
+  fi
   _push_undo_snapshot
   cp -f "$src" "$CONFIG_FILE"
   rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
@@ -16254,14 +16279,15 @@ FX, Arcade, Fetch 3D & Neofetch:
   neofetch tui|gallery|import  Neofetch Config TUI, Gallery & Fastfetch Importer
 
 Other:
-  backup [name|list|remove <n>]  Create, list, or remove config backups
+  backup [name|list|remove <n>]  Create, list, or remove config backups (alias: --backup)
   clean [days]          Remove backups older than N days (default: 30)
-  restore <name>        Restore a backup
+  restore <name|list>   Restore a backup or list backups (alias: --restore)
+  --dry-run             Preview config changes without writing to disk
   update [check|testing|--force]  Check for / install stable or testing updates
   gallery|browse        Browse built-in & custom logos
   tui|interactive|menu  Open interactive TUI menu
   completions <shell|install>  Print or install bash, zsh, or fish completions
-  version|help          Show version or this help
+  version|help          Show version or this help (--version, -V, --help, -h)
 EOF
 }
 
@@ -17235,7 +17261,7 @@ tui_display() {
   while true; do
     _cursor_hide
     if [ "$dirty" -eq 1 ]; then
-      IFS=$'\t' read -r cur_sep cur_kcol cur_tcol cur_comp cur_bars cur_kw cur_icons < <(jq_read -r '[
+      IFS=$'\x1f' read -r cur_sep cur_kcol cur_tcol cur_comp cur_bars cur_kw cur_icons < <(jq_read -r '[
         (.display.separator // "(default)"),
         (.display.color.keys // "(default)"),
         (.display.color.title // "(default)"),
@@ -17243,7 +17269,7 @@ tui_display() {
         (if (.display.percent.type // 0) >= 2 then (.display.bar.char.elapsed // "blocks") else "off" end),
         ((.display.key.width // "auto") | tostring),
         (.display.key.type // "string")
-      ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '(default)\t(default)\t(default)\toff\toff\tauto\tstring')
+      ] | map(tostring) | join("\u001f")' "$CONFIG_FILE" 2>/dev/null || printf '(default)\x1f(default)\x1f(default)\x1foff\x1foff\x1fauto\x1fstring')
       cur_os=$(get_osname 2>/dev/null || echo "auto")
       [ "${#cur_os}" -gt 38 ] && cur_os="${cur_os:0:35}..."
       cur_fx_disp="off"
@@ -17633,9 +17659,6 @@ tui_logo() {
     esac
   done
 }
-
-# Backwards-compatible redirect: OS Name & Header lives in Display Tab 2
-tui_osname() { tui_display 2; }
 
 # ── TUI Unified Color & Theme Studio (18 Themes + Sync + WCAG Audit) ────
 tui_colors() {
@@ -19042,9 +19065,13 @@ gallery() {
 
 # ── Main dispatch ────────────────────────────────────────────
 main() {
+  if [ "${1:-}" = "--dry-run" ]; then
+    FF_DRY_RUN=1
+    shift
+  fi
   case "${1:-}" in
-    version|--version) echo "fastfetch-config $VERSION"; return 0 ;;
-    help|--help|-h)    usage; return 0 ;;
+    version|--version|-V) echo "fastfetch-config $VERSION"; return 0 ;;
+    help|--help|-h)       usage; return 0 ;;
     completions|completion) print_completions "${2:-}" "${3:-}"; return 0 ;;
     config-path|configpath) echo "$CONFIG_FILE"; return 0 ;;
     caps|capabilities|term-caps) print_term_caps; return 0 ;;
@@ -19318,16 +19345,20 @@ main() {
           shift; reset_module "$*"
         fi
       else reset_config; fi ;;
-    backup)
+    backup|--backup)
       case "${2:-}" in
         list) list_backups ;;
         "")  backup_config ;;
         remove|rm) remove_backup "${3:-}" ;;
         *) backup_config "$2" ;;
       esac ;;
-    restore)
+    --backup=*)
+      backup_config "${1#--backup=}" ;;
+    restore|--restore)
       [ -z "${2:-}" ] && { echo "Usage: fastfetch-config restore <name>"; echo "       fastfetch-config restore list"; exit 1; }
       case "${2:-}" in list) list_backups ;; *) restore_config "$2" ;; esac ;;
+    --restore=*)
+      case "${1#--restore=}" in list) list_backups ;; *) restore_config "${1#--restore=}" ;; esac ;;
     export|export-config) export_config "${2:-}" ;;
     import|import-config)
       [ -z "${2:-}" ] && { echo "Usage: fastfetch-config import <file>"; exit 1; }
@@ -19409,7 +19440,7 @@ main() {
       run_ff_interact "$@" ;;
     _interact-dump)
       local _ic1="" _ikc="" _itc="" _ipt="" _ipl="" _ipr=""
-      IFS=$'\t' read -r _ic1 _ikc _itc _ipt _ipl _ipr < <(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // ""), ((.logo.padding.top // 0) | tostring), ((.logo.padding.left // 2) | tostring), ((.logo.padding.right // 4) | tostring)] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf '\t\t\t0\t2\t4')
+      IFS=$'\x1f' read -r _ic1 _ikc _itc _ipt _ipl _ipr < <(jq_read -r '[(.logo.color."1" // ""), (.display.color.keys // ""), (.display.color.title // ""), ((.logo.padding.top // 0) | tostring), ((.logo.padding.left // 2) | tostring), ((.logo.padding.right // 4) | tostring)] | map(tostring) | join("\u001f")' "$CONFIG_FILE" 2>/dev/null || printf '\x1f\x1f\x1f0\x1f2\x1f4')
       printf 'COLORS\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_ic1" "$_ikc" "$_itc" "$_ipt" "$_ipl" "$_ipr"
       _capture_ff_logo_ansi
       printf '__FF_MODS__\n'
@@ -19537,6 +19568,7 @@ esac
 NFALIAS
   chmod +x "$tmp_nf"
   mv -f "$tmp_nf" "$BIN_DIR/neofetch"
+  trap - EXIT INT TERM
   ok "Installed neofetch config wrapper -> $BIN_DIR/neofetch"
 }
 
@@ -19545,7 +19577,7 @@ setup_config() {
   mkdir -p "$CONFIG_DIR" "$LOGOS_DIR" "$CONFIG_DIR/backups"
   rm -f "$CONFIG_DIR/.scaled_logo_cache" "$CONFIG_DIR/.scaled_logo_meta" "$CONFIG_DIR/.fast_meta" 2>/dev/null || true
 
-  if [ -f "$CONFIG_DIR/config.jsonc" ] && [[ " $* " == *" -nodelete "* ]]; then
+  if [ -f "$CONFIG_DIR/config.jsonc" ] && { [[ " $* " == *" -nodelete "* ]] || [[ " $* " == *" --nodelete "* ]]; }; then
     info "Config already exists at $CONFIG_DIR/config.jsonc - Preserving it as -nodelete was used"
   else
     if [ -f "$CONFIG_DIR/config.jsonc" ]; then
@@ -19614,6 +19646,27 @@ setup_path() {
 }
 
 # ── Main ────────────────────────────────────────────────────
+for _arg in "$@"; do
+  case "$_arg" in
+    -h|--help)
+      cat <<EOF
+fastfetch-config installer ($VERSION)
+
+Usage: install-ff.sh [options]
+
+Options:
+  -nodelete, --nodelete            Preserve existing config.jsonc instead of overwriting
+  -nix-declarative, --nix-declarative  Skip imperative Nix package installs
+  -V, --version                    Show installer version and exit
+  -h, --help                       Show this help message and exit
+EOF
+      exit 0 ;;
+    -V|--version)
+      echo "fastfetch-config installer $VERSION"
+      exit 0 ;;
+  esac
+done
+
 echo ""
 echo -e "${CYAN}╔═══════════════════════════════════════╗${NC}"
 echo -e "${CYAN}║   fastfetch-config $VERSION             ║${NC}"
