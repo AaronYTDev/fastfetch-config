@@ -2,6 +2,29 @@
 
 Not the world's most organized changelog, but here's roughly what changed.
 
+## V1.9.0
+
+Automation, a change journal, personal shortcuts, a self test, and animations finally travel with your config.
+
+- **Animations are no longer lost on backup or move.** `ff anim` folders are now carried by every path that moves your setup:
+  - `ff export` / `.ffpack`: `assets/anims/<name>/frame_*.txt` and the active animation go into the bundle, and `ff import` puts them back (with path checks). The manifest records `active_anim` and `animation_count`.
+  - `ff dotfiles export`: writes `anims/<name>/` plus `.active_anim`, since frames are plain text.
+  - `ff cache status`: new `Animations` row, included in the total; `ff cache prune` says it keeps them.
+  - `ff doctor`: checks the animations folder, counts them, and warns about animations with no frames. `ff diag` lists the folder and journal size too.
+- **`ff rules` (context rules)**: switch your setup automatically by machine, user, terminal, window width, time of day or weekday.
+  - Conditions: `host:<glob>`, `user:<name>`, `term:<glob>`, `width:<N|>N|<N>`, `time:<HH:MM-HH:MM>` (wraps midnight), `day:<mon,tue,...>`, `env:<VAR=glob>`, `always`.
+  - Actions: `profile:`, `preset:`, `theme:`, `logo:`, `anim:`, `fx:`, `osname:`.
+  - `ff rules add|list|remove|test|apply|on|off`. With `ff rules on`, plain `ff` applies matching rules, but only when the context signature (host, width, hour, user, terminal) really changed, so it never rewrites your config on every run.
+- **`ff log` (change journal)**: one line per successful config write (`time | function | change`), capped at 400 lines, plus `ff log note "..."` for your own entries. `ff log list [N]` and `ff log clear`.
+- **`ff alias` (personal shortcuts)**: `ff alias set night 'color theme nord'` then `ff night`. Names are validated, module names are refused, and recursion is capped at 5 levels. `ff alias list|remove`.
+- **`ff anim render <name> [out.gif]`**: turn an animation into a shareable GIF or MP4, with the same `--effect` and `--fps` options as `ff record`. `ff record` and `ff anim render` now share one renderer (`_card_text`, `_card_raster`, `_card_encode`) instead of two copies.
+- **`ff selftest`**: about 40 non-interactive checks that run in a throwaway `HOME`, so your real config is never touched: core commands, dot-path writes, error handling, undo/redo, presets, animations, rules, journal, aliases, cache, doctor, diag, lint, dotfiles export, and a full `.ffpack` export/import round trip with animations. `--only <word>`, `-v`, `--media` (also checks GIF rendering) and `--keep`. It exits non-zero when a check fails, so it works in CI without a terminal.
+- **TUI: Create & Automate hub** (`ff create`, item `10` or `M` in `ff tui`, and an entry in the command palette): two tabs with room between items — Animations & Cards (list, new, add frame, play, set, off, delete, record card, save as GIF, selftest) and Automate (rules on/off, add a rule, test rules, journal, add/list shortcuts). Text prompts leave and re-enter the alternate screen cleanly.
+- Bug fixes:
+  - `ff selftest` no longer creates or touches the real config: it short-circuits before the config bootstrap.
+  - Self test output uses `%b` so colour codes render instead of printing `\033` text.
+  - Animation playback through a pipe now stops after one frame instead of looping forever.
+
 ## V1.8.0
 
 Two new tools, a round of bug fixes, and a lot less code to carry.

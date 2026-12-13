@@ -19,6 +19,12 @@ Point it at a logo (built-in or your own image), set the OS name, mess with colo
 - Search and browse YouTube videos interactively with `ff youtube search [query]` (or grab a URL directly with `ff youtube <url>` / `ff logo <url>`): click a video in the TUI, choose whether you want audio or not, and it downloads the video into `~/.config/fastfetch/logos/` named cleanly after the YouTube video's title, sets your OS name to the title, and sets your logo to the video. Also bypasses YouTube's "Sign in to confirm you're not a bot" blocks automatically via browser cookie detection (`--cookies-from-browser` or `FF_YT_BROWSER`), mobile client extraction, and an automatic Piped/Invidious fallback.
 - Build your own **animated ASCII logo** with `ff anim`: `ff anim new demo` starts from the logo you already use, `ff anim add demo "<frame>"` (or `--file`, or `-` for stdin) appends frames, and `ff anim list|show|play|set|off|remove` manages them. `ff anim set <name>` makes a plain `ff` play the animation next to your live system info, at the frame rate you set (`--fps`), with `Space` to pause and `q` to quit. Frames are plain text files in `~/.config/fastfetch/anims/<name>/`, so they are easy to back up, edit by hand, or put in git.
 - Save your setup as a picture with **`ff record`**: `ff record out.gif` renders your current fetch (logo plus info, using the colours of your active theme) into an animated GIF, or an MP4/WebM if you give that extension. Use `--fps`, `--seconds`/`--frames` and `--effect rainbow|scan|fire|none` to choose the animation. Needs ImageMagick and ffmpeg.
+- Automate your setup with **`ff rules`**: switch a profile, theme, logo, animation or FX by machine, user, terminal, window width, time of day or weekday. `ff rules add 'host:laptop*' 'preset:laptop'`, `ff rules add 'time:18:00-06:00' 'theme:nord'`, then `ff rules on` so plain `ff` applies them when the context changes. `ff rules list|test|apply|remove` for the rest.
+- See what changed with **`ff log`**: every config write adds one line to a small journal (time, action, source). `ff log list [N]`, `ff log note "..."`, `ff log clear`.
+- Make your own commands with **`ff alias`**: `ff alias set night 'color theme nord'`, then just `ff night`. Manage them with `ff alias list` and `ff alias remove`.
+- Share an animation with `ff anim render <name> [out.gif]` (or press `[g]` in the Create hub).
+- One TUI hub for all of it: **Create & Automate** (`ff create`, or `M` / item `10` in `ff tui`), with two tabs that have room to breathe: Animations & Cards, and Automate (rules, journal, shortcuts).
+- Check the whole tool without a terminal with **`ff selftest`**: about 40 checks in a throwaway HOME (commands, config writes, animations, rules, journal, aliases, `.ffpack` round-trip, dotfiles export) and a non-zero exit code if anything fails. Use `--only <word>`, `-v`, `--media` and `--keep`.
 - Quick-edit any module with a single command: `ff cpu "butt"`, `ff gpu "RTX 9090"`, `ff ram "64TB"`, `ff host "toaster"`, plus `auto`, `off`, and `on` (e.g. `ff cpu auto` restores real detection).
 - Built-in `fetch` (`areofyl/fetch` 3D spinning logos) and `neofetch` config support: run `fetch tui` or `fetch gallery` to preview logos spinning live in 3D and edit `~/.config/fetch/config` & `~/.config/fetch/logo.txt`, and run `neofetch tui` or `neofetch gallery` (or `neofetch cpu "butt"`) to edit `~/.config/neofetch/config.conf` directly (plain `fetch` and `neofetch` still run your real installed binaries transparently).
 - Resize the logo only if your terminal is too small (keeping aspect ratio so it never stretches or squishes).
@@ -159,6 +165,10 @@ ff gallery               # browse built-in & custom logos (arrow keys + search)
 
 - Config: `~/.config/fastfetch/config.jsonc` (honors `$XDG_CONFIG_HOME`)
 - Your logos: `~/.config/fastfetch/logos`
+- Your animations: `~/.config/fastfetch/anims` (one folder of `frame_*.txt` files per animation)
+- Context rules: `~/.config/fastfetch/rules.conf`
+- Your shortcuts: `~/.config/fastfetch/aliases.conf`
+- Change journal: `~/.config/fastfetch/.journal`
 - Backups: `~/.config/fastfetch/backups`
 - Profiles: `~/.config/fastfetch/profiles`
 - Commands: `~/.local/bin/fastfetch-config`, `~/.local/bin/ff`, `~/.local/bin/fetch`, and `~/.local/bin/neofetch`
