@@ -19592,6 +19592,8 @@ record_card() {
   fi
   [ -n "$out" ] || out="$HOME/fastfetch-card.gif"
   card=$(fastfetch --config "$CONFIG_FILE" --pipe true 2>/dev/null || true)
+  # Pipe mode drops the ESC byte of colour blocks but keeps "[40m", so strip that debris.
+  card=$(printf '%s\n' "$card" | sed -e $'s/\033\\[[0-9;]*[a-zA-Z]//g' -e 's/\\[[0-9;]*m//g')
   if [ -z "$card" ]; then
     err "fastfetch printed nothing to record"
     return 1
