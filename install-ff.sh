@@ -4,7 +4,11 @@
 # ...or don't, I'm a script, not a cop.
 set -euo pipefail
 
-VERSION="V1.7.5"
+VERSION="V1.8.0"
+# install-ff-testing.sh sets FF_CHANNEL=testing instead of duplicating this whole file.
+if [ "${FF_CHANNEL:-}" = "testing" ]; then
+  VERSION="git-testing"
+fi
 BIN_DIR="${HOME}/.local/bin"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch"
 LOGOS_DIR="$CONFIG_DIR/logos"
@@ -224,27 +228,14 @@ install_deps() {
   ok "Dependencies ready"
 }
 
-# ── Default config JSON ─────────────────────────────────────
+# ── Default config JSON ───────────────────────────────────
+# The default config lives in one place only: the tool itself.
 gen_default_config() {
-  cat << 'JSONCFG'
-{
-  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/master/doc/json_schema.json",
-  "logo": {
-    "type": "auto",
-    "source": "",
-    "padding": { "right": 4 }
-  },
-  "modules": [
-    "title",
-    "separator",
-    { "type": "os", "keyIcon": "\uf17c" },
-    "host", "kernel", "uptime", "packages", "shell", "de", "wm",
-    "cpu", "memory", "swap", "gpu",
-    { "type": "disk", "folders": "/" },
-    "locale", "break", "colors"
-  ]
-}
-JSONCFG
+  if [ -x "$BIN_DIR/fastfetch-config" ]; then
+    "$BIN_DIR/fastfetch-config" --print-default-config
+    return $?
+  fi
+  die "Cannot print the default config: $BIN_DIR/fastfetch-config is missing"
 }
 
 # ── Embed fastfetch-config script ────────────────────────────
@@ -260,7 +251,7 @@ install_scripts() {
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="V1.7.5"
+VERSION="V1.8.0"
 # This whole script is held together by hopes, dreams, and chewed up string.
 # Idiot tax: paid in full, non-refundable.
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch"
@@ -278,6 +269,9 @@ HISTORY_DIR="$CONFIG_DIR/.history"
 REDO_DIR="$CONFIG_DIR/.redo"
 ACTIVE_FX_FILE="$CONFIG_DIR/.active_effect"
 LAST_FX_FILE="$CONFIG_DIR/.last_effect"
+ANIMS_DIR="$CONFIG_DIR/anims"
+ACTIVE_ANIM_FILE="$CONFIG_DIR/.active_anim"
+OS_HEAL_SIG="$CONFIG_DIR/.os_heal_sig"
 
 # ── Color Map (175+ named colors) ───────────────────────────
 # Feel free to add your own!
@@ -542,7 +536,8 @@ _cleanup() {
     _CURSOR_HIDDEN=0
   fi
   [ "${#CLEANUP_FILES[@]}" -eq 0 ] && return 0
-  rm -f "${CLEANUP_FILES[@]}"
+  # -rf: the list can hold temp folders (ff record) as well as temp files.
+  rm -rf "${CLEANUP_FILES[@]}"
   CLEANUP_FILES=()
 }
 trap _cleanup EXIT
@@ -721,7 +716,8 @@ _redo_depth() {
 # Atomic jq writer with automatic undo snapshot & empty-file guard
 _SKIP_UNDO=0
 FF_DRY_RUN=0
-jq_apply() {
+# Non-fatal writer: returns 1 on failure so callers can retry or report it.
+_jq_apply_raw() {
   mkdir -p "$CONFIG_DIR"
   local tmp
   tmp=$(mktemp "$CONFIG_DIR/.config.XXXXXX")
@@ -729,7 +725,7 @@ jq_apply() {
   local ok_json=0
   if jq "$@" "$CONFIG_FILE" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
     ok_json=1
-  elif strip_jsonc "$CONFIG_FILE" | jq "$@" > "$tmp" && [ -s "$tmp" ]; then
+  elif strip_jsonc "$CONFIG_FILE" | jq "$@" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
     ok_json=1
   fi
   if [ "$ok_json" -eq 1 ]; then
@@ -743,11 +739,41 @@ jq_apply() {
       _push_undo_snapshot
     fi
     mv -f "$tmp" "$CONFIG_FILE"
+    _FF_SIG_CACHE=""
     rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
     return 0
   fi
   rm -f "$tmp"
+  return 1
+}
+# Fatal writer: keeps the old behaviour for every existing call site.
+jq_apply() {
+  _jq_apply_raw "$@" && return 0
   die "Failed updating $CONFIG_FILE (invalid JSON/JSONC syntax - run 'ff doctor --fix')"
+}
+# Build a jq-safe path expression. Odd or numeric segments become ["n"], so
+# `ff set .logo.color.1 red` works instead of dying on a jq syntax error.
+_jq_path_expr() {
+  local raw="${1:-}" seg="" out=""
+  local -a parts=()
+  [[ "$raw" != .* ]] && raw=".$raw"
+  case "$raw" in
+    *'['*|*']'*) printf '%s' "$raw"; return 0 ;;
+  esac
+  raw="${raw#.}"
+  IFS='.' read -r -a parts <<< "$raw"
+  for seg in "${parts[@]}"; do
+    [ -z "$seg" ] && continue
+    if [[ "$seg" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      out+=".$seg"
+    else
+      seg="${seg//\\/\\\\}"
+      seg="${seg//\"/\\\"}"
+      out+="[\"$seg\"]"
+    fi
+  done
+  [ -z "$out" ] && out="."
+  printf '%s' "$out"
 }
 
 list_undo_history() {
@@ -1997,9 +2023,16 @@ set_logo() {
     logo_path=$(copy_logo_into_dir "$resolved") || return 1
     set_logo_type_by_ext "$logo_path" "$name" "$preferred"
   else
+    # A path or media filename that did not resolve is a typo, not a built-in logo.
+    if is_media_ext "$name" || [[ "$name" == */* ]] || [[ "$name" == *.txt ]]; then
+      err "File not found: $name"
+      return 1
+    fi
     jq_apply --arg s "$name" '.logo.type = "builtin" | .logo.source = $s | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to built-in: $name"
   fi
+  # An explicit logo choice always wins over an active animation.
+  rm -f "$ACTIVE_ANIM_FILE" 2>/dev/null || true
   set_logo_fit
 }
 
@@ -2016,7 +2049,7 @@ remove_custom_logo() {
   fi
   base=$(basename "$target")
   rm -f "$target" || { echo "Failed to remove $target"; return 1; }
-  if [ -f "$YT_INDEX_FILE" ]; then
+  if [ -f "${YT_INDEX_FILE:-}" ]; then
     local tmp_idx="$CONFIG_DIR/.yt_index.rm.$$"
     awk -F'\t' -v f="$base" '$2 != f' "$YT_INDEX_FILE" > "$tmp_idx" 2>/dev/null && mv -f "$tmp_idx" "$YT_INDEX_FILE" || rm -f "$tmp_idx"
   fi
@@ -4081,11 +4114,16 @@ _stream_video_in_logo_area() {
 
 play_gif_fetch() {
   local src="" raw="${1:-}" play_audio="${2:-0}" req_fps="${3:-0}"
-  if [ -z "$raw" ]; then
-    raw=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
-  fi
   if [ -n "$raw" ]; then
+    raw=$(_expand_path "$raw")
     src=$(_resolve_logo_file "$raw" 1 || true)
+    if [ -z "$src" ] || [ ! -f "$src" ]; then
+      echo "File not found: $raw" >&2
+      return 1
+    fi
+  else
+    raw=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+    [ -n "$raw" ] && src=$(_resolve_logo_file "$raw" 1 || true)
   fi
   if [ -z "$src" ] || [ ! -f "$src" ]; then
     echo "No GIF or video logo set yet. Set one first with: ff logo /path/to/file.gif (or .mp4/.webp)"
@@ -4133,9 +4171,16 @@ FF_CFG_TYPE="auto"
 FF_CFG_SRC=""
 FF_CFG_POS="left"
 
+FF_CFG_SIG=""
 _read_logo_cfg_fast() {
   local sig="" csig="" ct="" cs="" cp=""
-  sig=$(_file_sig "$CONFIG_FILE")
+  # Reuse the memoised signature so a warm run does not fork a subshell here.
+  if [ -n "$_FF_SIG_CACHE" ] && [ "$_FF_SIG_CACHE_FILE" = "$CONFIG_FILE" ]; then
+    sig="$_FF_SIG_CACHE"
+  else
+    sig=$(_file_sig "$CONFIG_FILE")
+  fi
+  FF_CFG_SIG="$sig"
   if [ -f "$FAST_META" ]; then
     IFS=$'\x1f' read -r csig ct cs cp < "$FAST_META" 2>/dev/null || true
     if [ "$csig" = "$sig" ] && [ -n "$ct" ]; then
@@ -4157,8 +4202,9 @@ _read_logo_cfg_fast() {
 
 auto_logo_mode() {
   local src="" t="" resolved=""
-  _heal_os_off
+  # Read first so _heal_os_off can reuse the config signature without a second stat.
   _read_logo_cfg_fast
+  _heal_os_off
   t="$FF_CFG_TYPE"; src="$FF_CFG_SRC"
   FF_IS_IMAGE=0
   FF_RUNTIME_LOGO_TYPE=""
@@ -4208,6 +4254,14 @@ auto_logo_mode() {
 # Auto-heal configs where an earlier version saved "OS: off" ({type:"custom", key:"OS", format:"off"})
 _heal_os_off() {
   [ -f "$CONFIG_FILE" ] || return 0
+  # Skip the two greps on every run when this exact config file was already healed.
+  local sig="" prev=""
+  sig="${FF_CFG_SIG:-}"
+  [ -n "$sig" ] || sig=$(_file_sig "$CONFIG_FILE")
+  if [ -f "$OS_HEAL_SIG" ]; then
+    IFS= read -r prev < "$OS_HEAL_SIG" 2>/dev/null || prev=""
+    [ "$prev" = "$sig" ] && return 0
+  fi
   if grep -Fq '"OS"' "$CONFIG_FILE" 2>/dev/null && grep -Eiq '"format"[[:space:]]*:[[:space:]]*"(off|hide|none|disable)"' "$CONFIG_FILE" 2>/dev/null; then
     _SKIP_UNDO=1
     jq_apply '
@@ -4217,7 +4271,9 @@ _heal_os_off() {
       else . end
     ' 2>/dev/null || true
     _SKIP_UNDO=0
+    sig=$(_file_sig "$CONFIG_FILE")
   fi
+  printf '%s\n' "$sig" > "$OS_HEAL_SIG" 2>/dev/null || true
 }
 
 clear_all_modules() {
@@ -5051,27 +5107,34 @@ add_command_module() {
 # Direct JSONC dot-path getter / setter with automatic undo snapshot
 get_config_path() {
   local path="${1:-.}"
-  [[ "$path" != .* ]] && path=".$path"
-  jq_read -r "$path" "$CONFIG_FILE"
+  jq_read -r "$(_jq_path_expr "$path")" "$CONFIG_FILE"
 }
 
 set_config_path() {
-  local path="${1:-}" val="${2:-}"
+  local path="${1:-}" val="${2:-}" expr="" rc=1
   if [ -z "$path" ] || [ $# -lt 2 ]; then
     echo "Usage: fastfetch-config set <dot.path> <value>"
     return 1
   fi
-  [[ "$path" != .* ]] && path=".$path"
+  expr=$(_jq_path_expr "$path")
   case "$val" in
     true|false|null)
-      jq_apply --argjson v "$val" "$path = \$v" ;;
+      _jq_apply_raw --argjson v "$val" "$expr = \$v" && rc=0 ;;
     *)
-      if [[ "$val" =~ ^-?[0-9]+$ ]] || [[ "$val" =~ ^[\{\[] ]]; then
-        jq_apply --argjson v "$val" "$path = \$v" 2>/dev/null || jq_apply --arg v "$val" "$path = \$v"
+      if [[ "$val" =~ ^-?[0-9]+$ ]]; then
+        _jq_apply_raw --argjson v "$val" "$expr = \$v" && rc=0
+        [ "$rc" -eq 0 ] || { _jq_apply_raw --arg v "$val" "$expr = \$v" && rc=0; }
+      elif [[ "$val" =~ ^[\{\[] ]]; then
+        # Object/array values must be valid JSON - report it instead of silently failing.
+        _jq_apply_raw --argjson v "$val" "$expr = \$v" && rc=0
       else
-        jq_apply --arg v "$val" "$path = \$v"
+        _jq_apply_raw --arg v "$val" "$expr = \$v" && rc=0
       fi ;;
   esac
+  if [ "$rc" -ne 0 ]; then
+    err "Could not set $path (value is not valid JSON for this path)"
+    return 1
+  fi
   ok "Set $path = $val"
 }
 
@@ -5624,7 +5687,7 @@ _yt_index_save() {
   local tmp="$CONFIG_DIR/.yt_index.tmp.$$"
   {
     printf '%s\t%s\t%s\t%s\t%s\n' "$vid_id" "$fname" "$clean_t" "$clean_c" "$clean_d"
-    if [ -f "$YT_INDEX_FILE" ]; then
+    if [ -f "${YT_INDEX_FILE:-}" ]; then
       local iid="" rest=""
       while IFS=$'\t' read -r iid rest; do
         [ -n "$iid" ] && [ "$iid" != "$vid_id" ] && printf '%s\t%s\n' "$iid" "$rest"
@@ -6028,7 +6091,7 @@ tui_youtube_search() {
     yt_ids=(); yt_titles=(); yt_chans=(); yt_durs=(); yt_views=(); yt_cached=()
     filter_txt=""
     local iid="" ifile="" ititle="" ichan="" idur=""
-    if [ -f "$YT_INDEX_FILE" ]; then
+    if [ -f "${YT_INDEX_FILE:-}" ]; then
       while IFS=$'\t' read -r iid ifile ititle ichan idur; do
         if [ -n "$ifile" ] && [ -s "$LOGOS_DIR/$ifile" ]; then
           yt_ids+=("${iid:-local}")
@@ -6178,7 +6241,7 @@ tui_youtube_search() {
         [ -n "$hline" ] && hist_pool+=("$hline")
       done < "$YT_HIST_FILE"
     fi
-    if [ -f "$YT_INDEX_FILE" ]; then
+    if [ -f "${YT_INDEX_FILE:-}" ]; then
       local iid="" ifile="" ititle="" _rest=""
       while IFS=$'\t' read -r iid ifile ititle _rest; do
         if [ -n "$ititle" ] && [ -n "$ifile" ] && [ -s "$LOGOS_DIR/$ifile" ]; then
@@ -8066,7 +8129,7 @@ fetch_gallery() {
         continue ;;
       x|X)
         if [ "$total" -gt 0 ]; then
-          idx=$(( RANDOM % total ))
+          idx=$(( total > 0 ? RANDOM % total : 0 ))
           page=$(( (idx / per_page) + 1 ))
           cursor=$(( idx % per_page ))
         fi
@@ -8098,7 +8161,7 @@ fetch_gallery() {
                 page=$(( (idx / per_page) + 1 ))
                 cursor=$(( idx % per_page )) ;;
               x|X)
-                idx=$(( RANDOM % total ))
+                idx=$(( total > 0 ? RANDOM % total : 0 ))
                 page=$(( (idx / per_page) + 1 ))
                 cursor=$(( idx % per_page )) ;;
               q|Q|ESC|*) break ;;
@@ -8981,7 +9044,7 @@ nf_gallery() {
         continue ;;
       x|X)
         if [ "$total" -gt 0 ]; then
-          idx=$(( RANDOM % total ))
+          idx=$(( total > 0 ? RANDOM % total : 0 ))
           page=$(( (idx / per_page) + 1 ))
           cursor=$(( idx % per_page ))
         fi
@@ -9028,7 +9091,7 @@ nf_gallery() {
                 page=$(( (idx / per_page) + 1 ))
                 cursor=$(( idx % per_page )) ;;
               x|X)
-                idx=$(( RANDOM % total ))
+                idx=$(( total > 0 ? RANDOM % total : 0 ))
                 page=$(( (idx / per_page) + 1 ))
                 cursor=$(( idx % per_page )) ;;
               q|Q|ESC|*) break ;;
@@ -9598,15 +9661,16 @@ manage_profile() {
 
 # Shared concise config summary helper (used by status, stats, and diag)
 _print_config_summary() {
-  local logo_type="" logo_src="" mod_count="0"
-  IFS=$'\x1f' read -r logo_type logo_src mod_count < <(jq_read -r '[.logo.type // "auto", (.logo.source // ""), ((.modules // []) | length | tostring)] | map(tostring) | join("\u001f")' "$CONFIG_FILE" 2>/dev/null || printf 'auto\x1f\x1f0')
+  local logo_type="" logo_src="" mod_count="0" os_name=""
+  IFS=$'\x1f' read -r logo_type logo_src mod_count os_name < <(jq_read -r '[.logo.type // "auto", (.logo.source // ""), ((.modules // []) | length | tostring), ([.modules[]? | select(type == "object" and (.type == "custom") and ((.key // "" | ascii_downcase) == "os")) | (.format // "")] | first // "")] | map(tostring) | join("\u001f")' "$CONFIG_FILE" 2>/dev/null || printf 'auto\x1f\x1f0\x1f')
   local img_mode="disabled"
   is_image_type "$logo_type" && img_mode="enabled ($logo_type)"
   echo "  Version:    $VERSION"
   echo "  Config:     $CONFIG_FILE"
   echo "  Logo:       ${logo_src:-auto} ($logo_type)"
   echo "  Image:      $img_mode"
-  echo "  OS name:    $(get_osname)"
+  [ -n "$os_name" ] || os_name=$(get_osname)
+  echo "  OS name:    $os_name"
   echo "  Modules:    $mod_count"
   mkdir -p "$BACKUP_DIR" "$PROFILES_DIR"
   shopt -s nullglob
@@ -9657,9 +9721,23 @@ backup_config() {
   echo "Backup saved: $dest"
 }
 
+# Memoised so one run pays for at most one `stat` per file.
+_FF_SIG_CACHE=""
+_FF_SIG_CACHE_FILE=""
 _file_sig() {
-  [ -e "$1" ] || { echo "0:0"; return 0; }
-  stat -c '%Y:%s' "$1" 2>/dev/null || stat -f '%m:%z' "$1" 2>/dev/null || echo "0:0"
+  local f="${1:-}" out=""
+  if [ -n "$_FF_SIG_CACHE" ] && [ "$_FF_SIG_CACHE_FILE" = "$f" ]; then
+    printf '%s' "$_FF_SIG_CACHE"
+    return 0
+  fi
+  if [ ! -e "$f" ]; then
+    out="0:0"
+  else
+    out=$(stat -c '%Y:%s' "$f" 2>/dev/null || stat -f '%m:%z' "$f" 2>/dev/null || echo "0:0")
+  fi
+  _FF_SIG_CACHE="$out"
+  _FF_SIG_CACHE_FILE="$f"
+  printf '%s' "$out"
 }
 stat_mtime() {
   stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
@@ -9961,7 +10039,8 @@ check_update_quiet() {
   [ -d "$BACKUP_DIR" ] || mkdir -p "$BACKUP_DIR"
   local cache_file="$BACKUP_DIR/.update_check" remote_version=""
   if [ -f "$cache_file" ]; then
-    local now="${EPOCHSECONDS:-$(date +%s)}"
+    local now="${EPOCHSECONDS:-}"
+    [ -z "$now" ] && now=$(date +%s)
     local age=$(( now - $(stat_mtime "$cache_file") ))
     if [ "$age" -lt 86400 ]; then
       IFS= read -r remote_version < "$cache_file" 2>/dev/null || true
@@ -15611,6 +15690,10 @@ run_ff_game() {
 }
 
 run_ff_interact() {
+  if [ ! -t 1 ] || [ ! -t 0 ]; then
+    err "ff interact needs an interactive terminal (stdin and stdout must be a TTY)"
+    return 1
+  fi
   if [ "${1:-}" = "--clean" ] || [ "${1:-}" = "--no-controls" ] || [ "${1:-}" = "clean" ]; then
     FF_CLEAN_DISPLAY=1 _ff_run_interactive_engine "interact" "sandbox"
   else
@@ -15960,7 +16043,7 @@ _ff_complete() {
     fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks pulse sysmon matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
     game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card record anim flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -15975,7 +16058,7 @@ EOF
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
+  cmds=(--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card record anim flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui gallery help completions)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -16201,6 +16284,8 @@ Configuration, History & Direct Edit:
 
 Instant Views, Diagnostics & Maintenance:
   card|flex             Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)
+  record [out.gif]      Save your fetch as an animated GIF or MP4 card (--fps/--seconds/--effect)
+  anim <sub>            Animated ASCII logo studio (list/new/add/import/show/play/set/off/remove)
   clock [12h|24h]       Centered big-font digital clock + system mini-strip (--once supported)
   copy [txt|md|ansi]    Copy fastfetch output straight to clipboard (native + OSC 52 SSH)
   watch [sec]           Zero-flicker auto-refreshing terminal monitor (alias: --watch)
@@ -18924,7 +19009,7 @@ gallery() {
         fi ;;
       random)
         if [ "$total" -gt 0 ]; then
-          idx=$(( RANDOM % total ))
+          idx=$(( total > 0 ? RANDOM % total : 0 ))
           page=$(( (idx / per_page) + 1 ))
           cursor=$(( idx % per_page ))
         fi ;;
@@ -19041,7 +19126,7 @@ gallery() {
                 page=$(( (idx / per_page) + 1 ))
                 cursor=$(( idx % per_page )) ;;
               x|X)
-                idx=$(( RANDOM % total ))
+                idx=$(( total > 0 ? RANDOM % total : 0 ))
                 page=$(( (idx / per_page) + 1 ))
                 cursor=$(( idx % per_page )) ;;
               c|C)
@@ -19063,6 +19148,516 @@ gallery() {
   return 0
 }
 
+# ── Animated ASCII Logo Studio (ff anim) ─────────────────────
+# An animation is a folder of plain-text frames: $CONFIG_DIR/anims/<name>/
+_anim_resolve() {
+  local name="${1:-}"
+  [ -z "$name" ] && return 1
+  case "$name" in
+    */*|*..*|.*) return 1 ;;
+  esac
+  [ -d "$ANIMS_DIR/$name" ] || return 1
+  printf '%s' "$ANIMS_DIR/$name"
+}
+
+_anim_frames_of() {
+  local dir="$1"
+  shopt -s nullglob
+  local -a fr=("$dir"/frame_*.txt)
+  shopt -u nullglob
+  [ "${#fr[@]}" -gt 0 ] && printf '%s\n' "${fr[@]}"
+  return 0
+}
+
+_anim_frame_count() {
+  local dir="$1" n=0
+  shopt -s nullglob
+  local -a fr=("$dir"/frame_*.txt)
+  shopt -u nullglob
+  n=${#fr[@]}
+  printf '%s' "$n"
+}
+
+_anim_fps_of() {
+  local dir="$1" fps=""
+  if [ -f "$dir/meta" ]; then
+    fps=$(sed -n 's/^fps=//p' "$dir/meta" 2>/dev/null | head -n 1)
+  fi
+  if is_numeric "$fps" && [ "$fps" -ge 1 ] && [ "$fps" -le 60 ]; then
+    printf '%s' "$fps"
+  else
+    printf '8'
+  fi
+}
+
+_anim_active_name() {
+  local n=""
+  [ -f "$ACTIVE_ANIM_FILE" ] || return 0
+  IFS= read -r n < "$ACTIVE_ANIM_FILE" 2>/dev/null || n=""
+  printf '%s' "$n"
+}
+
+anim_usage() {
+  cat <<'ANIMHELP'
+ff anim - animated ASCII logos
+
+  ff anim list                 List your animations
+  ff anim new <name> [--fps N] Create one (frame 1 is seeded from your current logo)
+  ff anim add <name> "<text>"  Append a frame from text
+  ff anim add <name> --file <path>   Append a frame from a text file
+  ff anim add <name> -         Append a frame read from stdin
+  ff anim import <name> <f...> Append several frame files at once
+  ff anim show <name>          Show size, timing and the first frame
+  ff anim play <name>          Play it next to your system info
+  ff anim set <name>           Use it as your logo on plain `ff`
+  ff anim off                  Stop using the animation
+  ff anim remove <name>        Delete an animation
+ANIMHELP
+}
+
+anim_list() {
+  mkdir -p "$ANIMS_DIR"
+  shopt -s nullglob
+  local -a dirs=("$ANIMS_DIR"/*)
+  shopt -u nullglob
+  local d="" name="" n=0 fps="" active="" found=0 mark=""
+  active=$(_anim_active_name)
+  echo "Animations in $ANIMS_DIR:"
+  for d in "${dirs[@]}"; do
+    [ -d "$d" ] || continue
+    name="${d##*/}"
+    n=$(_anim_frame_count "$d")
+    [ "$n" -eq 0 ] && continue
+    found=1
+    fps=$(_anim_fps_of "$d")
+    mark=" "
+    [ "$name" = "$active" ] && mark="*"
+    printf ' %s %-20s %3s frame(s)  %2sfps\n' "$mark" "$name" "$n" "$fps"
+  done
+  if [ "$found" -eq 0 ]; then
+    echo "  (none yet)"
+    echo ""
+    echo "Start one: ff anim new demo && ff anim add demo \"  ()  \" && ff anim play demo"
+  else
+    echo ""
+    echo "* = active on plain 'ff'  (ff anim set <name> / ff anim off)"
+  fi
+  return 0
+}
+
+anim_new() {
+  local name="${1:-}" fps=8 dir="" seed=""
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --fps)   fps="${2:-8}"; shift 2 ;;
+      --fps=*) fps="${1#--fps=}"; shift ;;
+      *) shift ;;
+    esac
+  done
+  if [ -z "$name" ]; then
+    echo "Usage: ff anim new <name> [--fps N]"
+    return 1
+  fi
+  case "$name" in
+    */*|*..*|.*) err "Invalid animation name: $name"; return 1 ;;
+  esac
+  if ! is_numeric "$fps" || [ "$fps" -lt 1 ] || [ "$fps" -gt 60 ]; then
+    fps=8
+  fi
+  dir="$ANIMS_DIR/$name"
+  mkdir -p "$dir" || { err "Could not create $dir"; return 1; }
+  printf 'fps=%s\ncreated=%s\n' "$fps" "${EPOCHSECONDS:-}" > "$dir/meta" 2>/dev/null || true
+  if [ "$(_anim_frame_count "$dir")" -eq 0 ]; then
+    seed=$(jq_read -r '.logo.source // ""' "$CONFIG_FILE" 2>/dev/null || true)
+    if [ -n "$seed" ] && [ -f "$seed" ] && ! is_media_ext "$seed"; then
+      cp -f "$seed" "$dir/frame_0001.txt" 2>/dev/null || true
+    else
+      printf '%s\n' '  .-.' ' (o o)' '  \|/' > "$dir/frame_0001.txt"
+    fi
+  fi
+  ok "Animation '$name' ready in $dir"
+  info "Add frames: ff anim add $name \"<ascii>\"   Play: ff anim play $name"
+  return 0
+}
+
+anim_add() {
+  local name="${1:-}" dir="" src="" text="" idx="" n=0 mode="text"
+  shift || true
+  if [ -z "$name" ]; then
+    echo "Usage: ff anim add <name> \"<text>\" | --file <path> | -"
+    return 1
+  fi
+  dir=$(_anim_resolve "$name")
+  if [ -z "$dir" ]; then
+    anim_new "$name" >/dev/null 2>&1 || { err "No such animation: $name"; return 1; }
+    dir=$(_anim_resolve "$name")
+  fi
+  [ -n "$dir" ] || { err "No such animation: $name"; return 1; }
+  case "${1:-}" in
+    --file|-f) src="${2:-}"; mode="file" ;;
+    -) mode="stdin" ;;
+    *) text="$*" ;;
+  esac
+  if [ "$mode" = "file" ]; then
+    [ -f "$src" ] || { err "File not found: $src"; return 1; }
+  elif [ "$mode" = "text" ] && [ -z "$text" ]; then
+    err "Nothing to add: pass text, --file <path>, or - for stdin"
+    return 1
+  fi
+  n=$(_anim_frame_count "$dir")
+  printf -v idx '%04d' $((n + 1))
+  if [ "$mode" = "file" ]; then
+    cp -f "$src" "$dir/frame_$idx.txt" || { err "Could not write frame"; return 1; }
+  elif [ "$mode" = "stdin" ]; then
+    if ! cat > "$dir/frame_$idx.txt"; then
+      err "Could not write frame"
+      return 1
+    fi
+  else
+    printf '%s\n' "$text" > "$dir/frame_$idx.txt" || { err "Could not write frame"; return 1; }
+  fi
+  ok "Added frame $idx to '$name' ($((n + 1)) frame(s))"
+  return 0
+}
+
+anim_import() {
+  local name="${1:-}" f="" added=0
+  shift || true
+  if [ -z "$name" ] || [ $# -eq 0 ]; then
+    echo "Usage: ff anim import <name> <frame1.txt> [frame2.txt ...]"
+    return 1
+  fi
+  for f in "$@"; do
+    if [ ! -f "$f" ]; then
+      warn "Skipping missing file: $f"
+      continue
+    fi
+    anim_add "$name" --file "$f" >/dev/null || return 1
+    added=$((added + 1))
+  done
+  ok "Imported $added frame(s) into '$name'"
+  return 0
+}
+
+anim_show() {
+  local name="${1:-}" dir="" n=0 fps=0 first="" w=0 h=0 dur=0 l=""
+  dir=$(_anim_resolve "$name") || { err "No such animation: $name"; return 1; }
+  n=$(_anim_frame_count "$dir")
+  if [ "$n" -eq 0 ]; then
+    err "'$name' has no frames yet"
+    return 1
+  fi
+  fps=$(_anim_fps_of "$dir")
+  first=$(printf '%s\n' "$(_anim_frames_of "$dir")" | head -n 1)
+  local -a fl=()
+  mapfile -t fl < "$first"
+  h=${#fl[@]}
+  for l in "${fl[@]}"; do
+    [ "${#l}" -gt "$w" ] && w=${#l}
+  done
+  dur=$(( n * 100 / fps ))
+  echo "Animation: $name"
+  echo "  Frames: $n at ${fps}fps (~$((dur / 10)).$((dur % 10))s per loop)"
+  echo "  Frame 1: ${w}x${h} cells"
+  echo "  Folder: $dir"
+  echo ""
+  printf '%s\n' "${fl[@]}"
+  return 0
+}
+
+_anim_render() {
+  local w="$1" i=0 n=${#_AN_FL[@]} m=${#_AN_INFO[@]} max=0 left="" right=""
+  max=$n
+  [ "$m" -gt "$max" ] && max=$m
+  for ((i = 0; i < max; i++)); do
+    left="${_AN_FL[$i]:-}"
+    right="${_AN_INFO[$i]:-}"
+    printf '%-*s  %s\n' "$w" "$left" "$right"
+  done
+  return 0
+}
+
+anim_play() {
+  local name="${1:-}" dir="" fps="" maxf=0 plain=0 dt="0.125" i=0 total=0 printed=0 w=0 l="" key=""
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --fps)    fps="${2:-}"; shift 2 ;;
+      --fps=*)  fps="${1#--fps=}"; shift ;;
+      --frames) maxf="${2:-0}"; shift 2 ;;
+      --frames=*) maxf="${1#--frames=}"; shift ;;
+      --plain|-p|--no-alt) plain=1; shift ;;
+      *) shift ;;
+    esac
+  done
+  dir=$(_anim_resolve "$name") || { err "No such animation: $name"; return 1; }
+  local -a fr=()
+  mapfile -t fr < <(_anim_frames_of "$dir")
+  if [ "${#fr[@]}" -eq 0 ]; then
+    err "'$name' has no frames yet"
+    return 1
+  fi
+  if ! is_numeric "$fps" || [ "$fps" -lt 1 ] || [ "$fps" -gt 60 ]; then
+    fps=$(_anim_fps_of "$dir")
+  fi
+  is_numeric "$maxf" || maxf=0
+  # Never loop forever when output is piped or redirected.
+  if [ ! -t 1 ] && [ "$maxf" -eq 0 ]; then
+    maxf=1
+  fi
+  _AN_INFO=()
+  if [ "${FF_ANIM_NO_INFO:-0}" -eq 0 ]; then
+    mapfile -t _AN_INFO < <(fastfetch --config "$CONFIG_FILE" --logo none --pipe false 2>/dev/null || true)
+  fi
+  total=${#fr[@]}
+  _AN_FL=()
+  mapfile -t _AN_FL < "${fr[0]}"
+  for l in "${_AN_FL[@]}"; do
+    [ "${#l}" -gt "$w" ] && w=${#l}
+  done
+  [ "$w" -lt 1 ] && w=1
+  printf -v dt '0.%03d' $((1000 / fps))
+  if [ "$plain" -eq 0 ] && [ -t 1 ]; then
+    _alt_enter
+    _cursor_hide
+    printf '\033[2J'
+  fi
+  while :; do
+    for ((i = 0; i < total; i++)); do
+      mapfile -t _AN_FL < "${fr[$i]}"
+      if [ "$plain" -eq 1 ]; then
+        _anim_render "$w"
+        echo "--- frame $((i + 1))/$total ---"
+      else
+        printf '\033[H'
+        _anim_render "$w"
+        printf '\033[J'
+      fi
+      printed=$((printed + 1))
+      if [ "$maxf" -gt 0 ] && [ "$printed" -ge "$maxf" ]; then
+        break 2
+      fi
+      if [ "$plain" -eq 0 ] && [ -t 0 ]; then
+        key=""
+        if read -rsn1 -t "$dt" key 2>/dev/null < /dev/tty; then
+          case "$key" in
+            q|Q) break 2 ;;
+            " ") read -rsn1 -t 1000000 key 2>/dev/null < /dev/tty || true ;;
+          esac
+        fi
+      fi
+    done
+  done
+  if [ "$plain" -eq 0 ] && [ -t 1 ]; then
+    _alt_leave
+    _cursor_show
+  fi
+  return 0
+}
+
+anim_activate() {
+  local name="${1:-}" dir=""
+  dir=$(_anim_resolve "$name") || { err "No such animation: $name"; return 1; }
+  if [ "$(_anim_frame_count "$dir")" -eq 0 ]; then
+    err "'$name' has no frames yet"
+    return 1
+  fi
+  printf '%s\n' "$name" > "$ACTIVE_ANIM_FILE" 2>/dev/null || { err "Could not save the active animation"; return 1; }
+  ok "Animation '$name' is now your logo (run 'ff')"
+  info "Turn it off with: ff anim off"
+  return 0
+}
+
+anim_off() {
+  rm -f "$ACTIVE_ANIM_FILE" 2>/dev/null || true
+  ok "Animation turned off (your normal logo is back)"
+  return 0
+}
+
+anim_remove() {
+  local name="${1:-}" dir="" active=""
+  dir=$(_anim_resolve "$name") || { err "No such animation: $name"; return 1; }
+  active=$(_anim_active_name)
+  rm -rf "$dir" || { err "Could not remove $dir"; return 1; }
+  if [ "$active" = "$name" ]; then
+    rm -f "$ACTIVE_ANIM_FILE" 2>/dev/null || true
+  fi
+  ok "Removed animation '$name'"
+  return 0
+}
+
+anim_cmd() {
+  local sub="${1:-list}"
+  shift || true
+  case "$sub" in
+    list|ls)              anim_list ;;
+    new|create)           anim_new "$@" ;;
+    add|frame|append)     anim_add "$@" ;;
+    import|load)          anim_import "$@" ;;
+    show|info)            anim_show "$@" ;;
+    play|preview|run)     anim_play "$@" ;;
+    set|use|on|apply)     anim_activate "$@" ;;
+    off|clear|none|stop)  anim_off ;;
+    remove|rm|delete|del) anim_remove "$@" ;;
+    help|-h|--help)       anim_usage ;;
+    *) err "Unknown anim subcommand: $sub"; anim_usage; return 1 ;;
+  esac
+}
+
+# ── Share Card Recorder (ff record) ──────────────────────────
+_record_im() {
+  if command -v convert >/dev/null 2>&1; then
+    printf 'convert'
+  elif command -v magick >/dev/null 2>&1; then
+    printf 'magick'
+  else
+    return 1
+  fi
+}
+
+_record_font() {
+  local im="$1" f=""
+  f=$("$im" -list font 2>/dev/null | sed -n 's/^[[:space:]]*Font: \(.*[Mm]ono[A-Za-z0-9-]*\)$/\1/p' | head -n 1)
+  if [ -z "$f" ]; then
+    f=$("$im" -list font 2>/dev/null | sed -n 's/^[[:space:]]*Font: //p' | head -n 1)
+  fi
+  printf '%s' "$f"
+}
+
+_hue_hex() {
+  local h="${1:-0}" seg=0 f=0 r=40 g=40 b=40
+  h=$((h % 360))
+  [ "$h" -lt 0 ] && h=$((h + 360))
+  seg=$((h / 60))
+  f=$(((h % 60) * 255 / 60))
+  case "$seg" in
+    0) r=255; g=$f;   b=40 ;;
+    1) r=$((255 - f)); g=255; b=40 ;;
+    2) r=40;  g=255;  b=$f ;;
+    3) r=40;  g=$((255 - f)); b=255 ;;
+    4) r=$f;   g=40;  b=255 ;;
+    *) r=255; g=40;  b=$((255 - f)) ;;
+  esac
+  printf '#%02x%02x%02x' "$r" "$g" "$b"
+}
+
+record_usage() {
+  cat <<'RECHELP'
+ff record - save your fetch as a shareable image or animation
+
+  ff record [out.gif] [--fps N] [--seconds N] [--frames N] [--effect rainbow|scan|fire|none]
+
+  out.gif  animated GIF by default; use .mp4/.webm for video
+  --fps N      frames per second (2-60, default 10)
+  --seconds N  length of the loop (default 3)
+  --effect X   colour animation (rainbow, scan, fire, none)
+
+Needs ImageMagick and ffmpeg.
+RECHELP
+}
+
+record_card() {
+  local out="" fps=10 secs=3 frames=0 effect="rainbow" imname="" font=""
+  local card="" maxlen=0 nlines=0 cw=9 ch=18 pad=26 W=0 H=0
+  local accent="#89b4fa" cfgc="" tmpd="" f=0 row=0 l="" color="" size=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --fps)      fps="${2:-10}"; shift 2 ;;
+      --fps=*)    fps="${1#--fps=}"; shift ;;
+      --seconds|--secs)  secs="${2:-3}"; shift 2 ;;
+      --seconds=*|--secs=*) secs="${1#*=}"; shift ;;
+      --frames)   frames="${2:-0}"; shift 2 ;;
+      --frames=*) frames="${1#--frames=}"; shift ;;
+      --effect)   effect="${2:-rainbow}"; shift 2 ;;
+      --effect=*) effect="${1#--effect=}"; shift ;;
+      -h|--help|help) record_usage; return 0 ;;
+      -*) err "Unknown option: $1"; record_usage; return 1 ;;
+      *) [ -z "$out" ] && out="$1"; shift ;;
+    esac
+  done
+  is_numeric "$fps" && [ "$fps" -ge 2 ] && [ "$fps" -le 60 ] || fps=10
+  is_numeric "$secs" && [ "$secs" -ge 1 ] && [ "$secs" -le 60 ] || secs=3
+  is_numeric "$frames" || frames=0
+  [ "$frames" -lt 2 ] && frames=$((fps * secs))
+  [ "$frames" -gt 600 ] && frames=600
+  case "$effect" in
+    rainbow|scan|fire|none) ;;
+    *) effect="rainbow" ;;
+  esac
+  imname=$(_record_im) || { err "ff record needs ImageMagick (install 'imagemagick', then run 'ff doctor --fix')"; return 1; }
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    err "ff record needs ffmpeg (install 'ffmpeg', then run 'ff doctor --fix')"
+    return 1
+  fi
+  [ -n "$out" ] || out="$HOME/fastfetch-card.gif"
+  card=$(fastfetch --config "$CONFIG_FILE" --pipe true 2>/dev/null || true)
+  if [ -z "$card" ]; then
+    err "fastfetch printed nothing to record"
+    return 1
+  fi
+  local -a lines=()
+  mapfile -t lines <<< "$card"
+  for l in "${lines[@]}"; do
+    [ "${#l}" -gt "$maxlen" ] && maxlen=${#l}
+  done
+  if [ "$maxlen" -le 0 ]; then
+    err "Nothing to record"
+    return 1
+  fi
+  [ "$maxlen" -gt 200 ] && maxlen=200
+  nlines=${#lines[@]}
+  W=$((maxlen * cw + pad * 2))
+  H=$((nlines * ch + pad * 2))
+  font=$(_record_font "$imname")
+  cfgc=$(jq_read -r '.logo.color."1" // ""' "$CONFIG_FILE" 2>/dev/null || true)
+  case "$cfgc" in
+    \#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) accent="$cfgc" ;;
+  esac
+  tmpd=$(mktemp -d "${TMPDIR:-/tmp}/ffrecord.XXXXXX") || { err "Could not create a temp folder"; return 1; }
+  CLEANUP_FILES+=("$tmpd")
+  local -a args=()
+  for ((f = 0; f < frames; f++)); do
+    args=(-size "${W}x${H}" "xc:#0e1116" -pointsize 14)
+    [ -n "$font" ] && args+=(-font "$font")
+    row=0
+    for l in "${lines[@]}"; do
+      if [ -n "$l" ]; then
+        case "$effect" in
+          none)  color="$accent" ;;
+          fire)  color=$(_hue_hex $((20 + row * 4 - f * 6))) ;;
+          scan)  color=$(_hue_hex $((row * 5 + f * 12))) ;;
+          *)     color=$(_hue_hex $((row * 14 + f * 9))) ;;
+        esac
+        args+=(-fill "$color" -annotate "+${pad}+$((pad + row * ch + 12))" "$l")
+      fi
+      row=$((row + 1))
+    done
+    "$imname" "${args[@]}" "$tmpd/f_$(printf '%04d' "$f").png" 2>/dev/null \
+      || { err "ImageMagick could not render frame $f"; return 1; }
+  done
+  case "$out" in
+    *.mp4|*.mkv|*.webm)
+      ffmpeg -y -loglevel error -framerate "$fps" -i "$tmpd/f_%04d.png" -pix_fmt yuv420p "$out" \
+        || { err "ffmpeg could not write $out"; return 1; } ;;
+    *)
+      if ! ffmpeg -y -loglevel error -framerate "$fps" -i "$tmpd/f_%04d.png" \
+        -vf "split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3" \
+        -loop 0 "$out"; then
+        err "ffmpeg could not write $out"
+        return 1
+      fi ;;
+  esac
+  if [ ! -f "$out" ]; then
+    err "No output file was written"
+    return 1
+  fi
+  size=$(du -h "$out" 2>/dev/null | cut -f1)
+  ok "Saved $out (${size:-?}) - $frames frames at ${fps}fps, ${W}x${H}px"
+  info "Effect '$effect'. Share the file, or embed it in a README."
+  return 0
+}
+
 # ── Main dispatch ────────────────────────────────────────────
 main() {
   if [ "${1:-}" = "--dry-run" ]; then
@@ -19071,6 +19666,7 @@ main() {
   fi
   case "${1:-}" in
     version|--version|-V) echo "fastfetch-config $VERSION"; return 0 ;;
+    print-default-config|--print-default-config) gen_default_config; return 0 ;;
     help|--help|-h)       usage; return 0 ;;
     completions|completion) print_completions "${2:-}" "${3:-}"; return 0 ;;
     config-path|configpath) echo "$CONFIG_FILE"; return 0 ;;
@@ -19465,6 +20061,10 @@ main() {
       fi ;;
     _interact-add)
       [ -n "${2:-}" ] && add_module "$2" >/dev/null 2>&1 || true ;;
+    anim|animation|animations)
+      shift; anim_cmd "$@" ;;
+    record|card-record|rec)
+      shift; record_card "$@" ;;
     gallery|browse|logos) gallery "${2:-}" ;;
     preset) apply_preset "${2:-}" ;;
     profile) manage_profile "${2:-}" "${3:-}" "${4:-}" ;;
@@ -19483,6 +20083,15 @@ main() {
           return $?
         fi
       fi
+      # An active animation replaces the logo on a plain `ff` run.
+      if [ $# -eq 0 ] && [ -t 1 ] && [ -s "$ACTIVE_ANIM_FILE" ]; then
+        local _aname=""
+        _aname=$(_anim_active_name)
+        if [ -n "$_aname" ] && _anim_resolve "$_aname" >/dev/null 2>&1; then
+          anim_play "$_aname"
+          return $?
+        fi
+      fi
       auto_logo_mode
       check_update_quiet
       [ "$FF_IS_IMAGE" -eq 1 ] && [ -t 1 ] && set -- "$@" --pipe false
@@ -19495,6 +20104,10 @@ main() {
 }
 
 FFSCRIPT
+  if [ "${FF_CHANNEL:-}" = "testing" ]; then
+    local vtmp="$BIN_DIR/.ffver.$$"
+    sed 's/^VERSION="[^"]*"$/VERSION="git-testing"/' "$tmp_cfg" > "$vtmp" && mv -f "$vtmp" "$tmp_cfg"
+  fi
   chmod +x "$tmp_cfg"
   mv -f "$tmp_cfg" "$BIN_DIR/fastfetch-config"
   ok "Installed fastfetch-config -> $BIN_DIR/fastfetch-config"
@@ -19693,6 +20306,8 @@ echo -e "    ff                      Run fastfetch with your config (zero-overhe
 echo -e "    ff tui                  Centered truecolor TUI menu (mouse + keyboard + [/] palette + [C] accent)"
 echo -e "    ff style <recipe|list>  One-command curated styles (minimal-mac, cyberpunk, nordic, ...)"
 echo -e "    ff card                 Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)"
+echo -e "    ff record out.gif       Save your fetch as an animated GIF/MP4 share card"
+echo -e "    ff anim new <name>      Build and play your own animated ASCII logo"
 echo -e "    ff clock [12h|24h]      Centered big-font digital clock with live system mini-strip"
 echo -e "    ff copy [txt|md|ansi]   Copy fastfetch output directly to clipboard (native + OSC 52 SSH)"
 echo -e "    ff color gradient <p>   Smooth 6-stop truecolor RGB gradient across logo, keys & 3D FX"

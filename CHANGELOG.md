@@ -2,6 +2,37 @@
 
 Not the world's most organized changelog, but here's roughly what changed.
 
+## V1.8.0
+
+Two new tools, a round of bug fixes, and a lot less code to carry.
+
+- **Animated ASCII logo studio (`ff anim`)**: build your own multi-frame animated logo and play it as your Fastfetch logo.
+  - `ff anim new <name> [--fps N]` creates an animation and seeds frame 1 from the logo you already use (a built-in, or your custom `.txt` art).
+  - `ff anim add <name> "<text>"`, `ff anim add <name> --file <path>` or `ff anim add <name> -` (stdin) appends frames; `ff anim import <name> <files...>` adds several at once.
+  - `ff anim list` marks the active animation, `ff anim show <name>` prints size, timing and the first frame, `ff anim play <name>` plays it next to your live system info, and `ff anim set|off|remove` controls it.
+  - `ff anim set <name>` makes a plain `ff` play the animation beside your system info (`Space` pause, `q` quit, `--fps`, `--frames`, `--plain`). Piping it forces a single frame instead of looping forever. Frames are plain text in `~/.config/fastfetch/anims/<name>/`.
+  - Any explicit logo choice (`ff logo ...`) turns the animation off automatically.
+- **Share card recorder (`ff record`)**: `ff record out.gif` renders your current fetch output (logo plus info) into an animated GIF with a moving 24-bit colour effect, or into MP4/WebM/MKV if you pass that extension.
+  - Options: `--fps N` (2-60), `--seconds N`, `--frames N`, `--effect rainbow|scan|fire|none`. It uses the active logo colour slot as the base colour and needs ImageMagick plus ffmpeg (it says so clearly when either is missing).
+- Bug fixes:
+  - `ff set <path>` and `ff get <path>` now handle numeric path segments: `ff set .logo.color.1 red` works instead of dying with a jq syntax error.
+  - `ff set` no longer fails silently on malformed JSON values; it reports the problem and returns non-zero. This also fixes the string fallback that could never run because the writer exited the shell.
+  - `ff logo <path>` no longer claims success for a file that does not exist. A path, media filename, or `.txt` that does not resolve now prints `File not found` and returns 1 instead of saving a broken built-in logo.
+  - `ff gif play <file>` / `ff video play <file>` use the file you pass, and report `File not found` when it is missing, instead of ignoring it and saying no media logo is set.
+  - `ff interact` on a non-TTY now says it needs an interactive terminal instead of exiting 1 with no output.
+  - `remove_custom_logo` no longer relies on `YT_INDEX_FILE` being set before the YouTube code has run (`set -u` crash risk).
+  - Logo galleries no longer divide by zero when the logo list is empty.
+  - Temp folders from `ff record` are cleaned up at exit (`rm -rf` on the cleanup list, which holds temp folders as well as temp files).
+- Optimisations:
+  - The OS-off self-heal no longer runs two `grep` processes on every `ff` run; it remembers the config signature it already healed.
+  - The config signature (`_file_sig`) is memoised, so one run pays for at most one `stat` call.
+  - `_read_logo_cfg_fast` reuses that memoised signature, and `_heal_os_off` reuses the signature the logo reader already computed, removing a subshell per run.
+  - Update-check age uses `EPOCHSECONDS` instead of a `date` fork.
+  - `ff status` merges the OS-name lookup into its existing single jq call instead of a second one.
+- Removed redundancy:
+  - `install-ff-testing.sh` was a full 19,735-line copy of `install-ff.sh` (only `VERSION` differed), so every fix had to be made twice. It is now a ~25-line wrapper that runs `install-ff.sh` with `FF_CHANNEL=testing`.
+  - The default config JSON existed in two places (installer and tool). It now lives only in the tool: the installer asks the installed binary for it via `--print-default-config`.
+
 ## V1.7.5
 
 Big interactive FX, arcade games, media & usability upgrade: logos that physically interact with your Fastfetch output (Hand Grabber, 3D Extruded Spin, Gravity Debris Physics, Black Hole Vortex, Logo Fireworks, Pac-Man Chomper, Laser Cannon), 9 playable 60fps 24-bit arcade games right inside the logo area (working 3D DOOM Raycaster with shotgun & demons, Snake, Brick-Breaker, Bevel Tetris, Space Invaders, Neon Pong, 2048, Flappy, Game of Life), Live Interactive Output Sandbox, de-cluttered tabbed FX & Arcade Studio TUI with exact right-border alignment, YouTube Search TUI with automatic bot-check bypass, Logo-Only / YouTube Player mode, 60fps videos in Kitty, and `fetch` & `neofetch` support.
