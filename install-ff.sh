@@ -4,7 +4,7 @@
 # ...or don't, I'm a script, not a cop.
 set -euo pipefail
 
-VERSION="V1.9.0"
+VERSION="V1.8.1"
 # install-ff-testing.sh sets FF_CHANNEL=testing instead of duplicating this whole file.
 if [ "${FF_CHANNEL:-}" = "testing" ]; then
   VERSION="git-testing"
@@ -251,7 +251,7 @@ install_scripts() {
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="V1.9.0"
+VERSION="V1.8.1"
 # This whole script is held together by hopes, dreams, and chewed up string.
 # Idiot tax: paid in full, non-refundable.
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch"

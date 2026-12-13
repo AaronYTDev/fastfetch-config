@@ -2,7 +2,7 @@
 
 Not the world's most organized changelog, but here's roughly what changed.
 
-## V1.9.0
+## V1.8.1
 
 Automation, a change journal, personal shortcuts, a self test, and animations finally travel with your config.
 
