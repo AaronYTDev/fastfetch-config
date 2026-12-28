@@ -1,0 +1,214 @@
+# ── Color Map (175+ named colors) ───────────────────────────
+# Feel free to add your own!
+# Plain "name hex" lines so it works on Linux bash AND macOS bash 3.2.
+color_map() {
+  cat << 'COLORS'
+  red #FF0000
+  darkred #8B0000
+  firebrick #B22222
+  indianred #CD5C5C
+  lightcoral #F08080
+  salmon #FA8072
+  darksalmon #E9967A
+  tomato #FF6347
+  coral #FF7F50
+  maroon #800000
+  brown #A52A2A
+  crimson #DC143C
+  lightsalmon #FFA07A
+  rosybrown #BC8F8F
+  mistyrose #FFE4E1
+  lavenderblush #FFF0F5
+  darkorange #FF8C00
+  orange #FF8000
+  goldenrod #DAA520
+  darkgoldenrod #B8860B
+  gold #FFD700
+  peachpuff #FFDAB9
+  navajowhite #FFDEAD
+  khaki #F0E68C
+  darkkhaki #BDB76B
+  bisque #FFE4C4
+  blanchedalmond #FFEBCD
+  papayawhip #FFEFD5
+  moccasin #FFE4B5
+  palegoldenrod #EEE8AA
+  amber #FFBF00
+  yellow #FFFF00
+  lime #32CD32
+  darkgreen #006400
+  forestgreen #228B22
+  seagreen #2E8B57
+  darkseagreen #8FBC8F
+  mediumseagreen #3CB371
+  springgreen #00FF7F
+  mediumspringgreen #00FA9A
+  lawngreen #7CFC00
+  chartreuse #7FFF00
+  greenyellow #ADFF2F
+  yellowgreen #9ACD32
+  olivedrab #6B8E23
+  olive #808000
+  darkolivegreen #556B2F
+  lightgreen #90EE90
+  palegreen #98FB98
+  emerald #50C878
+  mint #98FF98
+  mediumaquamarine #66CDAA
+  aquamarine #7FFFD4
+  paleturquoise #AFEEEE
+  jade #00A86B
+  teal #008080
+  darkcyan #008B8B
+  lightseagreen #20B2AA
+  turquoise #40E0D0
+  mediumturquoise #48D1CC
+  darkturquoise #00CED1
+  cyan #00FFFF
+  lightcyan #E0FFFF
+  azure #F0FFFF
+  skobeloff #007474
+  cadetblue #5F9EA0
+  cerulean #007BA7
+  powderblue #B0E0E6
+  lightblue #ADD8E6
+  skyblue #87CEEB
+  lightskyblue #87CEFA
+  deepskyblue #00BFFF
+  dodgerblue #1E90FF
+  cornflowerblue #6495ED
+  royalblue #4169E1
+  blue #0000FF
+  mediumblue #0000CD
+  darkblue #00008B
+  navy #000080
+  midnightblue #191970
+  steelblue #4682B4
+  diamond #B9F2FF
+  lightsteelblue #B0C4DE
+  mediumslateblue #7B68EE
+  denim #1560BD
+  sapphire #0F52BA
+  indigo #4B0082
+  lavender #E6E6FA
+  thistle #D8BFD8
+  plum #DDA0DD
+  violet #EE82EE
+  orchid #DA70D6
+  mediumorchid #BA55D3
+  darkorchid #9932CC
+  darkviolet #9400D3
+  blueviolet #8A2BE2
+  mediumpurple #9370DB
+  purple #BF40BF
+  rebeccapurple #663399
+  slateblue #6A5ACD
+  darkslateblue #483D8B
+  lilac #C8A2C8
+  mauve #E0B0FF
+  pink #FFC0CB
+  hotpink #FF69B4
+  deeppink #FF1493
+  palevioletred #DB7093
+  mediumvioletred #C71585
+  ruby #E0115F
+  scarlet #FF2400
+  wine #722F37
+  sienna #A0522D
+  saddlebrown #8B4513
+  chocolate #D2691E
+  sandybrown #F4A460
+  peru #CD853F
+  tan #D2B48C
+  burlywood #DEB887
+  wheat #F5DEB3
+  pearl #EAE0C8
+  copper #B87333
+  taupe #483C32
+  beige #F5F5DC
+  ivory #FFFFF0
+  antiquewhite #FAEBD7
+  linen #FAF0E6
+  seashell #FFF5EE
+  honeydew #F0FFF0
+  oldlace #FDF5E6
+  floralwhite #FFFAF0
+  cornsilk #FFF8DC
+  lemonchiffon #FFFACD
+  lightgoldenrodyellow #FAFAD2
+  silver #C0C0C0
+  white #FFFFFF
+  snow #FFFAFA
+  whitesmoke #F5F5F5
+  ghostwhite #F8F8FF
+  aliceblue #F0F8FF
+  gainsboro #DCDCDC
+  lightgray #D3D3D3
+  darkgray #A9A9A9
+  gray #808080
+  dimgray #696969
+  darkslategray #2F4F4F
+  lightslategray #778899
+  charcoal #36454F
+  slategray #708090
+  black #000000
+  magenta #FF00FF
+  darkmagenta #8B008B
+  nordblue #81A1C1
+  nordcyan #88C0D0
+  nordfrost #8FBCBB
+  nordgreen #A3BE8C
+  nordred #BF616A
+  nordorange #D08770
+  nordyellow #EBCB8B
+  nordpurple #B48EAD
+  catrosewater #F5E0DC
+  catflamingo #F2CDCD
+  catpink #F5C2E7
+  catmauve #CBA6F7
+  catred #F38BA8
+  catpeach #FAB387
+  catyellow #F9E2AF
+  catgreen #A6E3A1
+  catteal #94E2D5
+  catsky #89DCEB
+  catsapphire #74C7EC
+  catblue #89B4FA
+  catlavender #B4BEFE
+  draculapurple #BD93F9
+  draculapink #FF79C6
+  draculacyan #8BE9FD
+  draculagreen #50FA7B
+  draculaorange #FFB86C
+  gruvboxred #FB4934
+  gruvboxgreen #B8BB26
+  gruvboxyellow #FABD2F
+  gruvboxblue #83A598
+  gruvboxorange #FE8019
+  tokyoblue #7AA2F7
+  tokyocyan #7DCFFF
+  tokyopurple #BB9AF7
+  tokyogreen #9ECE6A
+  rosepinegold #F6C177
+  rosepineiris #C4A7E7
+  rosepinefoam #9CCFD8
+  rosepinerose #EBBCBA
+COLORS
+}
+
+color_hex() {
+  local name="$1"
+  color_map | awk -v target="$name" '$1 == target { print $2; found=1; exit } END { exit !found }'
+}
+
+# Render a 24-bit ANSI swatch block for a #RRGGBB hex string
+_hex_swatch() {
+  local hex="${1#\#}"
+  if [[ "$hex" =~ ^[0-9A-Fa-f]{6}$ ]]; then
+    local r=$((16#${hex:0:2})) g=$((16#${hex:2:2})) b=$((16#${hex:4:2}))
+    printf '\033[48;2;%d;%d;%dm  \033[0m' "$r" "$g" "$b"
+  else
+    printf '  '
+  fi
+}
+
