@@ -2,6 +2,37 @@
 
 Not the world's most organized changelog, but here's roughly what changed.
 
+## V1.8.2
+
+Mostly bug fixes, and the source code is finally readable.
+
+**If you used `ff --dry-run` before this, check your config.** It was ignored by `reset`, `undo`, `redo`, `profile load` and others, so they ran for real. Now they show a preview, or refuse to run if there isn't one.
+
+New:
+- `ff uninstall` removes the commands and tab completions. Your config stays unless you add `--purge`.
+- Typos get a suggestion: `ff tetriss` says "Did you mean 'tetris'?" instead of a confusing fastfetch error.
+- `ff help` is short now. `ff help all` has everything, `ff help logo` only shows lines about logos.
+- `ff color 1 ff8800` works without the `#`.
+
+Fixed:
+- `ff rules` ignored the condition, so every rule always applied. A rule for your laptop also ran on your desktop.
+- `ff undo` after `ff reset`, `ff random` or `ff import` went back to the wrong version.
+- `ff module add <typo>` saved a module that doesn't exist, and then fastfetch failed every time.
+- `ff color 1 <typo>` and `ff logo <typo>` said they worked. Now they tell you the name is wrong.
+- `ff autostart` replaced a symlinked `.bashrc` or `.zshrc` with a normal file, which broke stow setups.
+- `ff alias` let you use the name of a real command, and then the shortcut never ran.
+- `ff update` could run half an installer if the download got cut off.
+- The update check could mistake a GitHub error page for a version number.
+- `ff diff` and `ff backup remove` returned success for a backup that doesn't exist.
+- The bottom line of the main menu wrapped on normal-sized terminals.
+
+Under the hood:
+- `install-ff.sh` is now built from the files in `src/` by `build.sh`. Edit those, not the installer.
+- The tests run on GitHub for every push, and `ff selftest` has 29 more checks.
+
+Removed:
+- The wall of commands and the "press enter to exit" at the end of the installer.
+
 ## V1.8.1
 
 Automation, a change journal, personal shortcuts, a self test, and animations finally travel with your config.
