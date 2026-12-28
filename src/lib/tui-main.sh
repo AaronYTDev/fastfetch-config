@@ -1,11 +1,10 @@
-# ── Main Breathable Centered TUI Menu ────────────────────────
-# ── Create & Automate Hub (animations, share cards, rules, journal, shortcuts) ──
+# Main menu, and the Create & Automate menu
 _TUI_ANSWER=""
 _tui_prompt() {
   _TUI_ANSWER=""
   _alt_leave
   _cursor_show
-  printf '%s%s%s ' "$C_ACC_B" "${1:-Input:}" "$C_RST"
+  printf '%b%s%b ' "$C_ACC_B" "${1:-Input:}" "$C_RST"
   IFS= read -r _TUI_ANSWER || _TUI_ANSWER=""
   _alt_enter
   _cursor_hide
@@ -361,17 +360,17 @@ tui_menu() {
     _f_section "APPEARANCE"
     _f_menu_item 0 "$sel" "1" "Modules & Presets"   "Edit, custom/cmd, presets"    "$C_ACC_B"
     _f_menu_item 1 "$sel" "2" "Logo, ASCII & Fetch" "Gallery, ASCII, gh:user, vid" "$C_ACC_B"
-    _f_menu_item 2 "$sel" "3" "Colors & Gradients"  "18 themes, RGB grad, WCAG"    "$C_ACC_B"
+    _f_menu_item 2 "$sel" "3" "Colors & Gradients"  "18 themes, gradients, audit"    "$C_ACC_B"
     _f_menu_item 3 "$sel" "4" "Display & Recipes"   "7 style recipes, bars, auto"  "$C_ACC_B"
 
     _f_section "MEDIA & TOOLS"
     _f_menu_item 4 "$sel" "5" "YouTube Media"       "Search, video loop & audio"   "$C_YELLOW_B"
-    _f_menu_item 5 "$sel" "6" "FX & Arcade Studio"  "3D shaders, sandbox & games"  "$C_MAGENTA_B"
-    _f_menu_item 6 "$sel" "7" "Spec Card & Clock"   "Instant card, clock & copy"   "$C_GREEN_B"
+    _f_menu_item 5 "$sel" "6" "Effects & Games"  "3D shaders, sandbox & games"  "$C_MAGENTA_B"
+    _f_menu_item 6 "$sel" "7" "Spec Card & Clock"   "Card, clock & copy"   "$C_GREEN_B"
 
     _f_section "WORKSPACE & SYSTEM"
     _f_menu_item 7 "$sel" "8" "Workspace & Export"  "Profiles, .ffpack, SVG, clip" "$C_GREEN_B"
-    _f_menu_item 8 "$sel" "9" "System & History"    "Linter, profiler, Time-Machine" "$C_GREEN_B"
+    _f_menu_item 8 "$sel" "9" "System & History"    "Lint, benchmark, undo history" "$C_GREEN_B"
 
     _f_section "CREATE & AUTOMATE"
     _f_menu_item 9 "$sel" "10" "Create & Automate"  "Anims, cards, rules, log"     "$C_MAGENTA_B"
@@ -391,7 +390,7 @@ tui_menu() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Enter/Click] Open  [R] Redo  [E] Edit  [T] FX  [0] Fetch/Neo  [M] Create  [A] Help${C_RST}"
+      _frame_add "  ${C_DIM}[R]Redo  [E]Edit  [T]FX  [0]Fetch/Neo  [M]Create  [A]Help${C_RST}"
     fi
     _frame_flush
 

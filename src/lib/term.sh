@@ -1,4 +1,4 @@
-# ── Terminal Capability & Auto-Fallback Matrix ───────────────
+# What can this terminal draw?
 CAP_PROTO="ascii"
 CAP_COLOR="256"
 CAP_SSH=0
@@ -98,7 +98,7 @@ _detect_term_caps() {
 
 print_term_caps() {
   _detect_term_caps 1 0
-  echo "Terminal Capability Matrix:"
+  echo "This terminal:"
   echo "  TERM / PROGRAM : ${TERM:-unknown} / ${TERM_PROGRAM:-${LC_TERMINAL:-unknown}}"
   echo "  Color Depth    : ${CAP_COLOR} (COLORTERM=${COLORTERM:-unset})"
   echo "  SSH Session    : $([ "$CAP_SSH" -eq 1 ] && echo "yes (remote fallback safe)" || echo "no (local)")"
@@ -106,7 +106,7 @@ print_term_caps() {
   echo "  Selected Tier  : ${CAP_TIER} (renderer=${CAP_PROTO}, fastfetch logo.type=${CAP_FF_TYPE})"
 }
 
-# ── Version comparison ───────────────────────────────────────
+# Version comparison
 version_lt() {
   local v1="$1" v2="$2"
   v1="${v1#[Vv]}"; v2="${v2#[Vv]}"
@@ -126,7 +126,7 @@ version_lt() {
   [ "$result" = "lt" ]
 }
 
-# ── Default config ───────────────────────────────────────────
+# Default config
 gen_default_config() {
   cat << 'ENDJSON'
 {
@@ -150,8 +150,13 @@ ENDJSON
 }
 
 reset_config() {
+  if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+    echo "[dry-run] Would reset $CONFIG_FILE to the default:"
+    gen_default_config | diff -u "$CONFIG_FILE" - || true
+    return 0
+  fi
   backup_config "pre-reset-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
   gen_default_config > "$CONFIG_FILE"
   rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
   echo "Config reset to default (backup saved)"

@@ -1,4 +1,4 @@
-# ── Share Card Recorder (ff record) ──────────────────────────
+# ff record
 _record_im() {
   if command -v convert >/dev/null 2>&1; then
     printf 'convert'

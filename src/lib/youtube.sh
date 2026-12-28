@@ -1,4 +1,4 @@
-# ── YouTube Video Logo + OS Title + Interactive Search TUI ──
+# YouTube
 YT_INDEX_FILE="$CONFIG_DIR/.yt_index"
 YT_HIST_FILE="$CONFIG_DIR/.yt_history"
 YT_COOKIE_CFG="$CONFIG_DIR/.yt_cookies"
@@ -534,7 +534,7 @@ print(f"{t}\t{c}\t{dur}")
   printf '%s\t%s\t%s\t%s\n' "${vid_id:-yt}" "$title" "$chan" "$dur"
 }
 
-# Interactive Audio Choice Modal when a user clicks or selects a YouTube video
+# Asks whether to include audio when a video is picked
 # Sets _YT_MODAL_CHOICE to: "audio" | "muted" | "player" | "apply" | "cancel"
 _YT_MODAL_CHOICE="cancel"
 _tui_yt_audio_modal() {
@@ -640,7 +640,7 @@ _tui_yt_audio_modal() {
   done
 }
 
-# Interactive YouTube Search & Browse TUI (`ff youtube search [query]`)
+# ff youtube search [query]
 tui_youtube_search() {
   local yt_bin=""
   yt_bin=$(_yt_find_bin 2>/dev/null || true)

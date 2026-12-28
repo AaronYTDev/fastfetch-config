@@ -1,10 +1,10 @@
-# ── Export Fetch Snapshot (SVG Terminal Card / ANSI / Markdown / Plain Text) ──
+# Export Fetch Snapshot (SVG Terminal Card / ANSI / Markdown / Plain Text)
 export_snapshot() {
   local fmt="${1:-svg}" out="${2:-}"
   case "$fmt" in
     svg|ansi|md|markdown|txt|text) ;;
     *)
-      echo "Usage: fastfetch-config snapshot <svg|ansi|md|txt> [output-file]"
+      echo "Usage: ff snapshot <svg|ansi|md|txt> [output-file]"
       return 1 ;;
   esac
   [ "$fmt" = "markdown" ] && fmt="md"

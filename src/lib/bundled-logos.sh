@@ -1,4 +1,4 @@
-# ── Install custom logos ──────────────────────────────────────
+# Install custom logos
 install_custom_logos() {
   mkdir -p "$LOGOS_DIR"
 

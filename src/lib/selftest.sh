@@ -1,4 +1,4 @@
-# ── Self Test (ff selftest): non-interactive smoke test in a throwaway HOME ──
+# ff selftest
 selftest_usage() {
   cat <<'STHELP'
 ff selftest - check the whole tool without touching your real config
@@ -28,7 +28,7 @@ selftest_run() {
     esac
   done
   command -v jq >/dev/null 2>&1 || { err "jq is required for selftest"; return 1; }
-  local self="" sb="" st_pass=0 st_fail=0
+  local self="" sb="" st_pass=0 st_fail=0 good=0
   self="${BASH_SOURCE[0]:-$0}"
   if [ ! -f "$self" ]; then
     self=$(command -v fastfetch-config 2>/dev/null || true)
@@ -119,6 +119,61 @@ selftest_run() {
   _st_check "diag runs"                   ok   "Animations:"  diag
   _st_check "lint runs"                   any  ""             lint
 
+  _st_check "unknown command is caught"   fail "Did you mean 'tetris'" tetriss
+  _st_check "unknown module is refused"   fail "Unknown module" module add bogus
+  _st_check "unknown color is refused"    fail "Unknown color" color 1 notacolor
+  _st_check "bare hex color works"        ok   "#ff8800"      color 1 ff8800
+  _st_check "help filters by word"        ok   "alias set"    help alias
+  _st_check "alias can't shadow a command" fail "already a command" alias set logo "preset minimal"
+  _st_check "diff rejects missing backup" fail "not found"    diff nope
+
+  # Rules that must not match, next to ones that must.
+  _st_rule() {
+    local want="$1" cond="$2" got=0 out=""
+    rm -f "$sb/.config/fastfetch/rules.conf"
+    _st_run rules add "$cond" "preset:minimal" >/dev/null || true
+    out=$(COLUMNS=100 USER=kid FF_ST_VAR=yes _st_run rules apply) || true
+    case "$out" in *"Applied 1 rule"*) got=1 ;; esac
+    good=0; [ "$got" -eq "$want" ] && good=1
+    _st_report "rule $cond $([ "$want" -eq 1 ] && echo matches || echo "doesn't match")" "$good"
+  }
+  _st_rule 1 "always"
+  _st_rule 1 "user:kid"
+  _st_rule 0 "user:someone-else"
+  _st_rule 0 "host:no-such-host"
+  _st_rule 1 "width:>80"
+  _st_rule 0 "width:<80"
+  _st_rule 1 "time:00:00-23:59"
+  _st_rule 0 "day:nope"
+  _st_rule 1 "env:FF_ST_VAR=yes"
+  _st_rule 0 "env:FF_ST_VAR=no"
+  rm -f "$sb/.config/fastfetch/rules.conf"
+
+  # These compare the config file itself, since the messages can lie.
+  local cfg="$sb/.config/fastfetch/config.jsonc" before="" dry=""
+  _st_run preset minimal >/dev/null || true
+  _st_run color 1 blue >/dev/null || true
+  before=$(cat "$cfg")
+  for dry in "reset" "undo" "redo" "restore nope" "import /nope" "random" "profile load nope" "clean 0"; do
+    # shellcheck disable=SC2086
+    _st_run --dry-run $dry >/dev/null || true
+    good=0; [ "$before" = "$(cat "$cfg")" ] && good=1
+    _st_report "--dry-run $dry changes nothing" "$good"
+  done
+  _st_run reset >/dev/null || true
+  _st_run undo >/dev/null || true
+  good=0; [ "$before" = "$(cat "$cfg")" ] && good=1
+  _st_report "undo reverts a reset" "$good"
+
+  # A symlinked rc file (stow, chezmoi) has to stay a symlink.
+  mkdir -p "$sb/dotrepo"
+  printf '# mine\n' > "$sb/dotrepo/bashrc"
+  ln -sf "$sb/dotrepo/bashrc" "$sb/.bashrc"
+  SHELL=/bin/bash _st_run autostart on >/dev/null || true
+  SHELL=/bin/bash _st_run autostart off >/dev/null || true
+  good=0; [ -L "$sb/.bashrc" ] && [ "$(sed '/^$/d' "$sb/dotrepo/bashrc")" = "# mine" ] && good=1
+  _st_report "autostart keeps a symlinked rc file" "$good"
+
   # Compose: dotfiles must carry animations
   local dotdir="$sb/dots" rc=0 out=""
   out=$(_st_run dotfiles export "$dotdir") || rc=$?
@@ -170,6 +225,17 @@ selftest_run() {
       printf '  %bskip%b  record check (needs ffmpeg + ImageMagick)\n' "$C_DIM" "$C_RST"
     fi
   fi
+
+  # Uninstall a copy, never the script under test.
+  cp "$self" "$sb/.local/bin/fastfetch-config"
+  printf '#!/usr/bin/env bash\nexec "$(dirname "$0")/fastfetch-config" "$@"\n' > "$sb/.local/bin/ff"
+  printf '#!/bin/sh\necho real neofetch\n' > "$sb/.local/bin/neofetch"
+  chmod +x "$sb/.local/bin/"*
+  HOME="$sb" XDG_CONFIG_HOME="$sb/.config" bash "$sb/.local/bin/ff" uninstall --yes >/dev/null 2>&1 || true
+  good=0; [ ! -e "$sb/.local/bin/ff" ] && [ ! -e "$sb/.local/bin/fastfetch-config" ] && [ -f "$cfg" ] && good=1
+  _st_report "uninstall removes commands, keeps config" "$good"
+  good=0; [ -e "$sb/.local/bin/neofetch" ] && good=1
+  _st_report "uninstall leaves other programs alone" "$good"
 
   local total=$((st_pass + st_fail))
   printf '\n'

@@ -1,7 +1,7 @@
-# ── Image-to-ASCII / Unicode Portable Logo Converter ─────────
+# ff logo ascii
 convert_logo_ascii() {
   local src="${1:-}" width="${2:-34}" style="${3:-blocks}"
-  [ -n "$src" ] || { echo "Usage: fastfetch-config logo ascii <image-path> [width=34] [blocks|braille|ascii]"; return 1; }
+  [ -n "$src" ] || { echo "Usage: ff logo ascii <image-path> [width=34] [blocks|braille|ascii]"; return 1; }
   src=$(_expand_path "$src")
   if [ ! -f "$src" ]; then
     local resolved=""
@@ -55,10 +55,10 @@ PYASCII
   return 1
 }
 
-# ── Smart Remote Logo Fetcher (`ff logo fetch <url|gh:user> [--ascii]`) ──
+# ff logo fetch <url|gh:user> [--ascii]
 fetch_remote_logo() {
   local spec="${1:-}" opt="${2:-}"
-  [ -n "$spec" ] || { echo "Usage: fastfetch-config logo fetch <url|gh:username> [--ascii]"; return 1; }
+  [ -n "$spec" ] || { echo "Usage: ff logo fetch <url|gh:username> [--ascii]"; return 1; }
   local url="" slug="remote" ext="png"
   if [[ "$spec" == gh:* ]] || [[ "$spec" == github:* ]]; then
     local user="${spec#*:}"

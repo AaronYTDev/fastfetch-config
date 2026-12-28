@@ -1,4 +1,4 @@
-# ── Quick Tools Submenu (Spec Card, Clock, Clipboard, Watch) ──
+# Quick tools menu
 tui_quick_tools() {
   local sel=0 count=6 toast=""
   printf '\033[2J\033[H'
@@ -7,16 +7,15 @@ tui_quick_tools() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_ACC_B}${C_BOLD}Spec Card, Clock & Instant Tools${C_RST}"
-    _f_center "${C_DIM}Zero-bloat native terminal utilities${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Quick Tools${C_RST}"
     _f_blank
     _f_sep
     _f_blank
-    _f_menu_item 0 "$sel" "1" "Instant Spec Card"       "live CPU/RAM/Disk bars + palette" "$C_ACC_B"
+    _f_menu_item 0 "$sel" "1" "Spec Card"       "live CPU/RAM/Disk bars + palette" "$C_ACC_B"
     _f_menu_item 1 "$sel" "2" "Big-Font Digital Clock"  "clean centered clock + sys strip" "$C_MAGENTA_B"
     _f_menu_item 2 "$sel" "3" "Copy Snapshot (Plain)"   "clipboard via wl-copy/xclip/OSC52" "$C_GREEN_B"
     _f_menu_item 3 "$sel" "4" "Copy Snapshot (Markdown)" "fenced code block for GitHub/chat" "$C_GREEN_B"
-    _f_menu_item 4 "$sel" "5" "Watch Mode (2s Sidebar)" "zero-flicker auto-refresh view"   "$C_YELLOW_B"
+    _f_menu_item 4 "$sel" "5" "Watch Mode (2s Sidebar)" "refreshes every 2 seconds"   "$C_YELLOW_B"
     _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     _f_blank
     _f_bot

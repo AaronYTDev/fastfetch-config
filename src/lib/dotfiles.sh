@@ -1,4 +1,4 @@
-# ── Clean Dotfiles Export Helper ───────────────────────────────
+# ff dotfiles
 manage_dotfiles() {
   local sub="${1:-export}" dest="${2:-$HOME/dotfiles/fastfetch}"
   case "$sub" in
@@ -39,7 +39,7 @@ manage_dotfiles() {
       ok "Exported clean config.jsonc + ${copied} logo asset(s) + ${acopied} animation frame(s) -> $dest"
       echo "  Restore on any machine: cp -r \"$dest\"/* ~/.config/fastfetch/" ;;
     *)
-      echo "Usage: fastfetch-config dotfiles export [dir]"
+      echo "Usage: ff dotfiles export [dir]"
       return 1 ;;
   esac
 }

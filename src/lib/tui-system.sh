@@ -1,4 +1,4 @@
-# ── TUI Unified System, Health, Profiler & Recovery Hub ───────
+# System menu
 tui_system_hub() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -48,7 +48,7 @@ tui_system_hub() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}System, Health & Recovery Hub${C_RST}   ${C_DIM}${VERSION}${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}System${C_RST}   ${C_DIM}${VERSION}${C_RST}"
     _f_center "${C_DIM}logo: ${C_WHITE}${st_logo}${C_DIM} (${st_img})  |  mods: ${st_mcnt}  |  undo: ${st_undo}  redo: ${st_redo}${C_RST}"
     _f_blank
     _f_sep
@@ -105,7 +105,7 @@ tui_system_hub() {
     else
       _f_menu_item 0 "$sel" "1" "Undo Previous Step"      "${st_undo} step(s) in history"    "$C_CYAN_B"
       _f_menu_item 1 "$sel" "2" "Redo Next Step"          "${st_redo} step(s) available"     "$C_GREEN_B"
-      _f_menu_item 2 "$sel" "3" "Undo Time-Machine"       "browse, diff & restore snapshots" "$C_YELLOW_B"
+      _f_menu_item 2 "$sel" "3" "Undo History"       "browse, diff & restore snapshots" "$C_YELLOW_B"
       _f_blank
       _f_menu_item 3 "$sel" "4" "Reset Single Module"     "restore one module to auto"       "$C_YELLOW_B"
       _f_menu_item 4 "$sel" "5" "Reset Default Modules"   "restore 18 default modules"       "$C_YELLOW_B"
@@ -191,7 +191,7 @@ tui_system_hub() {
           if [ "$b_total" -gt 0 ]; then
             _cursor_show; printf '\033[2J\033[H'
             local bn="${b_files[$sel]##*/}"; bn="${bn%.jsonc}"
-            diff_config "$bn"; echo ""; _tui_pause; printf '\033[2J\033[H'
+            diff_config "$bn" || true; echo ""; _tui_pause; printf '\033[2J\033[H'
           fi ;;
         x|X|DELETE|BACKSPACE)
           if [ "$b_total" -gt 0 ]; then

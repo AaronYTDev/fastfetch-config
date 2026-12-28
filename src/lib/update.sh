@@ -1,4 +1,4 @@
-# ── Self-update ──────────────────────────────────────────────
+# Self-update
 self_update() {
   local mode="${1:-}" target="${2:-}"
   local URL_BASE="https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main"
@@ -17,6 +17,12 @@ self_update() {
     if ! head -n 1 "$tmp_inst" | grep -q '^#!'; then
       rm -f "$tmp_inst"
       err "Downloaded file does not look like a valid installer script."
+      return 1
+    fi
+    # A cut-off download would otherwise run up to wherever it stopped.
+    if ! bash -n "$tmp_inst" 2>/dev/null; then
+      rm -f "$tmp_inst"
+      err "The download is incomplete. Try again."
       return 1
     fi
     bash "$tmp_inst" -nodelete || rc=$?
@@ -54,7 +60,7 @@ self_update() {
 
   echo "Checking for updates..."
   local remote_version
-  remote_version=$(curl -sL --connect-timeout 5 --max-time 10 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]' || true)
+  remote_version=$(curl -fsSL --connect-timeout 5 --max-time 10 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]' || true)
   [ -z "$remote_version" ] && { echo "Failed to reach GitHub. Check your internet connection."; return 0; }
   echo "Current: $VERSION"
   echo "Remote:  $remote_version"
@@ -100,7 +106,7 @@ check_update_quiet() {
   fi
   # Refresh update cache asynchronously so `ff` never blocks on network latency
   (
-    rv=$(curl -sL --connect-timeout 2 --max-time 3 \
+    rv=$(curl -fsSL --connect-timeout 2 --max-time 3 \
       "https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main/autoupdate_latestversion" 2>/dev/null \
       | tr -d '[:space:]' || true)
     [ -n "$rv" ] && printf '%s\n' "$rv" > "$cache_file"

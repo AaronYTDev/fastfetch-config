@@ -1,4 +1,4 @@
-# ── Backup / Restore ─────────────────────────────────────────
+# Backup / Restore
 backup_config() {
   local name="${1:-}"
   [ -f "$CONFIG_FILE" ] || { err "No config file found at $CONFIG_FILE"; return 1; }
@@ -87,10 +87,10 @@ restore_config() {
 
 remove_backup() {
   local name="${1:-}"
-  [ -z "$name" ] && { echo "Usage: fastfetch-config backup remove <name>"; return 0; }
+  [ -z "$name" ] && { echo "Usage: ff backup remove <name>"; return 0; }
   name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   local file="$BACKUP_DIR/$name.jsonc"
-  [ ! -f "$file" ] && { echo "Backup '$name' not found"; return 0; }
+  [ ! -f "$file" ] && { err "Backup '$name' not found (see 'ff backup list')"; return 1; }
   rm "$file"
   echo "Removed backup: $name"
 }
@@ -126,7 +126,7 @@ diff_config() {
     name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   fi
   local src="$BACKUP_DIR/$name.jsonc"
-  [ ! -f "$src" ] && { echo "Backup '$name' not found"; return 0; }
+  [ ! -f "$src" ] && { err "Backup '$name' not found (see 'ff backup list')"; return 1; }
   _safe_diff "$src" "$CONFIG_FILE"
 }
 

@@ -1,4 +1,4 @@
-# ── Built-in logos (Cached & Single-Pass) ────────────────────
+# Built-in logos (Cached & Single-Pass)
 list_builtin_logos() {
   local ff_ver=""
   IFS= read -r ff_ver < <(fastfetch --version 2>/dev/null || true)
@@ -42,7 +42,7 @@ set_random_logo() {
   set_logo "$name"
 }
 
-# ── Logos Gallery (Zero-Fork, Cached, Built-in + Custom, Flip Previews) ─
+# Logo gallery
 gallery() {
   local mode="builtin"
   local logos=() builtin_orig=() custom_orig=() orig=()

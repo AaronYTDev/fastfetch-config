@@ -1,4 +1,4 @@
-# ── OS Name ──────────────────────────────────────────────────
+# OS Name
 get_osname() {
   _heal_os_off
   if [ "$(module_exists os)" -eq 0 ]; then

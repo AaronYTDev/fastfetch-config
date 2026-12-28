@@ -1,120 +1,210 @@
-# ── Usage ────────────────────────────────────────────────────
-usage() {
-  cat <<EOF
-Usage: fastfetch-config <command> [args]
+# Command names, for tab completion, "did you mean" and `ff alias`.
+FF_COMMANDS="2048 accent alias anim arcade autostart backup bench breakout cache caps card chafa chomp clean clock color completions config-path copy create diag diff display doctor doom dotfiles edit export fetch fire fireworks flappy flex fx gallery game get gif glitch grab gravity help history image import info interact invaders kitty laser life lint list-logos log logo logo-only matrix menu module neofetch os osname osname-logo play player pong preset preview profile pulse rainbow random record redo reset restore rules sandbox search selftest set shuffle snake snap snapshot stats status studio style sync-theme sysmon tetris tui tui-theme undo uninstall update version video vortex watch wave workspace youtube yt 3d"
 
-Configuration, History & Direct Edit:
-  status                Show current settings and config overview
-  stats|info            Show quick system info and config summary
-  config-path           Show config file path
-  get <dot.path>        Read any dot-path from config.jsonc (e.g. ff get logo.width)
-  set <dot.path> <val>  Set any dot-path in config.jsonc (auto-typed JSON + undo safe)
-  undo [list|N]         Multi-step undo history (up to 20 steps; 'undo list' shows timeline)
-  redo                  Redo a previously undone config change
-  history [list]        Interactive Undo Time-Machine browser (preview, diff & restore)
-  edit                  Open config in \$EDITOR with post-edit validation & auto-revert
-  preview               Run fastfetch immediately with current config
-  reset [name]          Reset config or individual module to default
-  search <term>         Search modules and colors for a term
-  diff [backup]         Diff current config against a backup
+# Real names plus the spellings in main() that aren't worth completing.
+_is_command() {
+  case " $FF_COMMANDS animation animations aliases shortcut shortcuts journal changelog context contexts rec automate browse logos interactive benchmark diagnostics check 3dmaze beam blackhole brick bricks capabilities card-record celebrate clear-info configpath conway cyberpunk eat export-config flame fx-toggle hand holo import-config list logoonly ls monitor no-info noinfo pacman physics pingpong print-default-config prism raycaster ripple self-test shatter singularity smoke snatch spaceinvaders sparks spin term-caps tiles toggle-fx modules var variable recipe recipes effect effects games clip clipboard timeline profiles completion " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
 
-Instant Views, Diagnostics & Maintenance:
-  card|flex             Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)
-  anim <sub>            Animated ASCII logo studio (list/new/add/import/show/play/set/off)
-  record [out]          Save your fetch as an animated GIF or MP4 card
-  rules <sub>           Switch profile/theme/logo by host, terminal size, time or day
-  log [list|note|clear] Change journal: what changed, when, and from where
-  alias <sub>           Personal shortcuts, e.g. ff alias set night 'color theme nord'
-  selftest [--only x]   Non-interactive smoke test in a throwaway HOME
-  record [out.gif]      Save your fetch as an animated GIF or MP4 card (--fps/--seconds/--effect)
-  anim <sub>            Animated ASCII logo studio (list/new/add/import/show/play/set/off/remove)
-  clock [12h|24h]       Centered big-font digital clock + system mini-strip (--once supported)
-  copy [txt|md|ansi]    Copy fastfetch output straight to clipboard (native + OSC 52 SSH)
-  watch [sec]           Zero-flicker auto-refreshing terminal monitor (alias: --watch)
-  lint [--fix]          Config health score (0-100): syntax, paths, caps, dupes (--fix repairs)
-  bench [runs|--modules] Benchmark startup time or profile per-module ms latency (--modules)
-  caps                  Print detected Terminal Capability & Auto-Fallback Matrix
-  cache [status|prune]  Inspect disk usage or safely prune stale caches & old backups
-  doctor [--fix]        Check environment & binaries (pass --fix to auto-repair)
-  diag                  Show full diagnostics report
-  autostart <status|on|off>  Configure guarded interactive-shell startup hook
+# Closest command, shortcut or module to a typo, if there is one close enough.
+_suggest_command() {
+  local names=""
+  [ -f "$ALIAS_FILE" ] && names=$(sed -n '/^#/d; s/=.*//p' "$ALIAS_FILE")
+  printf '%s\n' $FF_COMMANDS $names cpu gpu memory disk kernel uptime host shell battery packages title colors \
+    | awk -v want="$1" '
+      function min(a, b) { return a < b ? a : b }
+      # Edit distance where swapping two neighbouring letters counts as one.
+      function dist(a, b,   i, j, m, n, d, cost) {
+        m = length(a); n = length(b)
+        for (i = 0; i <= m; i++) d[i, 0] = i
+        for (j = 0; j <= n; j++) d[0, j] = j
+        for (i = 1; i <= m; i++) for (j = 1; j <= n; j++) {
+          cost = substr(a, i, 1) != substr(b, j, 1)
+          d[i, j] = min(min(d[i-1, j] + 1, d[i, j-1] + 1), d[i-1, j-1] + cost)
+          if (i > 1 && j > 1 && substr(a, i, 1) == substr(b, j-1, 1) && substr(a, i-1, 1) == substr(b, j, 1))
+            d[i, j] = min(d[i, j], d[i-2, j-2] + 1)
+        }
+        return d[m, n]
+      }
+      BEGIN { want = tolower(want); best = length(want) < 5 ? 2 : 3 }
+      { k = dist(want, $0); if (k < best) { best = k; hit = $0 } }
+      END { print hit }'
+}
 
-Share, Export & Profiles:
-  snapshot <svg|ansi|md|txt> [out]  Render a truecolor SVG terminal card, ANSI, Markdown, or text
-  export [file.ffpack]  Export portable .ffpack bundle (config+logos+FX+YT) or raw .jsonc
-  import <file|url>     Import validated .ffpack bundle (auto-backup & cap fallback) or .jsonc
-  dotfiles export [dir] Export clean, git/stow-ready config + lightweight logos folder
-  profile <list|save|load|clone|rename|diff|export|delete> [args]  Manage named profiles
-  workspace             Open Workspace, Profiles & Export TUI Hub
+# ff help          the commands most people want
+# ff help all      everything
+# ff help <word>   only the lines about <word>
+show_help() {
+  local topic="${1:-}" hits=""
+  case "$topic" in
+    "")  usage_short; return 0 ;;
+    all) usage; return 0 ;;
+  esac
+  hits=$(usage | awk -v t="$topic" '
+    BEGIN { t = tolower(t) }
+    /^[^ ].*:$/ { section = $0; next }
+    /^ / && index(tolower($0), t) {
+      if (section != shown) { print (shown ? "\n" : "") section; shown = section }
+      print
+    }')
+  if [ -z "$hits" ]; then
+    err "Nothing in the help mentions '$topic'. 'ff help all' lists every command."
+    return 1
+  fi
+  printf '%s\n' "$hits"
+}
 
-Logo, Gradients & Colors:
-  logo [name|fit|random|auto|none]  Show/set logo, "fit", "random", "auto", or "none"
-  logo ascii <img|path> [w] [blocks|braille|ascii]  Convert image to portable terminal art
-  logo fetch <url|gh:user> [--ascii]  Download GitHub avatar or image URL into logos/
-  logo preset <compact|balanced|cinematic|banner>  Apply proportioned logo size & padding
-  logo install          Install bundled ASCII art logos
-  logo remove <name>    Delete a custom logo or saved YouTube video from logos/
-  logo preview          Show logo details
-  logo size <w>x<h>     Set exact image size in cells (e.g. 40x16; "size auto" resets)
-  logo width|height <n> Set one dimension (aspect ratio kept); "auto" resets
-  logo padding [t] [r] [l]  Set logo padding (or single right padding / "reset")
-  logo position <p>     Set logo position: left, top, or right
-  color <slot> <c>      Set logo color slot (1-9), e.g. ff color 1 blue
-  color theme <name|list|random>  Apply one of 18 themes (also syncs 3D FX accents)
-  color gradient <preset|c1> [c2] Apply 6-stop truecolor RGB gradient (cyber, aurora, ember, ...)
-  color audit [--fix] [--light|--dark]  WCAG 2.1 contrast ratio audit & auto-harmonizer
-  sync-theme [src]      Extract contrast-checked palette from wallpaper, terminal, or yt:<id>
-  color list|names|search|reset   Inspect, search with swatches, or reset logo colors
-  random|shuffle        Roll a random logo + color theme combo and preview it
-  list-logos            List available built-in and custom logos
-  gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty)
-  ff --audio|--once|--volume N|--speed X|--fps N|--static  Video playback flags
-  youtube|yt search [q] Interactive YouTube Search TUI (Instant Video, Audio & Loop)
-  youtube|yt <url>      Download YouTube video as logo & set OS name
-  kitty|chafa|image     Configure native Kitty or chafa image rendering
+usage_short() {
+  cat <<'EOF'
+Usage: ff [command]
 
-Style Recipes, Display & Quick Module Setters:
-  style|recipe <name|list>  One-command cohesive styles (minimal-mac, cyberpunk, nordic, ...)
-  tui-theme <name|cycle> Switch TUI accent palette (cyan, lavender, emerald, amber, rose, mono)
-  <module> "<text>"     Quick-set any module output! e.g. ff cpu "Core X", ff gpu "RTX"
-  <module> auto|off|on  Reset a module to real detection, hide/remove it, or enable it
-  logo-only|player      Remove all info modules so only your logo or video shows
-  display [tui|show]    Open Display & Recipes TUI or show current settings
-  display bars <on|blocks|line|pill|dots|width N|off>  Configure usage percentage bars
-  display frame <rounded|sharp|double|minimal|none>    Apply clean box borders around info
-  display keywidth <4-40|auto>    Align module keys to a fixed column width
-  display icons <nerd|icon-only|ascii|none>  Switch Nerd Font / ASCII / plain key style
-  display separator <s> Set key-value separator string (e.g. " -> " or "reset")
-  display color <k> [t] Set key color (and optional separate title color, or "reset")
-  display compact <on|off>     Toggle compact spacing
-  display responsive <on|off>  Auto-adapt logo position/visibility on narrow terminals
-  os|osname [name|random|auto|off|on] Show/set OS name, roll random, reset auto, or hide
-  osname-logo <n> [l]   Set OS name and logo (one arg sets both)
+With no command, ff just runs fastfetch. Options are passed on to it.
 
-Modules & Presets:
-  module list|add|remove|clear|toggle|move|set|eset|show|reset
-  module custom <label> <text>    Add a static custom label/note module
-  module cmd <label> "<command>"  Add a dynamic shell command module
-  preset <name>         default, minimal, dev, laptop, compact-nerd, pfetch, neofetch,
-                        hardware, server, full, logo-only
+  ff tui                    menu for everything below
+  ff logo arch              built-in logo, or a path to an image, GIF or video
+  ff gallery                browse the logos
+  ff color theme nord       recolor the logo
+  ff preset minimal         swap the list of modules
+  ff cpu "potato"           fake any line (ff cpu auto brings the real one back)
+  ff os "TempleOS"          change the OS line
+  ff undo                   take back the last change
+  ff backup                 save the config; ff restore <name> loads it
+  ff doctor                 check that everything needed is installed
+  ff update                 get the latest version
 
-FX, Arcade, Fetch 3D & Neofetch:
-  fx|effect [tui|name|toggle|set|off]  3D shaders, physics FX & startup FX toggle
-  game|play|arcade [n]  Playable logo arcade games (doom, snake, tetris, breakout, ...)
-  interact|sandbox      Unified Interactive Canvas & Multi-FX Stage
-  fetch tui|gallery     Fetch 3D Config TUI & Spinning 3D Logo Gallery
-  neofetch tui|gallery|import  Neofetch Config TUI, Gallery & Fastfetch Importer
-
-Other:
-  backup [name|list|remove <n>]  Create, list, or remove config backups (alias: --backup)
-  clean [days]          Remove backups older than N days (default: 30)
-  restore <name|list>   Restore a backup or list backups (alias: --restore)
-  --dry-run             Preview config changes without writing to disk
-  update [check|testing|--force]  Check for / install stable or testing updates
-  gallery|browse        Browse built-in & custom logos
-  tui|interactive|menu  Open interactive TUI menu
-  completions <shell|install>  Print or install bash, zsh, or fish completions
-  version|help          Show version or this help (--version, -V, --help, -h)
+  ff help all               every command
+  ff help <word>            only what mentions <word>, e.g. ff help logo
 EOF
 }
 
+usage() {
+  cat <<'EOF'
+Usage: ff <command> [args]
+
+Config:
+  status                Current settings
+  stats|info            System info plus current settings
+  config-path           Where the config file is
+  get <path>            Read a value, e.g. ff get logo.width
+  set <path> <value>    Write a value, e.g. ff set logo.width 40
+  edit                  Open the config in $EDITOR, and put it back if you break it
+  search <word>         Find modules and colors
+  reset [module]        Reset everything, or one module
+  --dry-run <command>   Show what a command would change without changing it
+
+Undo and backups:
+  undo [N|list]         Take back the last change, or the last N (20 are kept)
+  redo                  Put it back
+  history               Browse old versions and restore one
+  backup [name]         Save the config (also: backup list, backup remove <name>)
+  restore <name>        Load a backup
+  diff [backup]         Compare the config with a backup
+  clean [days]          Delete backups older than this many days (default 30)
+  log [list N|note|clear]  List of what changed and when
+
+Logo:
+  logo <name|file|url>  Set the logo ('auto', 'none' and 'random' work too)
+  logo fit              Fit the logo to this terminal
+  logo size <w>x<h>     Exact size in cells ('auto' resets; also logo width, logo height)
+  logo padding [t] [r] [l]  Space around the logo
+  logo position <p>     left, top or right
+  logo preset <p>       compact, balanced, cinematic or banner
+  logo ascii <image> [w] [blocks|braille|ascii]  Turn an image into text
+  logo fetch <url|gh:user>  Download an image or a GitHub avatar
+  logo remove <name>    Delete one of your logos
+  logo install          Install the bundled ASCII logos again
+  list-logos            List the logos
+  gallery               Browse them
+  random|shuffle        Random logo and theme
+
+Images, video and sound:
+  gif|video <file>      Use a GIF or video as the logo
+  gif play              Play it now
+  --audio --once --static --volume N --speed X --fps N  Options for a video logo
+  youtube <url>         Download a video and use it as the logo
+  youtube search [q]    Search YouTube
+  kitty|chafa <on|off>  Choose how images are drawn
+
+Colors:
+  color <1-9> <color>   Recolor one part of the logo
+  color theme <name>    Apply a theme ('list' shows all 18)
+  color gradient <a> [b]  Blend between two colors, or use a preset ('list')
+  color audit [--fix]   Find colors that are hard to read
+  color list|names|search|reset  Look at the colors, or clear them
+  sync-theme [src]      Take colors from the wallpaper, terminal or yt:<id>
+
+Modules:
+  <module> "<text>"     Replace a line, e.g. ff cpu "potato"
+  <module> auto|off|on  Real value, hide, show
+  os [name|random|auto|off]  Change the OS line
+  osname-logo <n> [l]   Set the OS name and logo together
+  module list|add|remove|move|toggle|show|set|reset  Edit the list
+  module custom <label> <text>  Add a line with your own text
+  module cmd <label> "<command>"  Add a line with the output of a command
+  preset <name>         default, minimal, dev, laptop, compact-nerd, pfetch,
+                        neofetch, hardware, server, full or logo-only
+  logo-only             Hide every module
+
+Display:
+  style <name|list>     Theme, modules and frame in one go
+  display separator <s>  What goes between key and value ('reset' for the default)
+  display color <k> [t]  Color of the keys, and of the title
+  display bars <on|blocks|line|pill|dots|width N|off>  Usage bars
+  display frame <rounded|sharp|double|minimal|none>  Box around the info
+  display icons <nerd|icon-only|ascii|none>  Icons next to the keys
+  display keywidth <4-40|auto>  Line the values up in a column
+  display compact|responsive <on|off>  Tighter spacing, or adapt to narrow windows
+  tui-theme <name>      Color of the menus: cyan, lavender, emerald, amber, rose, mono
+
+Your own stuff:
+  anim <sub>            Animated ASCII logos (see ff anim help)
+  record [out.gif]      Save your fetch as a GIF or MP4 (--fps, --seconds, --effect)
+  rules <sub>           Switch setup by host, time, window size... (see ff rules help)
+  alias set <name> <command>  Make a shortcut (also: alias list, alias remove)
+  profile <save|load|list|clone|rename|diff|export|delete>  Named configs
+  autostart <on|off>    Run ff when a shell opens
+
+Sharing:
+  snapshot <svg|ansi|md|txt> [out]  Save the output to a file
+  copy [txt|md|ansi]    Copy the output
+  export [file]         Save config, logos and animations as one .ffpack file
+  import <file|url>     Load a .ffpack or .jsonc
+  dotfiles export [dir]  Plain folder for git or stow
+
+Other views:
+  card                  Hardware summary
+  clock [12h|24h]       Big clock
+  watch [sec]           Run fastfetch again every few seconds
+  tui|menu              Main menu
+  create|workspace      Menus for animations and rules, and for profiles and export
+
+Effects and games:
+  fx [name|tui|set <name>|off]  Logo effects; 'set' runs one on every ff
+  grab 3d chomp laser gravity vortex fireworks pulse
+  matrix glitch wave rainbow fire  Run an effect directly
+  game [name]           Games that run inside the logo
+  doom snake tetris breakout invaders pong 2048 flappy life  Start one directly
+  interact              Click on the output to edit it
+
+Other fetch tools:
+  fetch tui|gallery     Settings for areofyl/fetch
+  neofetch tui|gallery  Settings for neofetch
+  neofetch import       Turn a neofetch config into a fastfetch one
+
+Upkeep:
+  doctor [--fix]        Check what's installed, and repair the config
+  lint [--fix]          Check the config for mistakes
+  bench [runs|--modules]  Time fastfetch, or each module
+  caps                  What this terminal can display
+  cache [status|prune]  Disk use, and cleaning it up
+  diag                  Details for bug reports
+  selftest [--only x]   Test ff in a temporary folder
+  completions install   Tab completion for bash, zsh or fish
+  update [check|testing|--force]  Update
+  uninstall [--purge]   Remove ff (--purge deletes your config too)
+  version               Show the version
+EOF
+}

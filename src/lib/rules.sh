@@ -1,4 +1,4 @@
-# ── Context Rules (ff rules): switch profile/theme/logo by place or time ──
+# ff rules
 _trim_str() {
   local s="${1:-}"
   s="${s#"${s%%[![:space:]]*}"}"
@@ -10,7 +10,7 @@ _rules_cond_match() {
   local cond="" pat="" val="" cols=0 now="" day=""
   cond=$(_trim_str "${1:-}")
   case "$cond" in
-    ""|always|any|*) return 0 ;;
+    ""|always|any|'*') return 0 ;;
     host:*)
       pat="${cond#host:}"; pat="${pat,,}"
       val="${HOSTNAME:-}"; [ -n "$val" ] || val=$(uname -n 2>/dev/null || echo "")
@@ -183,9 +183,9 @@ rules_cmd() {
         [ -z "$when" ] && continue
         any=1
         if _rules_cond_match "$when"; then
-          printf '  %sMATCH%s  %-28s -> %s\n' "$C_GREEN_B" "$C_RST" "$when" "$then"
+          printf '  %bMATCH%b  %-28s -> %s\n' "$C_GREEN_B" "$C_RST" "$when" "$then"
         else
-          printf '  %s  no %s  %-28s -> %s\n' "$C_DIM" "$C_RST" "$when" "$then"
+          printf '  %b  no %b  %-28s -> %s\n' "$C_DIM" "$C_RST" "$when" "$then"
         fi
       done < <(_rules_each)
       [ "$any" -eq 0 ] && echo "  (no valid rules)"

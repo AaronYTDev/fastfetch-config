@@ -1,9 +1,9 @@
-# ── Config Linter & 0-100 Health Score ─────────────────────────
+# ff lint
 lint_config() {
   local fix=0
   [ "${1:-}" = "--fix" ] || [ "${1:-}" = "-f" ] && fix=1
   local score=100 issues=0 fixed=0
-  echo -e "${C_CYAN_B}${C_BOLD}Fastfetch Config Linter${C_RST}  ${C_DIM}(${CONFIG_FILE})${C_RST}"
+  echo -e "${C_CYAN_B}${C_BOLD}Config check${C_RST}  ${C_DIM}(${CONFIG_FILE})${C_RST}"
   echo ""
 
   # 1. File existence & JSONC validity
@@ -14,7 +14,7 @@ lint_config() {
       ok "Created default config.jsonc"
       fixed=$((fixed + 1))
     else
-      echo "Health Score: 0/100"
+      echo "Score: 0/100"
       return 1
     fi
   fi
@@ -36,7 +36,7 @@ lint_config() {
     err "[FAIL] Invalid JSON/JSONC syntax (-40 pts)"
     score=$((score - 40))
     issues=$((issues + 1))
-    echo "Health Score: ${score}/100"
+    echo "Score: ${score}/100"
     return 1
   fi
 
@@ -126,7 +126,7 @@ print(json.dumps(cfg, indent=2))
   local scol="$C_GREEN_B"
   [ "$score" -lt 85 ] && scol="$C_YELLOW_B"
   [ "$score" -lt 60 ] && scol="$C_RED_B"
-  echo -e "Health Score: ${scol}${score}/100${C_RST}  (issues: ${issues}, auto-fixed: ${fixed})"
+  echo -e "Score: ${scol}${score}/100${C_RST}  (issues: ${issues}, auto-fixed: ${fixed})"
   [ "$issues" -gt 0 ] && [ "$fix" -eq 0 ] && echo "Run 'ff lint --fix' to repair automatically."
   return 0
 }

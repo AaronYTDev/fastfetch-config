@@ -1,4 +1,4 @@
-# ── Output colors & TUI Accent Engine ─────────────────────────
+# Output colors & TUI Accent Engine
 C_RED='\033[0;31m'; C_GREEN='\033[0;32m'; C_YELLOW='\033[1;33m'
 C_CYAN='\033[0;36m'; C_RST='\033[0m'
 C_BOLD='\033[1m'
@@ -134,7 +134,7 @@ warn()  { echo -e "${C_YELLOW}::${C_RST} $1"; }
 err()   { echo -e "${C_RED}::${C_RST} $1" >&2; }
 ok()    { echo -e "${C_GREEN}::${C_RST} $1"; }
 
-# ── Fast Pure-Bash Zero-Fork TUI Helpers (Centered + Breathable + Mouse) ─
+# TUI drawing. No subshells in here: a fork per line makes redraws flicker.
 TUI_W=68
 _TUI_LM="  "
 _TUI_LM_W=2
@@ -231,7 +231,7 @@ _frame_begin() {
 _frame_add()   { _FRAME+="${_TUI_LM}$1"$'\033[K\n'; _FRAME_ROW=$((_FRAME_ROW + 1)); }
 _frame_flush() { printf '\033[?2026h%b\033[J\033[?2026l' "$_FRAME"; _FRAME=""; }
 
-# Breathable rounded frame borders & section dividers
+# Frame borders and dividers
 _f_top()     { _frame_add "${C_BORDER}╭${_TUI_BAR_S}╮${C_RST}"; }
 _f_bot()     { _frame_add "${C_BORDER}╰${_TUI_BAR_S}╯${C_RST}"; }
 _f_sep()     { _frame_add "${C_DIM}├${_TUI_BAR_S}┤${C_RST}"; }
@@ -271,7 +271,7 @@ _f_dyn_center() {
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 
-# True zero-fork direct-append helpers (auto-track _FRAME_ROW & dynamic hitboxes)
+# These append to the frame directly and keep _FRAME_ROW right for mouse hitboxes
 _f_row() {
   local text="$1" line=""
   local rcol=$(( TUI_W + _TUI_LM_W ))
@@ -368,7 +368,7 @@ _f_2col_box() {
   _f_row "  ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"
 }
 
-# ── Keyboard + SGR Mouse Input Helper ────────────────────────
+# Keyboard + SGR Mouse Input Helper
 _KEY=""
 _MOUSE_COL=0
 _MOUSE_ROW=0
@@ -601,7 +601,7 @@ is_image_type() {
   return 1
 }
 
-# Zero-fork case-insensitive extension checks (bash 3.2+ safe)
+# Case-insensitive extension checks
 is_image_ext() {
   case "${1:-}" in *.*) ;; *) return 1 ;; esac
   local ext="${1##*.}" rc=1

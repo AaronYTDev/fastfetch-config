@@ -14,7 +14,7 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch"
 LOGOS_DIR="$CONFIG_DIR/logos"
 RC_FILE=""
 
-# ── Installer UI Colors ──────────────────────────────────────
+# Installer UI Colors
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; NC='\033[0m'
 BOLD='\033[1m'
@@ -25,7 +25,7 @@ ok()    { echo -e "${GREEN}::${NC} $1"; }
 die()   { echo -e "${RED}::${NC} $1" >&2; exit 1; }
 need_cmd() { command -v "$1" &>/dev/null || die "Missing: $1"; }
 
-# ── Distro detection ────────────────────────────────────────
+# Distro detection
 detect_distro() {
   OS_VERSION=""
   case "$(uname -s 2>/dev/null)" in
@@ -167,7 +167,7 @@ install_deps_nixos() {
   fi
 }
 
-# ── Install deps ────────────────────────────────────────────
+# Install deps
 install_deps() {
   echo -e "${CYAN}::${NC} Checking dependencies..."
   if [ "${DISTRO:-}" = "nixos" ]; then
@@ -228,7 +228,7 @@ install_deps() {
   ok "Dependencies ready"
 }
 
-# ── Default config JSON ───────────────────────────────────
+# Default config JSON
 # The default config lives in one place only: the tool itself.
 gen_default_config() {
   if [ -x "$BIN_DIR/fastfetch-config" ]; then
@@ -238,7 +238,7 @@ gen_default_config() {
   die "Cannot print the default config: $BIN_DIR/fastfetch-config is missing"
 }
 
-# ── Embed fastfetch-config script ────────────────────────────
+# Embed fastfetch-config script
 install_scripts() {
   mkdir -p "$BIN_DIR"
   local tmp_cfg="$BIN_DIR/.fastfetch-config.tmp.$$"
@@ -283,7 +283,7 @@ NFALIAS
   ok "Installed neofetch config wrapper -> $BIN_DIR/neofetch"
 }
 
-# ── Config setup ────────────────────────────────────────────
+# Config setup
 setup_config() {
   mkdir -p "$CONFIG_DIR" "$LOGOS_DIR" "$CONFIG_DIR/backups"
   rm -f "$CONFIG_DIR/.scaled_logo_cache" "$CONFIG_DIR/.scaled_logo_meta" "$CONFIG_DIR/.fast_meta" 2>/dev/null || true
@@ -356,7 +356,7 @@ setup_path() {
   fi
 }
 
-# ── Main ────────────────────────────────────────────────────
+# Main
 for _arg in "$@"; do
   case "$_arg" in
     -h|--help)
@@ -379,10 +379,7 @@ EOF
 done
 
 echo ""
-echo -e "${CYAN}╔═══════════════════════════════════════╗${NC}"
-echo -e "${CYAN}║   fastfetch-config $VERSION             ║${NC}"
-echo -e "${CYAN}║   by aaronYTDev & Madrinth            ║${NC}"
-echo -e "${CYAN}╚═══════════════════════════════════════╝${NC}"
+echo -e "  ${BOLD}fastfetch-config $VERSION${NC} by aaronYTDev & Madrinth"
 echo ""
 
 detect_distro
@@ -390,59 +387,13 @@ install_deps "$@"
 install_scripts
 setup_config "$@"
 
-ok "Image rendering disabled by default (use 'ff chafa on' or 'ff kitty on' to enable)"
-
 setup_path
 
 echo ""
-echo -e "${GREEN}╔═══════════════════════════════════════╗${NC}"
-echo -e "${GREEN}║   Installation complete!              ║${NC}"
-echo -e "${GREEN}╚═══════════════════════════════════════╝${NC}"
+echo -e "${GREEN}Done.${NC} Open a new shell, or run: source ${RC_FILE:-~/.bashrc}"
 echo ""
-echo -e "  ${CYAN}Commands:${NC}"
-echo -e "    ff                      Run fastfetch with your config (zero-overhead responsive layout)"
-echo -e "    ff tui                  Centered truecolor TUI menu (mouse + keyboard + [/] palette + [C] accent)"
-echo -e "    ff style <recipe|list>  One-command curated styles (minimal-mac, cyberpunk, nordic, ...)"
-echo -e "    ff card                 Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)"
-echo -e "    ff record out.gif       Save your fetch as an animated GIF/MP4 share card"
-echo -e "    ff anim new <name>      Build and play your own animated ASCII logo"
-echo -e "    ff clock [12h|24h]      Centered big-font digital clock with live system mini-strip"
-echo -e "    ff copy [txt|md|ansi]   Copy fastfetch output directly to clipboard (native + OSC 52 SSH)"
-echo -e "    ff color gradient <p>   Smooth 6-stop truecolor RGB gradient across logo, keys & 3D FX"
-echo -e "    ff logo ascii|fetch     Convert images to terminal art or fetch GitHub/URL logos"
-echo -e "    ff history              Interactive Undo Time-Machine browser (preview, diff & restore)"
-echo -e "    ff tui-theme <accent>   Switch TUI accent theme (cyan/lavender/emerald/amber/rose/mono)"
-echo -e "    ff lint [--fix]         Config health score (0-100) with auto-repair"
-echo -e "    ff bench --modules      Per-module millisecond latency profiler"
-echo -e "    ff snapshot svg         Render a shareable truecolor SVG terminal card"
-echo -e "    ff display bars|frame|icons|responsive  Customize bars, frames, icons & auto-layout"
-echo -e "    ff color theme <name>   Apply 1 of 18 themes (+ WCAG 'color audit --fix')"
-echo -e "    ff --sync-theme         Auto-sync contrast-checked theme from wallpaper/thumbnail"
-echo -e "    ff export/import .ffpack Portable config + asset + FX + YouTube bundle"
-echo -e "    ff profile <save|load|clone|rename|diff|export>  Full profile workflow"
-echo -e "    ff undo [list|N] / redo 20-step config undo & redo history"
-echo -e "    ff get/set <path> [val] Read or edit any JSONC dot-path directly"
-echo -e "    ff autostart on|off     Guarded interactive shell startup hook"
-echo -e "    ff watch [sec]          Zero-flicker auto-refreshing monitor"
-echo -e "    ff cache [status|prune] Inspect disk usage & safely prune stale caches"
-echo -e "    ff dotfiles export      Export clean git/stow-ready config + lightweight logos"
-echo -e "    ff caps                 Inspect Terminal Capability & Auto-Fallback Matrix"
-echo -e "    ff preset <name>        default/minimal/dev/laptop/compact-nerd/hardware/server/full"
-echo -e "    ff module custom|cmd    Add custom text or dynamic shell command modules"
-echo -e "    ff cpu \"custom text\"    Quick-set any module (gpu, ram, kernel, host, ...)"
-echo -e "    ff gallery              Browse built-in & custom logos (mouse + arrow keys)"
-echo -e "    ff youtube search [q]   Interactive YouTube Search TUI"
-echo -e "    ff completions install  Install bash, zsh, or fish tab completions"
-echo -e "    ff update [check|testing]  Update stable or testing builds"
-echo ""
-echo -e "  ${YELLOW}To get started:${NC}"
-echo -e "    source ${RC_FILE:-~/.bashrc}     # reload PATH"
-echo -e "    ff tui               # open the interactive TUI"
-echo -e "    ff lint              # check config health"
-echo -e "    ff logo arch         # set a built-in logo"
-echo ""
-if [ -t 0 ]; then
-  echo "Press enter to exit..."
-  read -r _ </dev/tty 2>/dev/null || true
-fi
+echo "  ff             run fastfetch"
+echo "  ff tui         change things from a menu"
+echo "  ff help        the main commands"
+echo "  ff uninstall   if you hate it"
 echo ""

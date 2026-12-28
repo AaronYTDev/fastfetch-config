@@ -1,11 +1,35 @@
-# ── Color resolution ─────────────────────────────────────────
+# Color resolution
 resolve_color() {
   local key; key=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   local v; v=$(color_hex "$key" 2>/dev/null || true)
-  echo "${v:-$1}"
+  v="${v:-$1}"
+  [[ "$v" =~ ^[0-9A-Fa-f]{6}$ ]] && v="#$v"
+  echo "$v"
 }
 
-# ── Logo ─────────────────────────────────────────────────────
+# What fastfetch itself accepts: hex, its 16 color names (with prefixes such as
+# bold_ or light_), or raw ANSI codes such as 38;5;208.
+_valid_color() {
+  local c="" p=""
+  c=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  [[ "$c" =~ ^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$ ]] && return 0
+  [[ "$c" =~ ^[0-9]+(\;[0-9]+)*$ ]] && return 0
+  for p in reset_ bright_ bold_ dim_ italic_ underline_ blink_ inverse_ hidden_ strike_ light_; do
+    c="${c#"$p"}"
+  done
+  case "$c" in
+    black|red|green|yellow|blue|magenta|cyan|white|default) return 0 ;;
+  esac
+  return 1
+}
+
+_check_color() {
+  _valid_color "$1" && return 0
+  err "Unknown color '$1' (try 'ff color search ${1:0:4}', or a hex code like #ff8800)"
+  return 1
+}
+
+# Logo
 get_logo() { jq_read -r 'if (.logo.source // "") == "" then "auto" else .logo.source end' "$CONFIG_FILE"; }
 
 _set_logo_type() {
@@ -19,7 +43,7 @@ _set_logo_type() {
 }
 
 # Resolve any logo file path, filename in ~/.config/fastfetch/logos/, or stem match
-# (so any .txt, .png, .webp, .gif, .mp4, etc. in ~/.config/fastfetch/logos/ works seamlessly)
+# (so any .txt, .png, .webp, .gif, .mp4, etc. in ~/.config/fastfetch/logos/ works)
 _resolve_logo_file() {
   local raw="${1:-}" allow_stem="${2:-1}" p=""
   p=$(_expand_path "$raw")
@@ -149,6 +173,13 @@ set_logo_type_by_ext() {
   fi
 }
 
+_known_builtin_logo() {
+  local list=""
+  list=$(fastfetch --list-logos 2>/dev/null | grep -o '"[^"]*"' | tr -d '"')
+  [ -z "$list" ] && return 0
+  grep -qixF -- "$1" <<< "$list"
+}
+
 set_logo() {
   local name; name=$(_expand_path "${1:-}")
   local preferred="${2:-}"
@@ -174,17 +205,22 @@ set_logo() {
       err "File not found: $name"
       return 1
     fi
+    # fastfetch quietly draws the distro logo when it doesn't know the name.
+    if ! _known_builtin_logo "$name"; then
+      err "No logo called '$name' (see 'ff list-logos' or 'ff gallery')"
+      return 1
+    fi
     jq_apply --arg s "$name" '.logo.type = "builtin" | .logo.source = $s | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to built-in: $name"
   fi
   # An explicit logo choice always wins over an active animation.
-  rm -f "$ACTIVE_ANIM_FILE" 2>/dev/null || true
+  [ "${FF_DRY_RUN:-0}" -eq 1 ] || rm -f "$ACTIVE_ANIM_FILE" 2>/dev/null || true
   set_logo_fit
 }
 
 remove_custom_logo() {
   local raw="${1:-}" target="" base=""
-  [ -z "$raw" ] && { echo "Usage: fastfetch-config logo remove <name>"; return 1; }
+  [ -z "$raw" ] && { echo "Usage: ff logo remove <name>"; return 1; }
   if [ -f "$LOGOS_DIR/$raw" ]; then
     target="$LOGOS_DIR/$raw"
   elif target=$(_resolve_logo_file "$raw" 1) && [[ "$target" == "$LOGOS_DIR"/* ]]; then
@@ -246,7 +282,7 @@ set_logo_position() {
       jq_apply --arg p "$pos" '.logo.position = $p'
       echo "Logo position set to: $pos" ;;
     *)
-      echo "Usage: fastfetch-config logo position <left|top|right>"
+      echo "Usage: ff logo position <left|top|right>"
       return 1 ;;
   esac
 }
@@ -262,12 +298,12 @@ set_logo_preset() {
       ok "Applied logo layout preset: balanced (left, airy padding)" ;;
     cinematic)
       jq_apply '.logo.position = "left" | .logo.padding = {top: 2, right: 6, left: 3}'
-      ok "Applied logo layout preset: cinematic (left, generous stage margins)" ;;
+      ok "Applied logo layout preset: cinematic (left, wide margins)" ;;
     banner)
       jq_apply '.logo.position = "top" | .logo.padding = {top: 1, right: 0, left: 2}'
       ok "Applied logo layout preset: banner (top-aligned, ideal for narrow panes)" ;;
     *)
-      echo "Usage: fastfetch-config logo preset <compact|balanced|cinematic|banner>"
+      echo "Usage: ff logo preset <compact|balanced|cinematic|banner>"
       return 1 ;;
   esac
 }
@@ -588,7 +624,7 @@ set_logo_fit() {
   fi
 }
 
-# Fast zero-jq hot-path launcher for `ff`
+# Launcher for plain `ff`. Avoids jq because this runs every time.
 FF_VIDEO_LOOP=1
 FF_AUDIO_VOL=100
 

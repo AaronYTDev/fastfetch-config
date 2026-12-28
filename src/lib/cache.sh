@@ -1,4 +1,4 @@
-# ── Media & Cache Disk Usage Manager ───────────────────────────
+# ff cache
 manage_cache() {
   local sub="${1:-status}"
   local yt_cache="$CONFIG_DIR/.yt_cache"
@@ -42,7 +42,7 @@ manage_cache() {
       clean_backups 30 >/dev/null 2>&1 || true
       ok "Pruned runtime caches, YouTube temp cache, and backups older than 30 days (logos, animations & config preserved)" ;;
     *)
-      echo "Usage: fastfetch-config cache <status|prune>"
+      echo "Usage: ff cache <status|prune>"
       return 1 ;;
   esac
 }

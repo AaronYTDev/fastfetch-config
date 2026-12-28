@@ -1,4 +1,4 @@
-# ── Logo preview / export / import ──────────────────────────
+# Logo preview / export / import
 preview_logo() {
   auto_logo_mode
   local t; t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
@@ -222,7 +222,7 @@ _ffpack_import() {
   local ts=""
   ts=$(date +%Y%m%d-%H%M%S)
   backup_config "pre-import-${ts}" >/dev/null 2>&1 || true
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
 
   _detect_term_caps 0 0
   local has_chafa=0
@@ -432,7 +432,7 @@ export_config() {
 
 import_config() {
   local raw="${1:-}"
-  [ -z "$raw" ] && { echo "Usage: fastfetch-config import <file.jsonc|file.ffpack|url>"; return 1; }
+  [ -z "$raw" ] && { echo "Usage: ff import <file.jsonc|file.ffpack|url>"; return 1; }
   if [[ "$raw" == http://* || "$raw" == https://* || "$raw" == *.ffpack || "$raw" == *.ffpack.tar.gz || "$raw" == *.tar.gz ]]; then
     _ffpack_import "$raw"
     return $?
@@ -450,7 +450,7 @@ import_config() {
     return 1
   fi
   backup_config "pre-import-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
   cp -f "$file" "$CONFIG_FILE"
   rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
   echo "Config imported from $file (backup saved)"

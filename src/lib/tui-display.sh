@@ -1,4 +1,4 @@
-# ── TUI Interactive Display, Bars & OS Header Studio ─────────
+# Display menu
 tui_display() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -87,7 +87,7 @@ tui_display() {
       _f_menu_item 5 "$sel" "6" "Logo-Only Mode"          "hide all info rows"              "$C_MAGENTA_B"
       _f_menu_item 6 "$sel" "0" "Back to Main Menu"       ""                                "$C_RED_B"
     else
-      _f_gpad "${C_DIM}One-click curated look (theme + preset + frame + bars, 1 undo step)${C_RST}"
+      _f_gpad "${C_DIM}Theme, preset, frame and bars together (1 undo step)${C_RST}"
       _f_blank
       local ri=0
       for ((ri=0; ri<${#recipes[@]}; ri++)); do

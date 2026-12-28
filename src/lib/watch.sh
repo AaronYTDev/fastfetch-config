@@ -1,4 +1,4 @@
-# ── Lightweight Zero-Flicker Watch Mode (ideal for tmux sidebars) ──
+# ff watch (handy in a tmux pane)
 run_watch_mode() {
   local sec="${1:-2}"
   if ! [[ "$sec" =~ ^[0-9]+([.][0-9]+)?$ ]]; then sec="2"; fi

@@ -1,4 +1,4 @@
-# ── Instant Clipboard Copy (`ff copy [txt|md|ansi]`) ───────────
+# ff copy
 copy_snapshot() {
   local fmt="${1:-txt}"
   command -v fastfetch &>/dev/null || die "fastfetch is not installed"
@@ -14,7 +14,7 @@ copy_snapshot() {
     txt|text|plain|"")
       payload=$(printf '%s\n' "$raw" | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g') ;;
     *)
-      echo "Usage: fastfetch-config copy [txt|md|ansi]"
+      echo "Usage: ff copy [txt|md|ansi]"
       return 1 ;;
   esac
 

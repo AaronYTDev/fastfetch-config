@@ -4,7 +4,7 @@
 # ...or don't, I'm a script, not a cop.
 set -euo pipefail
 
-VERSION="V1.8.1"
+VERSION="V1.8.2"
 # install-ff-testing.sh sets FF_CHANNEL=testing instead of duplicating this whole file.
 if [ "${FF_CHANNEL:-}" = "testing" ]; then
   VERSION="git-testing"
@@ -14,7 +14,7 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch"
 LOGOS_DIR="$CONFIG_DIR/logos"
 RC_FILE=""
 
-# ── Installer UI Colors ──────────────────────────────────────
+# Installer UI Colors
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; NC='\033[0m'
 BOLD='\033[1m'
@@ -25,7 +25,7 @@ ok()    { echo -e "${GREEN}::${NC} $1"; }
 die()   { echo -e "${RED}::${NC} $1" >&2; exit 1; }
 need_cmd() { command -v "$1" &>/dev/null || die "Missing: $1"; }
 
-# ── Distro detection ────────────────────────────────────────
+# Distro detection
 detect_distro() {
   OS_VERSION=""
   case "$(uname -s 2>/dev/null)" in
@@ -167,7 +167,7 @@ install_deps_nixos() {
   fi
 }
 
-# ── Install deps ────────────────────────────────────────────
+# Install deps
 install_deps() {
   echo -e "${CYAN}::${NC} Checking dependencies..."
   if [ "${DISTRO:-}" = "nixos" ]; then
@@ -228,7 +228,7 @@ install_deps() {
   ok "Dependencies ready"
 }
 
-# ── Default config JSON ───────────────────────────────────
+# Default config JSON
 # The default config lives in one place only: the tool itself.
 gen_default_config() {
   if [ -x "$BIN_DIR/fastfetch-config" ]; then
@@ -238,7 +238,7 @@ gen_default_config() {
   die "Cannot print the default config: $BIN_DIR/fastfetch-config is missing"
 }
 
-# ── Embed fastfetch-config script ────────────────────────────
+# Embed fastfetch-config script
 install_scripts() {
   mkdir -p "$BIN_DIR"
   local tmp_cfg="$BIN_DIR/.fastfetch-config.tmp.$$"
@@ -251,7 +251,7 @@ install_scripts() {
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="V1.8.1"
+VERSION="V1.8.2"
 # This whole script is held together by hopes, dreams, and chewed up string.
 # Idiot tax: paid in full, non-refundable.
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch"
@@ -278,7 +278,7 @@ RULES_STATE="$CONFIG_DIR/.rules_state"
 ALIAS_FILE="$CONFIG_DIR/aliases.conf"
 JOURNAL_FILE="$CONFIG_DIR/.journal"
 
-# ── Color Map (175+ named colors) ───────────────────────────
+# Color Map (175+ named colors)
 # Feel free to add your own!
 # Plain "name hex" lines so it works on Linux bash AND macOS bash 3.2.
 color_map() {
@@ -492,7 +492,7 @@ _hex_swatch() {
   fi
 }
 
-# ── Utility & Cleanup ────────────────────────────────────────
+# Utility & Cleanup
 CLEANUP_FILES=()
 _CURSOR_HIDDEN=0
 _ALT_ACTIVE=0
@@ -567,6 +567,12 @@ _cursor_show() {
 }
 
 die() { _alt_leave; _cursor_show; echo -e "${C_RED}::${C_RST} $1" >&2; exit 1; }
+# Swap in new contents without replacing the file itself, so symlinks (stow,
+# chezmoi) and permissions survive.
+_overwrite_file() {
+  cat "$1" > "$2" && rm -f "$1"
+}
+
 need_jq() {
   if ! command -v jq &>/dev/null; then
     if [ -f /etc/NIXOS ]; then
@@ -604,7 +610,7 @@ _safe_slug() {
   printf '%s' "$raw"
 }
 
-# ── JSONC Comment & Trailing-Comma Stripper (preserves URLs/strings) ───
+# JSONC Comment & Trailing-Comma Stripper (preserves URLs/strings)
 strip_jsonc() {
   awk '
     BEGIN { in_str=0; in_block=0; buf="" }
@@ -822,7 +828,7 @@ undo_last() {
     if is_numeric "$arg" && [ "$arg" -ge 1 ]; then
       steps="$arg"
     else
-      echo "Usage: fastfetch-config undo [list|N]"
+      echo "Usage: ff undo [list|N]"
       return 1
     fi
   fi
@@ -830,6 +836,11 @@ undo_last() {
     [ "$steps" -gt "${#all[@]}" ] && steps="${#all[@]}"
     local target_idx=$(( ${#all[@]} - steps ))
     local target="${all[$target_idx]}"
+    if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+      echo "[dry-run] Would undo $steps step(s):"
+      diff -u "$CONFIG_FILE" "$target" || true
+      return 0
+    fi
     local stamp=""
     stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo "0")
     local rsnap=""
@@ -846,7 +857,7 @@ undo_last() {
     ok "Undid ${steps} step(s) (${rem} remaining; run 'ff redo' to restore)"
     return 0
   fi
-  if [ ! -f "$UNDO_FILE" ]; then
+  if [ ! -f "$UNDO_FILE" ] || [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
     echo "Nothing to undo yet."
     return 0
   fi
@@ -870,6 +881,11 @@ redo_last() {
     return 0
   fi
   local target="${rfiles[${#rfiles[@]}-1]}"
+  if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+    echo "[dry-run] Would redo:"
+    diff -u "$CONFIG_FILE" "$target" || true
+    return 0
+  fi
   local stamp=""
   stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo "0")
   local hsnap=""
@@ -882,7 +898,7 @@ redo_last() {
   ok "Redid config change ($(_redo_depth) redo remaining)"
 }
 
-# ── Output colors & TUI Accent Engine ─────────────────────────
+# Output colors & TUI Accent Engine
 C_RED='\033[0;31m'; C_GREEN='\033[0;32m'; C_YELLOW='\033[1;33m'
 C_CYAN='\033[0;36m'; C_RST='\033[0m'
 C_BOLD='\033[1m'
@@ -1018,7 +1034,7 @@ warn()  { echo -e "${C_YELLOW}::${C_RST} $1"; }
 err()   { echo -e "${C_RED}::${C_RST} $1" >&2; }
 ok()    { echo -e "${C_GREEN}::${C_RST} $1"; }
 
-# ── Fast Pure-Bash Zero-Fork TUI Helpers (Centered + Breathable + Mouse) ─
+# TUI drawing. No subshells in here: a fork per line makes redraws flicker.
 TUI_W=68
 _TUI_LM="  "
 _TUI_LM_W=2
@@ -1115,7 +1131,7 @@ _frame_begin() {
 _frame_add()   { _FRAME+="${_TUI_LM}$1"$'\033[K\n'; _FRAME_ROW=$((_FRAME_ROW + 1)); }
 _frame_flush() { printf '\033[?2026h%b\033[J\033[?2026l' "$_FRAME"; _FRAME=""; }
 
-# Breathable rounded frame borders & section dividers
+# Frame borders and dividers
 _f_top()     { _frame_add "${C_BORDER}╭${_TUI_BAR_S}╮${C_RST}"; }
 _f_bot()     { _frame_add "${C_BORDER}╰${_TUI_BAR_S}╯${C_RST}"; }
 _f_sep()     { _frame_add "${C_DIM}├${_TUI_BAR_S}┤${C_RST}"; }
@@ -1155,7 +1171,7 @@ _f_dyn_center() {
   _FRAME_ROW=$((_FRAME_ROW + 1))
 }
 
-# True zero-fork direct-append helpers (auto-track _FRAME_ROW & dynamic hitboxes)
+# These append to the frame directly and keep _FRAME_ROW right for mouse hitboxes
 _f_row() {
   local text="$1" line=""
   local rcol=$(( TUI_W + _TUI_LM_W ))
@@ -1252,7 +1268,7 @@ _f_2col_box() {
   _f_row "  ${l_ptr}${l_color}${l_key})${C_RST}  ${l_fmt}${spaces}${r_ptr}${r_color}${r_key})${C_RST}  ${r_fmt}"
 }
 
-# ── Keyboard + SGR Mouse Input Helper ────────────────────────
+# Keyboard + SGR Mouse Input Helper
 _KEY=""
 _MOUSE_COL=0
 _MOUSE_ROW=0
@@ -1485,7 +1501,7 @@ is_image_type() {
   return 1
 }
 
-# Zero-fork case-insensitive extension checks (bash 3.2+ safe)
+# Case-insensitive extension checks
 is_image_ext() {
   case "${1:-}" in *.*) ;; *) return 1 ;; esac
   local ext="${1##*.}" rc=1
@@ -1701,7 +1717,7 @@ _best_kitty_type() {
   fi
 }
 
-# ── Terminal Capability & Auto-Fallback Matrix ───────────────
+# What can this terminal draw?
 CAP_PROTO="ascii"
 CAP_COLOR="256"
 CAP_SSH=0
@@ -1801,7 +1817,7 @@ _detect_term_caps() {
 
 print_term_caps() {
   _detect_term_caps 1 0
-  echo "Terminal Capability Matrix:"
+  echo "This terminal:"
   echo "  TERM / PROGRAM : ${TERM:-unknown} / ${TERM_PROGRAM:-${LC_TERMINAL:-unknown}}"
   echo "  Color Depth    : ${CAP_COLOR} (COLORTERM=${COLORTERM:-unset})"
   echo "  SSH Session    : $([ "$CAP_SSH" -eq 1 ] && echo "yes (remote fallback safe)" || echo "no (local)")"
@@ -1809,7 +1825,7 @@ print_term_caps() {
   echo "  Selected Tier  : ${CAP_TIER} (renderer=${CAP_PROTO}, fastfetch logo.type=${CAP_FF_TYPE})"
 }
 
-# ── Version comparison ───────────────────────────────────────
+# Version comparison
 version_lt() {
   local v1="$1" v2="$2"
   v1="${v1#[Vv]}"; v2="${v2#[Vv]}"
@@ -1829,7 +1845,7 @@ version_lt() {
   [ "$result" = "lt" ]
 }
 
-# ── Default config ───────────────────────────────────────────
+# Default config
 gen_default_config() {
   cat << 'ENDJSON'
 {
@@ -1853,21 +1869,50 @@ ENDJSON
 }
 
 reset_config() {
+  if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+    echo "[dry-run] Would reset $CONFIG_FILE to the default:"
+    gen_default_config | diff -u "$CONFIG_FILE" - || true
+    return 0
+  fi
   backup_config "pre-reset-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
   gen_default_config > "$CONFIG_FILE"
   rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
   echo "Config reset to default (backup saved)"
 }
 
-# ── Color resolution ─────────────────────────────────────────
+# Color resolution
 resolve_color() {
   local key; key=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   local v; v=$(color_hex "$key" 2>/dev/null || true)
-  echo "${v:-$1}"
+  v="${v:-$1}"
+  [[ "$v" =~ ^[0-9A-Fa-f]{6}$ ]] && v="#$v"
+  echo "$v"
 }
 
-# ── Logo ─────────────────────────────────────────────────────
+# What fastfetch itself accepts: hex, its 16 color names (with prefixes such as
+# bold_ or light_), or raw ANSI codes such as 38;5;208.
+_valid_color() {
+  local c="" p=""
+  c=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  [[ "$c" =~ ^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$ ]] && return 0
+  [[ "$c" =~ ^[0-9]+(\;[0-9]+)*$ ]] && return 0
+  for p in reset_ bright_ bold_ dim_ italic_ underline_ blink_ inverse_ hidden_ strike_ light_; do
+    c="${c#"$p"}"
+  done
+  case "$c" in
+    black|red|green|yellow|blue|magenta|cyan|white|default) return 0 ;;
+  esac
+  return 1
+}
+
+_check_color() {
+  _valid_color "$1" && return 0
+  err "Unknown color '$1' (try 'ff color search ${1:0:4}', or a hex code like #ff8800)"
+  return 1
+}
+
+# Logo
 get_logo() { jq_read -r 'if (.logo.source // "") == "" then "auto" else .logo.source end' "$CONFIG_FILE"; }
 
 _set_logo_type() {
@@ -1881,7 +1926,7 @@ _set_logo_type() {
 }
 
 # Resolve any logo file path, filename in ~/.config/fastfetch/logos/, or stem match
-# (so any .txt, .png, .webp, .gif, .mp4, etc. in ~/.config/fastfetch/logos/ works seamlessly)
+# (so any .txt, .png, .webp, .gif, .mp4, etc. in ~/.config/fastfetch/logos/ works)
 _resolve_logo_file() {
   local raw="${1:-}" allow_stem="${2:-1}" p=""
   p=$(_expand_path "$raw")
@@ -2011,6 +2056,13 @@ set_logo_type_by_ext() {
   fi
 }
 
+_known_builtin_logo() {
+  local list=""
+  list=$(fastfetch --list-logos 2>/dev/null | grep -o '"[^"]*"' | tr -d '"')
+  [ -z "$list" ] && return 0
+  grep -qixF -- "$1" <<< "$list"
+}
+
 set_logo() {
   local name; name=$(_expand_path "${1:-}")
   local preferred="${2:-}"
@@ -2036,17 +2088,22 @@ set_logo() {
       err "File not found: $name"
       return 1
     fi
+    # fastfetch quietly draws the distro logo when it doesn't know the name.
+    if ! _known_builtin_logo "$name"; then
+      err "No logo called '$name' (see 'ff list-logos' or 'ff gallery')"
+      return 1
+    fi
     jq_apply --arg s "$name" '.logo.type = "builtin" | .logo.source = $s | del(.logo.width, .logo.height, .logo.preserveAspectRatio, .logo.chafa)'
     echo "Logo set to built-in: $name"
   fi
   # An explicit logo choice always wins over an active animation.
-  rm -f "$ACTIVE_ANIM_FILE" 2>/dev/null || true
+  [ "${FF_DRY_RUN:-0}" -eq 1 ] || rm -f "$ACTIVE_ANIM_FILE" 2>/dev/null || true
   set_logo_fit
 }
 
 remove_custom_logo() {
   local raw="${1:-}" target="" base=""
-  [ -z "$raw" ] && { echo "Usage: fastfetch-config logo remove <name>"; return 1; }
+  [ -z "$raw" ] && { echo "Usage: ff logo remove <name>"; return 1; }
   if [ -f "$LOGOS_DIR/$raw" ]; then
     target="$LOGOS_DIR/$raw"
   elif target=$(_resolve_logo_file "$raw" 1) && [[ "$target" == "$LOGOS_DIR"/* ]]; then
@@ -2108,7 +2165,7 @@ set_logo_position() {
       jq_apply --arg p "$pos" '.logo.position = $p'
       echo "Logo position set to: $pos" ;;
     *)
-      echo "Usage: fastfetch-config logo position <left|top|right>"
+      echo "Usage: ff logo position <left|top|right>"
       return 1 ;;
   esac
 }
@@ -2124,12 +2181,12 @@ set_logo_preset() {
       ok "Applied logo layout preset: balanced (left, airy padding)" ;;
     cinematic)
       jq_apply '.logo.position = "left" | .logo.padding = {top: 2, right: 6, left: 3}'
-      ok "Applied logo layout preset: cinematic (left, generous stage margins)" ;;
+      ok "Applied logo layout preset: cinematic (left, wide margins)" ;;
     banner)
       jq_apply '.logo.position = "top" | .logo.padding = {top: 1, right: 0, left: 2}'
       ok "Applied logo layout preset: banner (top-aligned, ideal for narrow panes)" ;;
     *)
-      echo "Usage: fastfetch-config logo preset <compact|balanced|cinematic|banner>"
+      echo "Usage: ff logo preset <compact|balanced|cinematic|banner>"
       return 1 ;;
   esac
 }
@@ -2450,7 +2507,7 @@ set_logo_fit() {
   fi
 }
 
-# Fast zero-jq hot-path launcher for `ff`
+# Launcher for plain `ff`. Avoids jq because this runs every time.
 FF_VIDEO_LOOP=1
 FF_AUDIO_VOL=100
 
@@ -2732,7 +2789,7 @@ set_logo_size() {
   fi
 }
 
-# ── Display settings ─────────────────────────────────────────
+# Display settings
 manage_display() {
   local sub="${1:-}" val="${2:-}" val2="${3:-}"
   case "$sub" in
@@ -2767,11 +2824,11 @@ manage_display() {
             echo "Responsive auto-layout: OFF"
           fi ;;
         *)
-          echo "Usage: fastfetch-config display responsive <on|off|toggle|status>"
+          echo "Usage: ff display responsive <on|off|toggle|status>"
           return 1 ;;
       esac ;;
     separator|sep)
-      [ -z "$val" ] && { echo "Usage: fastfetch-config display separator <str|reset>"; return 1; }
+      [ -z "$val" ] && { echo "Usage: ff display separator <str|reset>"; return 1; }
       if [ "$val" = "reset" ] || [ "$val" = "auto" ]; then
         jq_apply 'del(.display.separator)'
         echo "Display separator reset to default"
@@ -2780,7 +2837,7 @@ manage_display() {
         echo "Display separator set to: '$val'"
       fi ;;
     color|keycolor)
-      [ -z "$val" ] && { echo "Usage: fastfetch-config display color <color|reset> [title-color]"; return 1; }
+      [ -z "$val" ] && { echo "Usage: ff display color <color|reset> [title-color]"; return 1; }
       if [ "$val" = "reset" ] || [ "$val" = "auto" ]; then
         jq_apply 'del(.display.color)'
         echo "Display colors reset to default"
@@ -2789,6 +2846,7 @@ manage_display() {
         hex=$(resolve_color "$val")
         thex="$hex"
         [ -n "$val2" ] && thex=$(resolve_color "$val2")
+        _check_color "$hex" && _check_color "$thex" || return 1
         jq_apply --arg c "$hex" --arg t "$thex" '.display = ((.display // {}) + {color: ((.display.color // {}) + {keys: $c, title: $t})})'
         echo "Display colors set: keys=$hex title=$thex"
       fi ;;
@@ -2801,7 +2859,7 @@ manage_display() {
           jq_apply 'del(.display.separator, .display.disableLinewrap) | .logo.padding = {right: 4}'
           echo "Compact display mode disabled" ;;
         *)
-          echo "Usage: fastfetch-config display compact <on|off>" ;;
+          echo "Usage: ff display compact <on|off>" ;;
       esac ;;
     bars|bar)
       case "$val" in
@@ -2818,14 +2876,14 @@ manage_display() {
           jq_apply '.display = ((.display // {}) + {percent: {type: 3}, bar: {char: {elapsed: "●", total: "○"}, width: 10}})'
           ok "Progress bars enabled (dots: ●○, width 10)" ;;
         width)
-          is_numeric "$val2" && [ "$val2" -ge 4 ] && [ "$val2" -le 30 ] || { echo "Usage: fastfetch-config display bars width <4-30>"; return 1; }
+          is_numeric "$val2" && [ "$val2" -ge 4 ] && [ "$val2" -le 30 ] || { echo "Usage: ff display bars width <4-30>"; return 1; }
           jq_apply --argjson w "$val2" '.display = ((.display // {}) + {percent: {type: 3}, bar: ((.display.bar // {}) + {width: $w})})'
           ok "Progress bar width set to $val2" ;;
         off|none|reset)
           jq_apply 'del(.display.percent, .display.bar)'
           ok "Progress bars disabled" ;;
         *)
-          echo "Usage: fastfetch-config display bars <on|blocks|line|pill|dots|width N|off>" ;;
+          echo "Usage: ff display bars <on|blocks|line|pill|dots|width N|off>" ;;
       esac ;;
     keywidth|kw)
       if [ "$val" = "auto" ] || [ "$val" = "reset" ]; then
@@ -2835,7 +2893,7 @@ manage_display() {
         jq_apply --argjson w "$val" '.display = ((.display // {}) + {key: ((.display.key // {}) + {width: $w})})'
         ok "Key column width aligned to $val cols"
       else
-        echo "Usage: fastfetch-config display keywidth <4-40|auto>"
+        echo "Usage: ff display keywidth <4-40|auto>"
         return 1
       fi ;;
     icons|icon)
@@ -2853,7 +2911,7 @@ manage_display() {
           jq_apply '.display = ((.display // {}) + {key: ((.display.key // {}) + {type: "none"})})'
           ok "Module key labels hidden" ;;
         *)
-          echo "Usage: fastfetch-config display icons <nerd|icon-only|ascii|none>"
+          echo "Usage: ff display icons <nerd|icon-only|ascii|none>"
           return 1 ;;
       esac ;;
     frame)
@@ -2879,7 +2937,7 @@ manage_display() {
           set_module_text separator "auto" >/dev/null 2>&1 || true
           ok "Reset display frame style to default" ;;
         *)
-          echo "Usage: fastfetch-config display frame <rounded|sharp|double|minimal|none>"
+          echo "Usage: ff display frame <rounded|sharp|double|minimal|none>"
           return 1 ;;
       esac ;;
     reset)
@@ -2887,11 +2945,11 @@ manage_display() {
       rm -f "$CONFIG_DIR/.responsive_mode" 2>/dev/null || true
       echo "All display settings reset to default" ;;
     *)
-      echo "Usage: fastfetch-config display <show|separator|color|compact|bars|keywidth|icons|frame|responsive|reset> [value]" ;;
+      echo "Usage: ff display <show|separator|color|compact|bars|keywidth|icons|frame|responsive|reset> [value]" ;;
   esac
 }
 
-# ── Image & Animated GIF rendering (Kitty / Chafa) ───────────
+# Image & Animated GIF rendering (Kitty / Chafa)
 get_kitty() {
   local t; t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
   case "$t" in
@@ -2943,7 +3001,7 @@ set_kitty() {
 
 set_gif() {
   local raw="${1:-}" path=""
-  [ -z "$raw" ] && { echo "Usage: fastfetch-config gif <file|play [--audio] [file]>"; return 1; }
+  [ -z "$raw" ] && { echo "Usage: ff gif <file|play [--audio] [file]>"; return 1; }
   if ! path=$(_resolve_logo_file "$raw" 1); then
     echo "File not found: $raw"
     return 1
@@ -3333,7 +3391,7 @@ _stop_video_audio() {
   FF_AUDIO_PIDS=()
 }
 
-# Detect native source video FPS (capped to 60 for smooth zero-waste 60fps streaming)
+# Detect native source video FPS (capped at 60)
 _video_fps() {
   local src="$1" rate=""
   if command -v ffprobe &>/dev/null; then
@@ -3356,8 +3414,8 @@ _video_fps() {
   echo 60
 }
 
-# Ultra-smooth 60fps direct Kitty Graphics Protocol RGB24 streamer (Python 3 + /dev/shm RAM double-buffer).
-# Works in Kitty, Ghostty, WezTerm, Konsole, and Warp with ZERO kitten forks and locked monotonic A/V sync.
+# Streams video frames over the Kitty graphics protocol, double-buffered in /dev/shm.
+# Works in Kitty, Ghostty, WezTerm, Konsole, and Warp without calling kitten.
 _stream_video_kitty_60fps() {
   local src="$1" bw="$2" bh="$3" logo_row="$4" logo_col="$5" fps="$6" play_audio="$7" stream_dir="$8" hint_row="${9:-0}"
   command -v python3 &>/dev/null || return 1
@@ -4289,7 +4347,7 @@ clear_all_modules() {
   echo "All info modules removed (Logo-Only / YouTube Player mode). Run 'ff preset default' to restore."
 }
 
-# ── OS Name ──────────────────────────────────────────────────
+# OS Name
 get_osname() {
   _heal_os_off
   if [ "$(module_exists os)" -eq 0 ]; then
@@ -4390,15 +4448,16 @@ set_osname() {
   echo "OS name set to: $name"
 }
 
-# ── Logo Colors & Themes ────────────────────────────────────
+# Logo Colors & Themes
 get_colors() {
   jq_read -r '(.logo.color // {}) | to_entries[] | select(.value != "") | "\(.key): \(.value)"' "$CONFIG_FILE" 2>/dev/null || true
 }
 
 set_color() {
   local slot="${1:-}" raw_c="${2:-}"
-  [ -z "$slot" ] || [ -z "$raw_c" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>" >&2; return 1; }
+  [ -z "$slot" ] || [ -z "$raw_c" ] && { echo "Usage: ff color <slot(1-9)> <color>" >&2; return 1; }
   local color_val; color_val=$(resolve_color "$raw_c")
+  _check_color "$color_val" || return 1
   case "$slot" in
     ''|*[!0-9]*) echo "Warning: slot '$slot' is not a number" >&2; return 1 ;;
     *) if [ "$slot" -lt 1 ] || [ "$slot" -gt 9 ] 2>/dev/null; then
@@ -4410,7 +4469,7 @@ set_color() {
   echo -e "Logo color $slot set to: $(_hex_swatch "$color_val") $color_val"
 }
 
-# Unified Color Theme Registry (single source of truth for CLI, TUI, and Live Preview)
+# Color themes
 # Format: name<TAB>c1 c2 c3 c4 c5 c6
 _theme_registry() {
   cat <<'THEMES'
@@ -4437,6 +4496,7 @@ THEMES
 
 _sync_fx_theme_accents() {
   local hex1="$1" hex2="${2:-$1}" tname="${3:-}"
+  [ "${FF_DRY_RUN:-0}" -eq 1 ] && return 0
   command -v python3 &>/dev/null || return 0
   python3 - "$CONFIG_DIR/.fx_prefs.json" "$hex1" "$hex2" "$tname" << 'PYFXSYNC' 2>/dev/null || true
 import json, os, sys
@@ -4575,7 +4635,7 @@ PYGRAD
   echo -e "Applied smooth gradient ${C_BOLD}${gname}${C_RST}: $(_hex_swatch "$s1")$(_hex_swatch "$s2")$(_hex_swatch "$s3")$(_hex_swatch "$s4")$(_hex_swatch "$s5")$(_hex_swatch "$s6")"
 }
 
-# WCAG 2.1 Terminal Contrast Auditor & Auto-Fixer
+# ff color audit (WCAG 2.1 contrast)
 audit_colors() {
   local fix=0 bg_mode="auto" arg=""
   for arg in "$@"; do
@@ -4703,7 +4763,7 @@ PYAUDIT
     _push_undo_snapshot
     printf '%s\n' "$fixed_json" > "$CONFIG_FILE"
     rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
-    ok "Harmonized low-contrast colors (run 'ff undo' to revert)"
+    ok "Fixed the low-contrast colors (run 'ff undo' to revert)"
   fi
 }
 
@@ -5030,7 +5090,7 @@ search_colors() {
   return 0
 }
 
-# ── Modules ──────────────────────────────────────────────────
+# Modules
 get_default_pos() {
   case "$1" in
     title) echo 0 ;; separator) echo 1 ;; os) echo 2 ;; host) echo 3 ;;
@@ -5057,11 +5117,24 @@ module_exists() {
   jq_read -r --arg n "$name" '[.modules[] | select(if type == "string" then . == $n elif ($n == "os" and .type == "custom" and .key == "OS") then true else .type == $n end)] | length' "$CONFIG_FILE"
 }
 
+# An unknown name in .modules makes every fastfetch run fail, so check first.
+_known_module() {
+  local list=""
+  list=$(fastfetch --list-modules 2>/dev/null | sed -n 's/^[0-9]*) *\([A-Za-z]*\).*/\1/p' | tr '[:upper:]' '[:lower:]')
+  [ -z "$list" ] && return 0
+  grep -qxF -- "$1" <<< "$list"
+}
+
 add_module() {
   local name="${1:-}" cmod=""
   [ -z "$name" ] && return 0
   if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
   [ "$(module_exists "$name")" -gt 0 ] && { echo "Module '$name' already exists"; return 0; }
+  name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
+  if ! _known_module "$name"; then
+    err "Unknown module '$name' ('fastfetch --list-modules' prints them all)"
+    return 1
+  fi
   local pos; pos=$(get_default_pos "$name")
   if [ "$name" = "title" ]; then
     if [ "$(module_exists separator)" -eq 0 ]; then
@@ -5094,7 +5167,7 @@ add_module() {
 add_custom_module() {
   local key="${1:-}" fmt="${2:-}"
   if [ -z "$key" ] || [ -z "$fmt" ]; then
-    echo "Usage: fastfetch-config module custom <label> <text>"
+    echo "Usage: ff module custom <label> <text>"
     return 1
   fi
   jq_apply --arg k "$key" --arg f "$fmt" '.modules += [{type: "custom", key: $k, format: $f}]'
@@ -5105,7 +5178,7 @@ add_custom_module() {
 add_command_module() {
   local key="${1:-}" cmd_text="${2:-}"
   if [ -z "$key" ] || [ -z "$cmd_text" ]; then
-    echo "Usage: fastfetch-config module cmd <label> \"<shell-command>\""
+    echo "Usage: ff module cmd <label> \"<shell-command>\""
     return 1
   fi
   jq_apply --arg k "$key" --arg t "$cmd_text" '.modules += [{type: "command", key: $k, text: $t}]'
@@ -5121,7 +5194,7 @@ get_config_path() {
 set_config_path() {
   local path="${1:-}" val="${2:-}" expr="" rc=1
   if [ -z "$path" ] || [ $# -lt 2 ]; then
-    echo "Usage: fastfetch-config set <dot.path> <value>"
+    echo "Usage: ff set <dot.path> <value>"
     return 1
   fi
   expr=$(_jq_path_expr "$path")
@@ -5174,7 +5247,7 @@ remove_module() {
   echo "Removed module: $name"
 }
 
-# Smart typed property setter: preserves booleans, null, and integers
+# Set a property, keeping booleans, null and integers as they are
 set_module() {
   local name="$1" key="$2" value="$3" cmod=""
   if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
@@ -5252,7 +5325,7 @@ toggle_module() {
   fi
 }
 
-# ── Shorthand Module Setters (e.g. `ff cpu "butt"`, `ff os off`, `ff colors off`) ─
+# Shorthand Module Setters (e.g. `ff cpu "butt"`, `ff os off`, `ff colors off`)
 _canonical_module() {
   local raw="${1:-}"
   [ -z "$raw" ] && return 1
@@ -5393,7 +5466,7 @@ quick_module_cmd() {
   set_module_text "$mod" "$*"
 }
 
-# ── YouTube Video Logo + OS Title + Interactive Search TUI ──
+# YouTube
 YT_INDEX_FILE="$CONFIG_DIR/.yt_index"
 YT_HIST_FILE="$CONFIG_DIR/.yt_history"
 YT_COOKIE_CFG="$CONFIG_DIR/.yt_cookies"
@@ -5929,7 +6002,7 @@ print(f"{t}\t{c}\t{dur}")
   printf '%s\t%s\t%s\t%s\n' "${vid_id:-yt}" "$title" "$chan" "$dur"
 }
 
-# Interactive Audio Choice Modal when a user clicks or selects a YouTube video
+# Asks whether to include audio when a video is picked
 # Sets _YT_MODAL_CHOICE to: "audio" | "muted" | "player" | "apply" | "cancel"
 _YT_MODAL_CHOICE="cancel"
 _tui_yt_audio_modal() {
@@ -6035,7 +6108,7 @@ _tui_yt_audio_modal() {
   done
 }
 
-# Interactive YouTube Search & Browse TUI (`ff youtube search [query]`)
+# ff youtube search [query]
 tui_youtube_search() {
   local yt_bin=""
   yt_bin=$(_yt_find_bin 2>/dev/null || true)
@@ -7228,7 +7301,7 @@ set_youtube_logo() {
   fi
 }
 
-# ── Module presets ───────────────────────────────────────────
+# Module presets
 preset_modules() {
   case "$1" in
     default) gen_default_config | jq -c '.modules' ;;
@@ -7270,7 +7343,7 @@ apply_preset() {
   local name="${1:-}" mods count
   case "$name" in
     default|minimal|pfetch|neofetch|dev|developer|laptop|mobile|compact-nerd|nerd|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) ;;
-    "") echo "Usage: fastfetch-config preset <default|minimal|pfetch|neofetch|dev|laptop|compact-nerd|hardware|server|full|logo-only>"; return 1 ;;
+    "") echo "Usage: ff preset <default|minimal|pfetch|neofetch|dev|laptop|compact-nerd|hardware|server|full|logo-only>"; return 1 ;;
     *) echo "Unknown preset: $name"; echo "Presets: default, minimal, pfetch, neofetch, dev, laptop, compact-nerd, hardware, server, full, logo-only"; return 1 ;;
   esac
   mods=$(preset_modules "$name")
@@ -7286,23 +7359,23 @@ apply_preset() {
   fi
 }
 
-# ── Curated Cohesive Style Recipes (`ff style <name|list>`) ──
+# ff style
 apply_style_recipe() {
   local name="${1:-list}"
   case "${name,,}" in
     ""|list|ls)
-      echo -e "${C_ACC_B}${C_BOLD}Curated Style Recipes${C_RST} (one-command theme + layout + frame + bars):"
-      echo "  minimal-mac    Sleek macOS minimal layout, soft slate palette, clean spacing"
-      echo "  cyberpunk      Synthwave neon gradient, sharp frame, pill bars, dev modules"
+      echo -e "${C_ACC_B}${C_BOLD}Styles${C_RST} (theme, modules, frame and bars in one go):"
+      echo "  minimal-mac    few modules, slate colors, no bars"
+      echo "  cyberpunk      synthwave gradient, sharp frame, pill bars"
       echo "  nordic         Nord ice palette, rounded frame, slim line bars, laptop modules"
-      echo "  retro-crt      Phosphor Matrix green, double border, block bars, neofetch layout"
+      echo "  retro-crt      green on black, double border, neofetch layout"
       echo "  clean-dev      Tokyo Night palette, aligned 12-col keys, slim bars, dev modules"
-      echo "  ultra-minimal  Pfetch 6-line ultra-fast layout, Catppuccin palette, minimal frame"
-      echo "  tokyo-glass    Rose-Pine pastel glass look, dots bars, icon-only keys, compact-nerd"
+      echo "  ultra-minimal  six lines like pfetch, Catppuccin colors"
+      echo "  tokyo-glass    Rose Pine pastels, dotted bars, icons only"
       return 0 ;;
     minimal-mac|cyberpunk|nordic|retro-crt|clean-dev|ultra-minimal|tokyo-glass) ;;
     *)
-      warn "Unknown style recipe: '$name'"
+      warn "Unknown style: '$name'"
       echo "Available: minimal-mac, cyberpunk, nordic, retro-crt, clean-dev, ultra-minimal, tokyo-glass"
       return 1 ;;
   esac
@@ -7361,13 +7434,13 @@ apply_style_recipe() {
       manage_display icons icon-only >/dev/null 2>&1 || true ;;
   esac
   _SKIP_UNDO=0
-  ok "Applied curated style recipe: ${C_BOLD}${name,,}${C_RST} (single undo step saved - run 'ff' to see it)"
+  ok "Applied style: ${C_BOLD}${name,,}${C_RST} ('ff undo' reverts it)"
 }
 
-# ── Image-to-ASCII / Unicode Portable Logo Converter ─────────
+# ff logo ascii
 convert_logo_ascii() {
   local src="${1:-}" width="${2:-34}" style="${3:-blocks}"
-  [ -n "$src" ] || { echo "Usage: fastfetch-config logo ascii <image-path> [width=34] [blocks|braille|ascii]"; return 1; }
+  [ -n "$src" ] || { echo "Usage: ff logo ascii <image-path> [width=34] [blocks|braille|ascii]"; return 1; }
   src=$(_expand_path "$src")
   if [ ! -f "$src" ]; then
     local resolved=""
@@ -7411,7 +7484,7 @@ convert_logo_ascii() {
 
   command -v python3 &>/dev/null || { warn "Install 'chafa' or 'python3' to convert images to ASCII/Unicode logos"; return 1; }
   if python3 - "$src" "$out_file" "$width" "$style" << 'PYASCII'
-import os, struct, subprocess, sys, zlib
+import struct, subprocess, sys, zlib
 
 src, dst, target_w, style = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 
@@ -7571,10 +7644,10 @@ PYASCII
   return 1
 }
 
-# ── Smart Remote Logo Fetcher (`ff logo fetch <url|gh:user> [--ascii]`) ──
+# ff logo fetch <url|gh:user> [--ascii]
 fetch_remote_logo() {
   local spec="${1:-}" opt="${2:-}"
-  [ -n "$spec" ] || { echo "Usage: fastfetch-config logo fetch <url|gh:username> [--ascii]"; return 1; }
+  [ -n "$spec" ] || { echo "Usage: ff logo fetch <url|gh:username> [--ascii]"; return 1; }
   local url="" slug="remote" ext="png"
   if [[ "$spec" == gh:* ]] || [[ "$spec" == github:* ]]; then
     local user="${spec#*:}"
@@ -7616,7 +7689,7 @@ fetch_remote_logo() {
   fi
 }
 
-# ── Real Binary Lookup (skips ~/.local/bin wrapper) ─────────
+# Real Binary Lookup (skips ~/.local/bin wrapper)
 _find_real_bin() {
   local target="$1" self_dir="$HOME/.local/bin" p=""
   local script_dir=""
@@ -7634,7 +7707,7 @@ _find_real_bin() {
   return 1
 }
 
-# ── One-shot Fastfetch Preset Styles ─────────────────────────
+# One-shot Fastfetch Preset Styles
 run_fetch_style() {
   local style="${1:-}"
   case "$style" in
@@ -7671,10 +7744,8 @@ run_fetch_style() {
   return "$rc"
 }
 
-# ═════════════════════════════════════════════════════════════
 # fetch (areofyl/fetch 3D Spinning Logo) Config Editor & TUI
 # Edits ~/.config/fetch/config and ~/.config/fetch/logo.txt
-# ═════════════════════════════════════════════════════════════
 FETCH_CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fetch"
 FETCH_CFG_FILE="$FETCH_CFG_DIR/config"
 FETCH_LOGO_FILE="$FETCH_CFG_DIR/logo.txt"
@@ -8588,10 +8659,8 @@ manage_fetch_cmd() {
   esac
 }
 
-# ═════════════════════════════════════════════════════════════
 # Neofetch Config Editor, Logo Gallery, TUI & Fastfetch Import
 # Directly edits ~/.config/neofetch/config.conf when installed
-# ═════════════════════════════════════════════════════════════
 NF_CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/neofetch"
 NF_CFG_FILE="$NF_CFG_DIR/config.conf"
 NF_UNDO_FILE="$NF_CFG_DIR/.undo_config.conf"
@@ -9560,7 +9629,7 @@ run_neofetch_compat() {
   run_fetch_style neofetch "${ff_args[@]}"
 }
 
-# Portable unified diff helper (safe on GNU diff, BSD/macOS diff, and busybox)
+# diff -u for GNU, BSD and busybox
 _safe_diff() {
   local f1="$1" f2="$2"
   if command -v diff &>/dev/null; then
@@ -9579,7 +9648,7 @@ _safe_diff() {
   fi
 }
 
-# ── Named Profiles (save, load, clone, rename, diff, export, delete) ────
+# Named Profiles (save, load, clone, rename, diff, export, delete)
 manage_profile() {
   local sub="${1:-}" name="${2:-}" arg3="${3:-}"
   mkdir -p "$PROFILES_DIR"
@@ -9598,13 +9667,13 @@ manage_profile() {
         printf '  %-24s  (%2s mods, %s)\n' "$(basename "$f" .jsonc)" "$pmods" "$(stat_mtime_str "$f")"
       done ;;
     save|create)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile save <name>"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile save <name>"; return 1; }
       local slug=""
       slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
       cp -f "$CONFIG_FILE" "$PROFILES_DIR/$slug.jsonc"
       ok "Saved profile '$slug'" ;;
     load|use|apply)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile load <name>"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile load <name>"; return 1; }
       local slug=""
       slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
       local src="$PROFILES_DIR/$slug.jsonc"
@@ -9614,7 +9683,7 @@ manage_profile() {
       rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
       ok "Loaded profile '$slug'" ;;
     clone|cp|copy)
-      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: fastfetch-config profile clone <src> <dest>"; return 1; }
+      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: ff profile clone <src> <dest>"; return 1; }
       local s1="" s2=""
       s1=$(_safe_slug "$name") || { err "Invalid source profile name"; return 1; }
       s2=$(_safe_slug "$arg3") || { err "Invalid destination profile name"; return 1; }
@@ -9622,7 +9691,7 @@ manage_profile() {
       cp -f "$PROFILES_DIR/$s1.jsonc" "$PROFILES_DIR/$s2.jsonc"
       ok "Cloned profile '$s1' -> '$s2'" ;;
     rename|mv)
-      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: fastfetch-config profile rename <old> <new>"; return 1; }
+      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: ff profile rename <old> <new>"; return 1; }
       local s1="" s2=""
       s1=$(_safe_slug "$name") || { err "Invalid source profile name"; return 1; }
       s2=$(_safe_slug "$arg3") || { err "Invalid new profile name"; return 1; }
@@ -9630,7 +9699,7 @@ manage_profile() {
       mv -f "$PROFILES_DIR/$s1.jsonc" "$PROFILES_DIR/$s2.jsonc"
       ok "Renamed profile '$s1' -> '$s2'" ;;
     diff)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile diff <name> [other]"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile diff <name> [other]"; return 1; }
       local s1="" s2="" f1="" f2="$CONFIG_FILE"
       s1=$(_safe_slug "$name") || { err "Invalid profile name"; return 1; }
       f1="$PROFILES_DIR/$s1.jsonc"
@@ -9642,7 +9711,7 @@ manage_profile() {
       fi
       _safe_diff "$f1" "$f2" ;;
     export)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile export <name> [out.ffpack]"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile export <name> [out.ffpack]"; return 1; }
       local s1=""
       s1=$(_safe_slug "$name") || { err "Invalid profile name"; return 1; }
       local src="$PROFILES_DIR/$s1.jsonc"
@@ -9655,7 +9724,7 @@ manage_profile() {
       CONFIG_FILE="$saved_cfg"
       return "$rc" ;;
     delete|remove|rm)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile delete <name>"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile delete <name>"; return 1; }
       local slug=""
       slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
       local src="$PROFILES_DIR/$slug.jsonc"
@@ -9663,7 +9732,7 @@ manage_profile() {
       rm -f "$src"
       echo "Deleted profile '$slug'" ;;
     *)
-      echo "Usage: fastfetch-config profile <list|save|load|clone|rename|diff|export|delete> [name] [arg]" ;;
+      echo "Usage: ff profile <list|save|load|clone|rename|diff|export|delete> [name] [arg]" ;;
   esac
 }
 
@@ -9716,7 +9785,7 @@ show_diag() {
   fi
 }
 
-# ── Backup / Restore ─────────────────────────────────────────
+# Backup / Restore
 backup_config() {
   local name="${1:-}"
   [ -f "$CONFIG_FILE" ] || { err "No config file found at $CONFIG_FILE"; return 1; }
@@ -9805,10 +9874,10 @@ restore_config() {
 
 remove_backup() {
   local name="${1:-}"
-  [ -z "$name" ] && { echo "Usage: fastfetch-config backup remove <name>"; return 0; }
+  [ -z "$name" ] && { echo "Usage: ff backup remove <name>"; return 0; }
   name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   local file="$BACKUP_DIR/$name.jsonc"
-  [ ! -f "$file" ] && { echo "Backup '$name' not found"; return 0; }
+  [ ! -f "$file" ] && { err "Backup '$name' not found (see 'ff backup list')"; return 1; }
   rm "$file"
   echo "Removed backup: $name"
 }
@@ -9844,11 +9913,11 @@ diff_config() {
     name=$(_safe_slug "$name") || { err "Invalid backup name"; return 1; }
   fi
   local src="$BACKUP_DIR/$name.jsonc"
-  [ ! -f "$src" ] && { echo "Backup '$name' not found"; return 0; }
+  [ ! -f "$src" ] && { err "Backup '$name' not found (see 'ff backup list')"; return 1; }
   _safe_diff "$src" "$CONFIG_FILE"
 }
 
-# ── Quick stats ────────────────────────────────────────────────
+# Quick stats
 show_stats() {
   echo -e "${C_BORDER}╭────────────────────────────────────────────────────────╮${C_RST}"
   echo -e "${C_BORDER}│${C_RST}  ${C_ACC_B}${C_BOLD}System & Config Overview${C_RST}                              ${C_BORDER}│${C_RST}"
@@ -9861,10 +9930,10 @@ show_stats() {
   _print_config_summary
 }
 
-# ── Search config ──────────────────────────────────────────────
+# Search config
 search_config() {
   local term="${1:-}"
-  [ -z "$term" ] && { echo "Usage: fastfetch-config search <term>"; return 0; }
+  [ -z "$term" ] && { echo "Usage: ff search <term>"; return 0; }
   local found=0 exact_m="" fuzzy_m=""
   local -a mods_all=()
   while IFS= read -r mod; do
@@ -9937,7 +10006,7 @@ search_config() {
   fi
 }
 
-# ── Open config in $EDITOR with post-edit validation & auto-revert ─────────
+# Open config in $EDITOR with post-edit validation & auto-revert
 edit_config() {
   local ed="${VISUAL:-${EDITOR:-}}"
   if [ -z "$ed" ]; then
@@ -9971,7 +10040,7 @@ edit_config() {
   done
 }
 
-# ── Self-update ──────────────────────────────────────────────
+# Self-update
 self_update() {
   local mode="${1:-}" target="${2:-}"
   local URL_BASE="https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main"
@@ -9990,6 +10059,12 @@ self_update() {
     if ! head -n 1 "$tmp_inst" | grep -q '^#!'; then
       rm -f "$tmp_inst"
       err "Downloaded file does not look like a valid installer script."
+      return 1
+    fi
+    # A cut-off download would otherwise run up to wherever it stopped.
+    if ! bash -n "$tmp_inst" 2>/dev/null; then
+      rm -f "$tmp_inst"
+      err "The download is incomplete. Try again."
       return 1
     fi
     bash "$tmp_inst" -nodelete || rc=$?
@@ -10027,7 +10102,7 @@ self_update() {
 
   echo "Checking for updates..."
   local remote_version
-  remote_version=$(curl -sL --connect-timeout 5 --max-time 10 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]' || true)
+  remote_version=$(curl -fsSL --connect-timeout 5 --max-time 10 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]' || true)
   [ -z "$remote_version" ] && { echo "Failed to reach GitHub. Check your internet connection."; return 0; }
   echo "Current: $VERSION"
   echo "Remote:  $remote_version"
@@ -10073,14 +10148,14 @@ check_update_quiet() {
   fi
   # Refresh update cache asynchronously so `ff` never blocks on network latency
   (
-    rv=$(curl -sL --connect-timeout 2 --max-time 3 \
+    rv=$(curl -fsSL --connect-timeout 2 --max-time 3 \
       "https://raw.githubusercontent.com/AaronYTDev/fastfetch-config/main/autoupdate_latestversion" 2>/dev/null \
       | tr -d '[:space:]' || true)
     [ -n "$rv" ] && printf '%s\n' "$rv" > "$cache_file"
   ) >/dev/null 2>&1 &
 }
 
-# ── Logo preview / export / import ──────────────────────────
+# Logo preview / export / import
 preview_logo() {
   auto_logo_mode
   local t; t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
@@ -10304,7 +10379,7 @@ _ffpack_import() {
   local ts=""
   ts=$(date +%Y%m%d-%H%M%S)
   backup_config "pre-import-${ts}" >/dev/null 2>&1 || true
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
 
   _detect_term_caps 0 0
   local has_chafa=0
@@ -10514,7 +10589,7 @@ export_config() {
 
 import_config() {
   local raw="${1:-}"
-  [ -z "$raw" ] && { echo "Usage: fastfetch-config import <file.jsonc|file.ffpack|url>"; return 1; }
+  [ -z "$raw" ] && { echo "Usage: ff import <file.jsonc|file.ffpack|url>"; return 1; }
   if [[ "$raw" == http://* || "$raw" == https://* || "$raw" == *.ffpack || "$raw" == *.ffpack.tar.gz || "$raw" == *.tar.gz ]]; then
     _ffpack_import "$raw"
     return $?
@@ -10532,15 +10607,15 @@ import_config() {
     return 1
   fi
   backup_config "pre-import-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
   cp -f "$file" "$CONFIG_FILE"
   rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
   echo "Config imported from $file (backup saved)"
 }
 
-# ── Randomize logo + theme combo & Benchmark ────────────────
+# Randomize logo + theme combo & Benchmark
 shuffle_setup() {
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
   _SKIP_UNDO=1
   set_random_logo || { _SKIP_UNDO=0; return 1; }
   apply_color_theme random || true
@@ -10635,13 +10710,13 @@ PYMODPROF
   echo "Tip: Run 'ff bench --modules' to rank individual module latencies."
 }
 
-# ── Export Fetch Snapshot (SVG Terminal Card / ANSI / Markdown / Plain Text) ──
+# Export Fetch Snapshot (SVG Terminal Card / ANSI / Markdown / Plain Text)
 export_snapshot() {
   local fmt="${1:-svg}" out="${2:-}"
   case "$fmt" in
     svg|ansi|md|markdown|txt|text) ;;
     *)
-      echo "Usage: fastfetch-config snapshot <svg|ansi|md|txt> [output-file]"
+      echo "Usage: ff snapshot <svg|ansi|md|txt> [output-file]"
       return 1 ;;
   esac
   [ "$fmt" = "markdown" ] && fmt="md"
@@ -10810,12 +10885,12 @@ PYSVG
   esac
 }
 
-# ── Config Linter & 0-100 Health Score ─────────────────────────
+# ff lint
 lint_config() {
   local fix=0
   [ "${1:-}" = "--fix" ] || [ "${1:-}" = "-f" ] && fix=1
   local score=100 issues=0 fixed=0
-  echo -e "${C_CYAN_B}${C_BOLD}Fastfetch Config Linter${C_RST}  ${C_DIM}(${CONFIG_FILE})${C_RST}"
+  echo -e "${C_CYAN_B}${C_BOLD}Config check${C_RST}  ${C_DIM}(${CONFIG_FILE})${C_RST}"
   echo ""
 
   # 1. File existence & JSONC validity
@@ -10826,7 +10901,7 @@ lint_config() {
       ok "Created default config.jsonc"
       fixed=$((fixed + 1))
     else
-      echo "Health Score: 0/100"
+      echo "Score: 0/100"
       return 1
     fi
   fi
@@ -10848,7 +10923,7 @@ lint_config() {
     err "[FAIL] Invalid JSON/JSONC syntax (-40 pts)"
     score=$((score - 40))
     issues=$((issues + 1))
-    echo "Health Score: ${score}/100"
+    echo "Score: ${score}/100"
     return 1
   fi
 
@@ -10938,12 +11013,12 @@ print(json.dumps(cfg, indent=2))
   local scol="$C_GREEN_B"
   [ "$score" -lt 85 ] && scol="$C_YELLOW_B"
   [ "$score" -lt 60 ] && scol="$C_RED_B"
-  echo -e "Health Score: ${scol}${score}/100${C_RST}  (issues: ${issues}, auto-fixed: ${fixed})"
+  echo -e "Score: ${scol}${score}/100${C_RST}  (issues: ${issues}, auto-fixed: ${fixed})"
   [ "$issues" -gt 0 ] && [ "$fix" -eq 0 ] && echo "Run 'ff lint --fix' to repair automatically."
   return 0
 }
 
-# ── Media & Cache Disk Usage Manager ───────────────────────────
+# ff cache
 manage_cache() {
   local sub="${1:-status}"
   local yt_cache="$CONFIG_DIR/.yt_cache"
@@ -10987,12 +11062,12 @@ manage_cache() {
       clean_backups 30 >/dev/null 2>&1 || true
       ok "Pruned runtime caches, YouTube temp cache, and backups older than 30 days (logos, animations & config preserved)" ;;
     *)
-      echo "Usage: fastfetch-config cache <status|prune>"
+      echo "Usage: ff cache <status|prune>"
       return 1 ;;
   esac
 }
 
-# ── Shell Startup Integration Manager (Interactive-Safe, NixOS-Safe) ──
+# ff autostart
 manage_autostart() {
   local sub="${1:-status}"
   local sh_name="${SHELL##*/}" rc_file=""
@@ -11032,7 +11107,7 @@ manage_autostart() {
           $0 == s { skip=1; next }
           $0 == e { skip=0; next }
           !skip { print }
-        ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
+        ' "$rc_file" > "$tmp_rc" && _overwrite_file "$tmp_rc" "$rc_file"
       fi
       local ff_cmd="ff"
       {
@@ -11049,7 +11124,7 @@ manage_autostart() {
         fi
         echo "$mark_end"
       } >> "$rc_file"
-      ok "Enabled guarded interactive autostart ('$ff_cmd') in $rc_file" ;;
+      ok "ff now runs when you open a shell. Added to $rc_file" ;;
     off|disable|remove)
       if [ ! -f "$rc_file" ] || ! grep -qF "$mark_start" "$rc_file" 2>/dev/null; then
         info "Shell autostart is already off in $rc_file"
@@ -11063,15 +11138,15 @@ manage_autostart() {
         $0 == s { skip=1; next }
         $0 == e { skip=0; next }
         !skip { print }
-      ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
+      ' "$rc_file" > "$tmp_rc" && _overwrite_file "$tmp_rc" "$rc_file"
       ok "Removed autostart block from $rc_file" ;;
     *)
-      echo "Usage: fastfetch-config autostart <status|on|off>"
+      echo "Usage: ff autostart <status|on|off>"
       return 1 ;;
   esac
 }
 
-# ── Lightweight Zero-Flicker Watch Mode (ideal for tmux sidebars) ──
+# ff watch (handy in a tmux pane)
 run_watch_mode() {
   local sec="${1:-2}"
   if ! [[ "$sec" =~ ^[0-9]+([.][0-9]+)?$ ]]; then sec="2"; fi
@@ -11100,13 +11175,13 @@ run_watch_mode() {
   if [ -n "$prev_int" ]; then eval "$prev_int"; else trap - INT; fi
 }
 
-# ── Instant Spec Card (`ff card` / `ff flex`) ──────────────────
+# ff card
 show_spec_card() {
   command -v python3 &>/dev/null || { show_stats; return 0; }
   local cfg_raw=""
   cfg_raw=$(strip_jsonc "$CONFIG_FILE" 2>/dev/null || cat "$CONFIG_FILE" 2>/dev/null || echo "{}")
   FF_CARD_CFG="$cfg_raw" FF_CARD_ACC="$TUI_ACCENT_NAME" FF_CARD_VER="$VERSION" python3 - << 'PYCARD'
-import getpass, json, os, platform, shutil, socket, subprocess, sys, time
+import getpass, json, os, platform, socket, subprocess, time
 
 acc_map = {
     "cyan":     ((56, 189, 248), (125, 242, 255)),
@@ -11308,7 +11383,7 @@ print()
 PYCARD
 }
 
-# ── Crisp Big-Font Digital Clock (`ff clock [12h|24h] [--once]`) ──
+# ff clock
 run_clock_mode() {
   command -v python3 &>/dev/null || { date; return 0; }
   local mode24="1" once="0" arg=""
@@ -11460,7 +11535,7 @@ finally:
 PYCLOCK
 }
 
-# ── Instant Clipboard Copy (`ff copy [txt|md|ansi]`) ───────────
+# ff copy
 copy_snapshot() {
   local fmt="${1:-txt}"
   command -v fastfetch &>/dev/null || die "fastfetch is not installed"
@@ -11476,7 +11551,7 @@ copy_snapshot() {
     txt|text|plain|"")
       payload=$(printf '%s\n' "$raw" | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g') ;;
     *)
-      echo "Usage: fastfetch-config copy [txt|md|ansi]"
+      echo "Usage: ff copy [txt|md|ansi]"
       return 1 ;;
   esac
 
@@ -11509,7 +11584,7 @@ copy_snapshot() {
   return 1
 }
 
-# ── Interactive Undo Time-Machine Browser (`ff history`) ───────
+# ff history
 tui_history_browser() {
   mkdir -p "$HISTORY_DIR" "$REDO_DIR"
   shopt -s nullglob
@@ -11542,7 +11617,7 @@ tui_history_browser() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_ACC_B}${C_BOLD}Undo Time-Machine${C_RST}  ${C_DIM}(${n} snapshots)${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Undo History${C_RST}  ${C_DIM}(${n} snapshots)${C_RST}"
     _f_center "${C_DIM}Browse & restore any point in your config history${C_RST}"
     _f_blank
     _f_sep
@@ -11643,7 +11718,7 @@ tui_history_browser() {
   [ "$own_alt" -eq 0 ] && printf '\033[2J\033[H'
 }
 
-# ── Clean Dotfiles Export Helper ───────────────────────────────
+# ff dotfiles
 manage_dotfiles() {
   local sub="${1:-export}" dest="${2:-$HOME/dotfiles/fastfetch}"
   case "$sub" in
@@ -11684,12 +11759,12 @@ manage_dotfiles() {
       ok "Exported clean config.jsonc + ${copied} logo asset(s) + ${acopied} animation frame(s) -> $dest"
       echo "  Restore on any machine: cp -r \"$dest\"/* ~/.config/fastfetch/" ;;
     *)
-      echo "Usage: fastfetch-config dotfiles export [dir]"
+      echo "Usage: ff dotfiles export [dir]"
       return 1 ;;
   esac
 }
 
-# ── Interactive Logo FX, 3D Extrusion, Logo Arcade Games & Interactive Output Sandbox ──
+# Effects, games and ff interact. The drawing is all in src/py/fx_engine.py.
 _capture_ff_logo_ascii() {
   local t="" src="" resolved="" art=""
   IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t')
@@ -11799,7 +11874,7 @@ _ff_run_interactive_engine() {
   [ -x "$HOME/.local/bin/fastfetch-config" ] && self_bin="$HOME/.local/bin/fastfetch-config"
 
   python3 - "$category" "$mode" "$tmp_logo" "$tmp_info_raw" "$tmp_info_ansi" "$tmp_mods" "$CONFIG_FILE" "$self_bin" "$ACTIVE_FX_FILE" "$_init_cols" "$tmp_logo_ansi" "$_term_caps" << 'PYFXENGINE'
-import json, math, os, queue, random, re, select, signal, shutil, struct, subprocess, sys, termios, threading, time, tty, unicodedata
+import json, math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty, unicodedata
 
 category = sys.argv[1]
 mode = sys.argv[2].lower()
@@ -12361,7 +12436,7 @@ def prompt_inline_text(prompt_label, default_val=""):
                     buf.append(k)
     return None
 
-# ── MODE 1: INTERACTIVE GRABBER HAND (`ff fx hand` / `ff grab`) ──
+# ff fx hand
 def run_hand_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -12555,7 +12630,7 @@ def run_hand_fx():
         if dt < 0.025:
             time.sleep(0.025 - dt)
 
-# ── MODE 2: INTERACTIVE 3D EXTRUDED LOGO (`ff 3d` / `ff fx 3d`) ──
+# ff 3d
 def run_3d_fx():
     clear_mode_screen()
     pts_raw = []
@@ -12755,7 +12830,7 @@ def run_3d_fx():
     finally:
         persist_3d()
 
-# ── MODE 3: CHOMP / PAC-MAN EATING YOUR OUTPUT (`ff chomp` / `ff fx chomp`) ──
+# ff chomp
 def run_chomp_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -12860,7 +12935,7 @@ def run_chomp_fx():
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── MODE 4: LOGO LASER CANNON (`ff laser` / `ff fx laser`) ──
+# ff laser
 def run_laser_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -12975,7 +13050,7 @@ def run_laser_fx():
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── MODE 5: 2D RIGID-BODY / PARTICLE GRAVITY PHYSICS (`ff gravity` / `ff fx gravity`) ──
+# ff gravity
 def run_gravity_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -13159,7 +13234,7 @@ def run_gravity_fx():
         write_tty("".join(out))
         time.sleep(0.024)
 
-# ── MODE 5B: BLACK HOLE VORTEX (`ff vortex` / `ff fx vortex`) ──
+# ff vortex
 def run_vortex_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -13255,7 +13330,7 @@ def run_vortex_fx():
         write_tty("".join(out))
         time.sleep(0.025)
 
-# ── MODE 5C: LOGO FIREWORKS SHOW (`ff fireworks` / `ff fx fireworks`) ──
+# ff fireworks
 def run_fireworks_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -13338,7 +13413,7 @@ def run_fireworks_fx():
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── MODE 5D: LIVE SYSTEM TELEMETRY PULSE (`ff pulse` / `ff fx pulse`) ──
+# ff pulse
 def read_pulse_metrics(prev_stat):
     cpu_pct = 0.0
     cur_stat = prev_stat
@@ -13465,7 +13540,7 @@ def run_pulse_fx():
         finish_frame(out, body_h + extra_rows, rows, footer)
         time.sleep(0.05)
 
-# ── MODE 6: MULTI-SHADER ENGINE (MATRIX / RAINBOW / GLITCH / WAVE / FIRE) ──
+# ff matrix, rainbow, glitch, wave and fire
 def run_shader_fx(kind):
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -13606,7 +13681,7 @@ def run_shader_fx(kind):
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 1: PLAYABLE SNAKE INSIDE LOGO + UNBOUNDED OUTPUT-EATING MODE (`ff game snake`) ──
+# ff game snake
 def run_snake_game():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -13800,7 +13875,7 @@ def run_snake_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.062 if dx != 0 else 0.08)
 
-# ── GAME 2: LOGO BRICK-BREAKER / BREAKOUT (`ff game breakout`) ──
+# ff game breakout
 def run_breakout_game():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -13983,7 +14058,7 @@ def run_breakout_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 3: PLAYABLE TETRIS INSIDE THE LOGO AREA (`ff game tetris`) ──
+# ff game tetris
 def run_tetris_game():
     clear_mode_screen()
     W, H = 10, 18
@@ -14173,7 +14248,7 @@ def run_tetris_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 4: 3D RAYCASTER (DOOM / WOLF3D) INSIDE THE LOGO AREA (`ff game doom`) ──
+# ff game doom
 def run_doom_game():
     clear_mode_screen()
     world_map = [
@@ -14551,7 +14626,7 @@ def run_doom_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 5: FLAPPY LOGO (`ff game flappy`) & GAME 6: CONWAY'S LIFE (`ff game life`) ──
+# ff game flappy
 def run_flappy_game():
     clear_mode_screen()
     bw, bh = 36, 16
@@ -14717,7 +14792,7 @@ def run_life_game():
         write_tty("".join(out))
         time.sleep(0.055)
 
-# ── GAME 7: SPACE INVADERS INSIDE LOGO (`ff game invaders` / `ff invaders`) ──
+# ff game invaders
 def run_invaders_game():
     clear_mode_screen()
     bw, bh = 38, 17
@@ -14904,7 +14979,7 @@ def run_invaders_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.03)
 
-# ── GAME 8: NEON ARCADE PONG INSIDE LOGO (`ff game pong` / `ff pong`) ──
+# ff game pong
 def run_pong_game():
     clear_mode_screen()
     bw, bh = 38, 17
@@ -15027,7 +15102,7 @@ def run_pong_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 9: 2048 PUZZLE INSIDE LOGO (`ff game 2048` / `ff 2048`) ──
+# ff game 2048
 def run_2048_game():
     clear_mode_screen()
     board = [[0] * 4 for _ in range(4)]
@@ -15156,7 +15231,7 @@ def run_2048_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.03)
 
-# ── MODE 10: UNIFIED INTERACTIVE CANVAS & MULTI-FX STAGE (`ff interact` / `ff sandbox`) ──
+# ff interact
 _MOD_KEY_ALIASES = {
     "os": "os", "osname": "os", "distro": "os",
     "host": "host", "kernel": "kernel", "uptime": "uptime",
@@ -15224,7 +15299,7 @@ def run_interact_sandbox():
     overlays = ["none", "rainbow", "matrix", "glitch", "fire", "wave"]
     cur_active = read_active_fx()
     ov_idx = overlays.index(cur_active) if cur_active in overlays else 0
-    toast = "Unified Canvas: Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [a]Toggle ffFX [Tab]FX"
+    toast = "Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [a]Toggle ffFX [Tab]FX"
     drops = [random.randint(-15, 30) for _ in range(250)]
     glyphs = "0123456789ABCDEF@#$%&*+"
     sparks = []
@@ -15425,7 +15500,7 @@ def run_interact_sandbox():
             ov_tag = f"  \x1b[1;35m[Shader: {ov.upper()}]\x1b[0m" if ov != "none" else ""
             ff_cur = read_active_fx()
             ff_tag = f"  \x1b[1;32m[ff FX: {ff_cur.upper()}]\x1b[0m" if ff_cur != "none" else "  \x1b[2m[ff FX: OFF]\x1b[0m"
-            out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}{ff_tag}\x1b[K\r\n")
+            out.append(f" \x1b[1;36mEDIT ON SCREEN\x1b[0m{ov_tag}{ff_tag}\x1b[K\r\n")
             out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
 
         for r in range(max_h):
@@ -15653,7 +15728,7 @@ run_ff_fx() {
       echo "  chomp      Animated Pac-Man chomper charges out of the logo and eats your specs"
       echo "  fireworks  24-bit particle fireworks launching from your logo and illuminating specs"
       echo "  pulse      Live CPU/RAM/Load telemetry meters, sparkline & logo pulse monitor"
-      echo "  matrix     Matrix digital rain cascading & live-decoding your hardware specs"
+      echo "  matrix     digital rain that decodes your specs"
       echo "  rainbow    60fps 24-bit diagonal HSV prism rainbow wave (press [m] to cycle shaders)"
       echo "  glitch     Cyberpunk CRT scanline & RGB chromatic aberration glitching"
       echo "  fire       Rising thermal plasma fire shader"
@@ -15780,7 +15855,7 @@ run_ff_interact() {
   fi
 }
 
-# ── Doctor (with --fix auto-repair) ─────────────────────────
+# Doctor (with --fix auto-repair)
 _doctor_nix_install() {
   local pkgs=("$@")
   [ ${#pkgs[@]} -eq 0 ] && return 0
@@ -15966,7 +16041,7 @@ doctor() {
   [ "$issues" -eq 0 ] && echo "All good!" || echo "$issues issue(s) found"
 }
 
-# ── Install custom logos ──────────────────────────────────────
+# Install custom logos
 install_custom_logos() {
   mkdir -p "$LOGOS_DIR"
 
@@ -16086,12 +16161,12 @@ LOGO
   ok "Custom logos installed in $LOGOS_DIR"
 }
 
-# ── Shell completions ────────────────────────────────────────
+# Shell completions
 print_completions() {
   local shell="${1:-}"
   case "$shell" in
     bash)
-      cat <<'EOF'
+      sed "s/@COMMANDS@/$FF_COMMANDS/" <<'EOF'
 # ff completions for bash. Load it with:
 #   eval "$(ff completions bash)"
 # or install automatically with: ff completions install bash
@@ -16143,11 +16218,16 @@ _ff_complete() {
     undo)      COMPREPLY=( $(compgen -W "list 1 2 3 5" -- "$cur") ); return ;;
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
+    uninstall) COMPREPLY=( $(compgen -W "--purge --yes" -- "$cur") ); return ;;
+    rules)     COMPREPLY=( $(compgen -W "list add remove test apply on off" -- "$cur") ); return ;;
+    anim)      COMPREPLY=( $(compgen -W "list new add import show play render set off remove" -- "$cur") ); return ;;
+    alias)     COMPREPLY=( $(compgen -W "list set remove" -- "$cur") ); return ;;
+    log)       COMPREPLY=( $(compgen -W "list note clear" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
     fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks pulse sysmon matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
     game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card record anim rules log alias selftest flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui create gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "@COMMANDS@ --dry-run --start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -16156,13 +16236,13 @@ complete -F _ff_complete fastfetch-config
 EOF
       ;;
     zsh)
-      cat <<'EOF'
+      sed "s/@COMMANDS@/$FF_COMMANDS/" <<'EOF'
 #compdef ff fetch neofetch fastfetch-config
 # ff completions for zsh. Save it on your $fpath as _ff, or run:
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card record anim rules log alias selftest flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui create gallery help completions)
+  cmds=(@COMMANDS@ --dry-run --start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -16198,6 +16278,11 @@ _ff() {
     game|games|play|arcade) _values 'game' tui list doom snake breakout tetris invaders pong 2048 flappy life random ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
     update)    _values 'update' check testing --force ;;
+    uninstall) _values 'uninstall' --purge --yes ;;
+    rules)     _values 'rules' list add remove test apply on off ;;
+    anim)      _values 'anim' list new add import show play render set off remove ;;
+    alias)     _values 'alias' list set remove ;;
+    log)       _values 'log' list note clear ;;
     doctor|check) _values 'doctor' --fix ;;
   esac
 }
@@ -16215,6 +16300,8 @@ complete -c ff -n '__fish_use_subcommand' -a os -d 'Set the OS name'
 complete -c ff -n '__fish_use_subcommand' -a osname -d 'Set the OS name'
 complete -c ff -n '__fish_use_subcommand' -a youtube -d 'Set logo & OS name from a YouTube URL'
 complete -c ff -n '__fish_use_subcommand' -a yt -d 'Alias for youtube'
+complete -c ff -n '__fish_use_subcommand' -a uninstall -d 'Remove ff'
+complete -c ff -n '__fish_seen_subcommand_from uninstall' -a '--purge --yes'
 complete -c ff -n '__fish_use_subcommand' -a fetch -d 'One-shot fetch in a preset style'
 complete -c ff -n '__fish_use_subcommand' -a neofetch -d 'Neofetch layout, flags & config import'
 complete -c ff -n '__fish_use_subcommand' -a cpu -d 'Set or reset CPU output'
@@ -16226,7 +16313,7 @@ complete -c ff -n '__fish_use_subcommand' -a kernel -d 'Set or reset Kernel outp
 complete -c ff -n '__fish_use_subcommand' -a uptime -d 'Set or reset Uptime output'
 complete -c ff -n '__fish_use_subcommand' -a shell -d 'Set or reset Shell output'
 complete -c ff -n '__fish_use_subcommand' -a list-logos -d 'List built-in logos'
-complete -c ff -n '__fish_use_subcommand' -a color -d 'Logo colors, 18 themes & WCAG contrast audit'
+complete -c ff -n '__fish_use_subcommand' -a color -d 'Logo colors and themes'
 complete -c ff -n '__fish_use_subcommand' -a display -d 'Bars, frames, icons, key width, separator, colors'
 complete -c ff -n '__fish_use_subcommand' -a chafa -d 'chafa image mode'
 complete -c ff -n '__fish_use_subcommand' -a kitty -d 'Kitty image mode'
@@ -16237,12 +16324,12 @@ complete -c ff -n '__fish_use_subcommand' -a status -d 'Show current settings'
 complete -c ff -n '__fish_use_subcommand' -a stats -d 'Quick system info'
 complete -c ff -n '__fish_use_subcommand' -a lint -d 'Lint config with 0-100 health score & --fix'
 complete -c ff -n '__fish_use_subcommand' -a cache -d 'Inspect or prune cache & old backups'
-complete -c ff -n '__fish_use_subcommand' -a autostart -d 'Configure guarded interactive shell startup'
-complete -c ff -n '__fish_use_subcommand' -a watch -d 'Zero-flicker auto-refreshing fetch monitor'
+complete -c ff -n '__fish_use_subcommand' -a autostart -d 'Run ff when a shell opens'
+complete -c ff -n '__fish_use_subcommand' -a watch -d 'Run fastfetch every few seconds'
 complete -c ff -n '__fish_use_subcommand' -a snapshot -d 'Export SVG terminal card, ANSI, Markdown, or text'
 complete -c ff -n '__fish_use_subcommand' -a snap -d 'Alias for snapshot'
 complete -c ff -n '__fish_use_subcommand' -a dotfiles -d 'Export clean git/stow dotfiles folder'
-complete -c ff -n '__fish_use_subcommand' -a workspace -d 'Open Workspace, Profiles & Export Hub'
+complete -c ff -n '__fish_use_subcommand' -a workspace -d 'Profiles and export menu'
 complete -c ff -n '__fish_use_subcommand' -a get -d 'Read any dot-path value from config.jsonc'
 complete -c ff -n '__fish_use_subcommand' -a set -d 'Set any dot-path value in config.jsonc'
 complete -c ff -n '__fish_use_subcommand' -a clean -d 'Remove old backups'
@@ -16269,22 +16356,22 @@ complete -c ff -n '__fish_use_subcommand' -a version -d 'Show the version'
 complete -c ff -n '__fish_use_subcommand' -a update -d 'Check for updates'
 complete -c ff -n '__fish_use_subcommand' -a tui -d 'Open the interactive TUI'
 complete -c ff -n '__fish_use_subcommand' -a gallery -d 'Browse built-in & custom logos'
-complete -c ff -n '__fish_use_subcommand' -a fx -d 'Interactive FX studio or startup effect'
+complete -c ff -n '__fish_use_subcommand' -a fx -d 'Logo effects'
 complete -c ff -n '__fish_use_subcommand' -a toggle-fx -d 'Toggle interactive FX on normal ff'
-complete -c ff -n '__fish_use_subcommand' -a style -d 'Apply a curated one-command style recipe'
+complete -c ff -n '__fish_use_subcommand' -a style -d 'Theme, modules and frame in one go'
 complete -c ff -n '__fish_use_subcommand' -a recipe -d 'Alias for style'
-complete -c ff -n '__fish_use_subcommand' -a card -d 'Instant truecolor hardware spec card'
+complete -c ff -n '__fish_use_subcommand' -a card -d 'Hardware summary'
 complete -c ff -n '__fish_use_subcommand' -a flex -d 'Alias for card'
 complete -c ff -n '__fish_use_subcommand' -a clock -d 'Centered big-font digital clock screen'
 complete -c ff -n '__fish_use_subcommand' -a copy -d 'Copy fastfetch output to clipboard (OSC 52 fallback)'
-complete -c ff -n '__fish_use_subcommand' -a history -d 'Interactive Undo Time-Machine browser'
+complete -c ff -n '__fish_use_subcommand' -a history -d 'Browse old versions of the config'
 complete -c ff -n '__fish_use_subcommand' -a tui-theme -d 'Switch TUI accent theme (cyan/lavender/emerald/amber/rose/mono)'
 complete -c ff -n '__fish_use_subcommand' -a sync-theme -d 'Auto-extract contrast-checked palette from wallpaper/thumbnail'
-complete -c ff -n '__fish_use_subcommand' -a caps -d 'Inspect Terminal Capability & Auto-Fallback Matrix'
-complete -c ff -n '__fish_use_subcommand' -a interact -d 'Open Unified Interactive Canvas'
+complete -c ff -n '__fish_use_subcommand' -a caps -d 'What this terminal can display'
+complete -c ff -n '__fish_use_subcommand' -a interact -d 'Click on the output to edit it'
 complete -c ff -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c ff -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
-complete -c ff -n '__fish_use_subcommand' -l watch -d 'Zero-flicker auto-refreshing fetch monitor'
+complete -c ff -n '__fish_use_subcommand' -l watch -d 'Run fastfetch every few seconds'
 complete -c ff -n '__fish_use_subcommand' -l start -d 'Trim/start timestamp for video playback (sec or MM:SS)'
 complete -c ff -n '__fish_use_subcommand' -l duration -d 'Loop duration for video playback (seconds)'
 complete -c ff -n '__fish_use_subcommand' -l sync-theme -d 'Sync palette from wallpaper, terminal, or YouTube thumbnail'
@@ -16357,7 +16444,7 @@ EOF
           return 1 ;;
       esac ;;
     *)
-      echo "Usage: fastfetch-config completions <bash|zsh|fish|install [shell]>"
+      echo "Usage: ff completions <bash|zsh|fish|install [shell]>"
       echo "  bash     Print a bash completion script (eval it or source it)"
       echo "  zsh      Print a zsh completion script (save as _ff on your fpath)"
       echo "  fish     Print fish completions (source it or save to completions/)"
@@ -16366,134 +16453,282 @@ EOF
   esac
 }
 
-# ── Usage ────────────────────────────────────────────────────
-usage() {
-  cat <<EOF
-Usage: fastfetch-config <command> [args]
+# Command names, for tab completion, "did you mean" and `ff alias`.
+FF_COMMANDS="2048 accent alias anim arcade autostart backup bench breakout cache caps card chafa chomp clean clock color completions config-path copy create diag diff display doctor doom dotfiles edit export fetch fire fireworks flappy flex fx gallery game get gif glitch grab gravity help history image import info interact invaders kitty laser life lint list-logos log logo logo-only matrix menu module neofetch os osname osname-logo play player pong preset preview profile pulse rainbow random record redo reset restore rules sandbox search selftest set shuffle snake snap snapshot stats status studio style sync-theme sysmon tetris tui tui-theme undo uninstall update version video vortex watch wave workspace youtube yt 3d"
 
-Configuration, History & Direct Edit:
-  status                Show current settings and config overview
-  stats|info            Show quick system info and config summary
-  config-path           Show config file path
-  get <dot.path>        Read any dot-path from config.jsonc (e.g. ff get logo.width)
-  set <dot.path> <val>  Set any dot-path in config.jsonc (auto-typed JSON + undo safe)
-  undo [list|N]         Multi-step undo history (up to 20 steps; 'undo list' shows timeline)
-  redo                  Redo a previously undone config change
-  history [list]        Interactive Undo Time-Machine browser (preview, diff & restore)
-  edit                  Open config in \$EDITOR with post-edit validation & auto-revert
-  preview               Run fastfetch immediately with current config
-  reset [name]          Reset config or individual module to default
-  search <term>         Search modules and colors for a term
-  diff [backup]         Diff current config against a backup
+# Real names plus the spellings in main() that aren't worth completing.
+_is_command() {
+  case " $FF_COMMANDS animation animations aliases shortcut shortcuts journal changelog context contexts rec automate browse logos interactive benchmark diagnostics check 3dmaze beam blackhole brick bricks capabilities card-record celebrate clear-info configpath conway cyberpunk eat export-config flame fx-toggle hand holo import-config list logoonly ls monitor no-info noinfo pacman physics pingpong print-default-config prism raycaster ripple self-test shatter singularity smoke snatch spaceinvaders sparks spin term-caps tiles toggle-fx modules var variable recipe recipes effect effects games clip clipboard timeline profiles completion " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
 
-Instant Views, Diagnostics & Maintenance:
-  card|flex             Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)
-  anim <sub>            Animated ASCII logo studio (list/new/add/import/show/play/set/off)
-  record [out]          Save your fetch as an animated GIF or MP4 card
-  rules <sub>           Switch profile/theme/logo by host, terminal size, time or day
-  log [list|note|clear] Change journal: what changed, when, and from where
-  alias <sub>           Personal shortcuts, e.g. ff alias set night 'color theme nord'
-  selftest [--only x]   Non-interactive smoke test in a throwaway HOME
-  record [out.gif]      Save your fetch as an animated GIF or MP4 card (--fps/--seconds/--effect)
-  anim <sub>            Animated ASCII logo studio (list/new/add/import/show/play/set/off/remove)
-  clock [12h|24h]       Centered big-font digital clock + system mini-strip (--once supported)
-  copy [txt|md|ansi]    Copy fastfetch output straight to clipboard (native + OSC 52 SSH)
-  watch [sec]           Zero-flicker auto-refreshing terminal monitor (alias: --watch)
-  lint [--fix]          Config health score (0-100): syntax, paths, caps, dupes (--fix repairs)
-  bench [runs|--modules] Benchmark startup time or profile per-module ms latency (--modules)
-  caps                  Print detected Terminal Capability & Auto-Fallback Matrix
-  cache [status|prune]  Inspect disk usage or safely prune stale caches & old backups
-  doctor [--fix]        Check environment & binaries (pass --fix to auto-repair)
-  diag                  Show full diagnostics report
-  autostart <status|on|off>  Configure guarded interactive-shell startup hook
+# Closest command, shortcut or module to a typo, if there is one close enough.
+_suggest_command() {
+  local names=""
+  [ -f "$ALIAS_FILE" ] && names=$(sed -n '/^#/d; s/=.*//p' "$ALIAS_FILE")
+  printf '%s\n' $FF_COMMANDS $names cpu gpu memory disk kernel uptime host shell battery packages title colors \
+    | awk -v want="$1" '
+      function min(a, b) { return a < b ? a : b }
+      # Edit distance where swapping two neighbouring letters counts as one.
+      function dist(a, b,   i, j, m, n, d, cost) {
+        m = length(a); n = length(b)
+        for (i = 0; i <= m; i++) d[i, 0] = i
+        for (j = 0; j <= n; j++) d[0, j] = j
+        for (i = 1; i <= m; i++) for (j = 1; j <= n; j++) {
+          cost = substr(a, i, 1) != substr(b, j, 1)
+          d[i, j] = min(min(d[i-1, j] + 1, d[i, j-1] + 1), d[i-1, j-1] + cost)
+          if (i > 1 && j > 1 && substr(a, i, 1) == substr(b, j-1, 1) && substr(a, i-1, 1) == substr(b, j, 1))
+            d[i, j] = min(d[i, j], d[i-2, j-2] + 1)
+        }
+        return d[m, n]
+      }
+      BEGIN { want = tolower(want); best = length(want) < 5 ? 2 : 3 }
+      { k = dist(want, $0); if (k < best) { best = k; hit = $0 } }
+      END { print hit }'
+}
 
-Share, Export & Profiles:
-  snapshot <svg|ansi|md|txt> [out]  Render a truecolor SVG terminal card, ANSI, Markdown, or text
-  export [file.ffpack]  Export portable .ffpack bundle (config+logos+FX+YT) or raw .jsonc
-  import <file|url>     Import validated .ffpack bundle (auto-backup & cap fallback) or .jsonc
-  dotfiles export [dir] Export clean, git/stow-ready config + lightweight logos folder
-  profile <list|save|load|clone|rename|diff|export|delete> [args]  Manage named profiles
-  workspace             Open Workspace, Profiles & Export TUI Hub
+# ff help          the commands most people want
+# ff help all      everything
+# ff help <word>   only the lines about <word>
+show_help() {
+  local topic="${1:-}" hits=""
+  case "$topic" in
+    "")  usage_short; return 0 ;;
+    all) usage; return 0 ;;
+  esac
+  hits=$(usage | awk -v t="$topic" '
+    BEGIN { t = tolower(t) }
+    /^[^ ].*:$/ { section = $0; next }
+    /^ / && index(tolower($0), t) {
+      if (section != shown) { print (shown ? "\n" : "") section; shown = section }
+      print
+    }')
+  if [ -z "$hits" ]; then
+    err "Nothing in the help mentions '$topic'. 'ff help all' lists every command."
+    return 1
+  fi
+  printf '%s\n' "$hits"
+}
 
-Logo, Gradients & Colors:
-  logo [name|fit|random|auto|none]  Show/set logo, "fit", "random", "auto", or "none"
-  logo ascii <img|path> [w] [blocks|braille|ascii]  Convert image to portable terminal art
-  logo fetch <url|gh:user> [--ascii]  Download GitHub avatar or image URL into logos/
-  logo preset <compact|balanced|cinematic|banner>  Apply proportioned logo size & padding
-  logo install          Install bundled ASCII art logos
-  logo remove <name>    Delete a custom logo or saved YouTube video from logos/
-  logo preview          Show logo details
-  logo size <w>x<h>     Set exact image size in cells (e.g. 40x16; "size auto" resets)
-  logo width|height <n> Set one dimension (aspect ratio kept); "auto" resets
-  logo padding [t] [r] [l]  Set logo padding (or single right padding / "reset")
-  logo position <p>     Set logo position: left, top, or right
-  color <slot> <c>      Set logo color slot (1-9), e.g. ff color 1 blue
-  color theme <name|list|random>  Apply one of 18 themes (also syncs 3D FX accents)
-  color gradient <preset|c1> [c2] Apply 6-stop truecolor RGB gradient (cyber, aurora, ember, ...)
-  color audit [--fix] [--light|--dark]  WCAG 2.1 contrast ratio audit & auto-harmonizer
-  sync-theme [src]      Extract contrast-checked palette from wallpaper, terminal, or yt:<id>
-  color list|names|search|reset   Inspect, search with swatches, or reset logo colors
-  random|shuffle        Roll a random logo + color theme combo and preview it
-  list-logos            List available built-in and custom logos
-  gif|video <file|play> Set or play a GIF/WebP/video logo (up to 60fps in Kitty)
-  ff --audio|--once|--volume N|--speed X|--fps N|--static  Video playback flags
-  youtube|yt search [q] Interactive YouTube Search TUI (Instant Video, Audio & Loop)
-  youtube|yt <url>      Download YouTube video as logo & set OS name
-  kitty|chafa|image     Configure native Kitty or chafa image rendering
+usage_short() {
+  cat <<'EOF'
+Usage: ff [command]
 
-Style Recipes, Display & Quick Module Setters:
-  style|recipe <name|list>  One-command cohesive styles (minimal-mac, cyberpunk, nordic, ...)
-  tui-theme <name|cycle> Switch TUI accent palette (cyan, lavender, emerald, amber, rose, mono)
-  <module> "<text>"     Quick-set any module output! e.g. ff cpu "Core X", ff gpu "RTX"
-  <module> auto|off|on  Reset a module to real detection, hide/remove it, or enable it
-  logo-only|player      Remove all info modules so only your logo or video shows
-  display [tui|show]    Open Display & Recipes TUI or show current settings
-  display bars <on|blocks|line|pill|dots|width N|off>  Configure usage percentage bars
-  display frame <rounded|sharp|double|minimal|none>    Apply clean box borders around info
-  display keywidth <4-40|auto>    Align module keys to a fixed column width
-  display icons <nerd|icon-only|ascii|none>  Switch Nerd Font / ASCII / plain key style
-  display separator <s> Set key-value separator string (e.g. " -> " or "reset")
-  display color <k> [t] Set key color (and optional separate title color, or "reset")
-  display compact <on|off>     Toggle compact spacing
-  display responsive <on|off>  Auto-adapt logo position/visibility on narrow terminals
-  os|osname [name|random|auto|off|on] Show/set OS name, roll random, reset auto, or hide
-  osname-logo <n> [l]   Set OS name and logo (one arg sets both)
+With no command, ff just runs fastfetch. Options are passed on to it.
 
-Modules & Presets:
-  module list|add|remove|clear|toggle|move|set|eset|show|reset
-  module custom <label> <text>    Add a static custom label/note module
-  module cmd <label> "<command>"  Add a dynamic shell command module
-  preset <name>         default, minimal, dev, laptop, compact-nerd, pfetch, neofetch,
-                        hardware, server, full, logo-only
+  ff tui                    menu for everything below
+  ff logo arch              built-in logo, or a path to an image, GIF or video
+  ff gallery                browse the logos
+  ff color theme nord       recolor the logo
+  ff preset minimal         swap the list of modules
+  ff cpu "potato"           fake any line (ff cpu auto brings the real one back)
+  ff os "TempleOS"          change the OS line
+  ff undo                   take back the last change
+  ff backup                 save the config; ff restore <name> loads it
+  ff doctor                 check that everything needed is installed
+  ff update                 get the latest version
 
-FX, Arcade, Fetch 3D & Neofetch:
-  fx|effect [tui|name|toggle|set|off]  3D shaders, physics FX & startup FX toggle
-  game|play|arcade [n]  Playable logo arcade games (doom, snake, tetris, breakout, ...)
-  interact|sandbox      Unified Interactive Canvas & Multi-FX Stage
-  fetch tui|gallery     Fetch 3D Config TUI & Spinning 3D Logo Gallery
-  neofetch tui|gallery|import  Neofetch Config TUI, Gallery & Fastfetch Importer
-
-Other:
-  backup [name|list|remove <n>]  Create, list, or remove config backups (alias: --backup)
-  clean [days]          Remove backups older than N days (default: 30)
-  restore <name|list>   Restore a backup or list backups (alias: --restore)
-  --dry-run             Preview config changes without writing to disk
-  update [check|testing|--force]  Check for / install stable or testing updates
-  gallery|browse        Browse built-in & custom logos
-  tui|interactive|menu  Open interactive TUI menu
-  completions <shell|install>  Print or install bash, zsh, or fish completions
-  version|help          Show version or this help (--version, -V, --help, -h)
+  ff help all               every command
+  ff help <word>            only what mentions <word>, e.g. ff help logo
 EOF
 }
 
-# ── TUI Helpers (Flicker-Free Buffered Frames + Arrow Keys) ─
+usage() {
+  cat <<'EOF'
+Usage: ff <command> [args]
+
+Config:
+  status                Current settings
+  stats|info            System info plus current settings
+  config-path           Where the config file is
+  get <path>            Read a value, e.g. ff get logo.width
+  set <path> <value>    Write a value, e.g. ff set logo.width 40
+  edit                  Open the config in $EDITOR, and put it back if you break it
+  search <word>         Find modules and colors
+  reset [module]        Reset everything, or one module
+  --dry-run <command>   Show what a command would change without changing it
+
+Undo and backups:
+  undo [N|list]         Take back the last change, or the last N (20 are kept)
+  redo                  Put it back
+  history               Browse old versions and restore one
+  backup [name]         Save the config (also: backup list, backup remove <name>)
+  restore <name>        Load a backup
+  diff [backup]         Compare the config with a backup
+  clean [days]          Delete backups older than this many days (default 30)
+  log [list N|note|clear]  List of what changed and when
+
+Logo:
+  logo <name|file|url>  Set the logo ('auto', 'none' and 'random' work too)
+  logo fit              Fit the logo to this terminal
+  logo size <w>x<h>     Exact size in cells ('auto' resets; also logo width, logo height)
+  logo padding [t] [r] [l]  Space around the logo
+  logo position <p>     left, top or right
+  logo preset <p>       compact, balanced, cinematic or banner
+  logo ascii <image> [w] [blocks|braille|ascii]  Turn an image into text
+  logo fetch <url|gh:user>  Download an image or a GitHub avatar
+  logo remove <name>    Delete one of your logos
+  logo install          Install the bundled ASCII logos again
+  list-logos            List the logos
+  gallery               Browse them
+  random|shuffle        Random logo and theme
+
+Images, video and sound:
+  gif|video <file>      Use a GIF or video as the logo
+  gif play              Play it now
+  --audio --once --static --volume N --speed X --fps N  Options for a video logo
+  youtube <url>         Download a video and use it as the logo
+  youtube search [q]    Search YouTube
+  kitty|chafa <on|off>  Choose how images are drawn
+
+Colors:
+  color <1-9> <color>   Recolor one part of the logo
+  color theme <name>    Apply a theme ('list' shows all 18)
+  color gradient <a> [b]  Blend between two colors, or use a preset ('list')
+  color audit [--fix]   Find colors that are hard to read
+  color list|names|search|reset  Look at the colors, or clear them
+  sync-theme [src]      Take colors from the wallpaper, terminal or yt:<id>
+
+Modules:
+  <module> "<text>"     Replace a line, e.g. ff cpu "potato"
+  <module> auto|off|on  Real value, hide, show
+  os [name|random|auto|off]  Change the OS line
+  osname-logo <n> [l]   Set the OS name and logo together
+  module list|add|remove|move|toggle|show|set|reset  Edit the list
+  module custom <label> <text>  Add a line with your own text
+  module cmd <label> "<command>"  Add a line with the output of a command
+  preset <name>         default, minimal, dev, laptop, compact-nerd, pfetch,
+                        neofetch, hardware, server, full or logo-only
+  logo-only             Hide every module
+
+Display:
+  style <name|list>     Theme, modules and frame in one go
+  display separator <s>  What goes between key and value ('reset' for the default)
+  display color <k> [t]  Color of the keys, and of the title
+  display bars <on|blocks|line|pill|dots|width N|off>  Usage bars
+  display frame <rounded|sharp|double|minimal|none>  Box around the info
+  display icons <nerd|icon-only|ascii|none>  Icons next to the keys
+  display keywidth <4-40|auto>  Line the values up in a column
+  display compact|responsive <on|off>  Tighter spacing, or adapt to narrow windows
+  tui-theme <name>      Color of the menus: cyan, lavender, emerald, amber, rose, mono
+
+Your own stuff:
+  anim <sub>            Animated ASCII logos (see ff anim help)
+  record [out.gif]      Save your fetch as a GIF or MP4 (--fps, --seconds, --effect)
+  rules <sub>           Switch setup by host, time, window size... (see ff rules help)
+  alias set <name> <command>  Make a shortcut (also: alias list, alias remove)
+  profile <save|load|list|clone|rename|diff|export|delete>  Named configs
+  autostart <on|off>    Run ff when a shell opens
+
+Sharing:
+  snapshot <svg|ansi|md|txt> [out]  Save the output to a file
+  copy [txt|md|ansi]    Copy the output
+  export [file]         Save config, logos and animations as one .ffpack file
+  import <file|url>     Load a .ffpack or .jsonc
+  dotfiles export [dir]  Plain folder for git or stow
+
+Other views:
+  card                  Hardware summary
+  clock [12h|24h]       Big clock
+  watch [sec]           Run fastfetch again every few seconds
+  tui|menu              Main menu
+  create|workspace      Menus for animations and rules, and for profiles and export
+
+Effects and games:
+  fx [name|tui|set <name>|off]  Logo effects; 'set' runs one on every ff
+  grab 3d chomp laser gravity vortex fireworks pulse
+  matrix glitch wave rainbow fire  Run an effect directly
+  game [name]           Games that run inside the logo
+  doom snake tetris breakout invaders pong 2048 flappy life  Start one directly
+  interact              Click on the output to edit it
+
+Other fetch tools:
+  fetch tui|gallery     Settings for areofyl/fetch
+  neofetch tui|gallery  Settings for neofetch
+  neofetch import       Turn a neofetch config into a fastfetch one
+
+Upkeep:
+  doctor [--fix]        Check what's installed, and repair the config
+  lint [--fix]          Check the config for mistakes
+  bench [runs|--modules]  Time fastfetch, or each module
+  caps                  What this terminal can display
+  cache [status|prune]  Disk use, and cleaning it up
+  diag                  Details for bug reports
+  selftest [--only x]   Test ff in a temporary folder
+  completions install   Tab completion for bash, zsh or fish
+  update [check|testing|--force]  Update
+  uninstall [--purge]   Remove ff (--purge deletes your config too)
+  version               Show the version
+EOF
+}
+uninstall_ff() {
+  local purge=0 yes=0 arg="" f="" ans="" bin_dir=""
+  for arg in "$@"; do
+    case "$arg" in
+      --purge) purge=1 ;;
+      -y|--yes) yes=1 ;;
+      *)
+        echo "Usage: ff uninstall [--purge] [--yes]"
+        echo "  --purge  Also delete $CONFIG_DIR (config, logos, backups, profiles)"
+        echo "  --yes    Don't ask first"
+        case "$arg" in -h|--help|help) return 0 ;; esac
+        return 1 ;;
+    esac
+  done
+
+  bin_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  local -a files=()
+  # The wrappers are only ours if they mention us: fetch and neofetch could be
+  # the real programs.
+  for f in ff fetch neofetch; do
+    if [ -f "$bin_dir/$f" ] && grep -q 'fastfetch-config' "$bin_dir/$f" 2>/dev/null; then
+      files+=("$bin_dir/$f")
+    fi
+  done
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}"
+  for f in "$data"/bash-completion/completions/{ff,fetch,neofetch,fastfetch-config} \
+           "$data/zsh/site-functions/_ff" \
+           "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/ff.fish"; do
+    if [ -f "$f" ] && grep -q '^# ff completions for' "$f" 2>/dev/null; then
+      files+=("$f")
+    fi
+  done
+  files+=("$bin_dir/fastfetch-config")
+
+  echo "This removes:"
+  printf '  %s\n' "${files[@]}"
+  if [ "$purge" -eq 1 ]; then
+    echo "  $CONFIG_DIR (config, logos, backups, profiles)"
+  else
+    echo "Your config stays in $CONFIG_DIR."
+  fi
+  if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+    echo "[dry-run] Nothing was removed."
+    return 0
+  fi
+  if [ "$yes" -eq 0 ]; then
+    printf 'Go ahead? (y/N): '
+    { read -r ans </dev/tty; } 2>/dev/null || { echo; err "No terminal to ask on. Use --yes."; return 1; }
+    case "$ans" in y|Y|yes) ;; *) echo "Canceled"; return 0 ;; esac
+  fi
+
+  manage_autostart off >/dev/null 2>&1 || true
+  rm -f "${files[@]}"
+  [ "$purge" -eq 1 ] && rm -rf "$CONFIG_DIR"
+  ok "Uninstalled."
+  echo "~/.local/bin is still on your PATH, since other programs use it too."
+  echo "To undo that, delete the line under '# Added by fastfetch-config installer' in your shell rc."
+}
+
 _tui_pause() {
   _cursor_show
   echo -n "Press enter..."
   read -r _ </dev/tty 2>/dev/null || true
 }
 
-# ── TUI Unified 3-Tab Module, Catalog & Preset Studio ─────────
+# Module menu
 tui_module_studio() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -16592,7 +16827,7 @@ tui_module_studio() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}Module, Catalog & Layout Studio${C_RST}   ${C_DIM}(${active_total} active)${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Modules${C_RST}   ${C_DIM}(${active_total} active)${C_RST}"
     _f_blank
     _f_sep
     local tab_row="$_FRAME_ROW"
@@ -16687,16 +16922,16 @@ tui_module_studio() {
     else
       local -a p_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "0")
       local -a p_lbls=(
-        "Default       (18 balanced modules)"
-        "Minimal       (11 core essentials)"
+        "Default       (18 modules)"
+        "Minimal       (11 modules)"
         "Dev           (editor, shell, terminal, CPU/GPU/RAM)"
         "Laptop        (battery, power, brightness, Wi-Fi/BT)"
-        "Compact Nerd  (crisp Nerd Font icons & tight alignment)"
+        "Compact Nerd  (Nerd Font icons, tight spacing)"
         "Pfetch        (ultra-compact 6 lines)"
         "Neofetch      (classic neofetch layout)"
         "Hardware      (CPU, GPU, Vulkan, disks, power)"
         "Server        (IP, loadavg, procs, users)"
-        "Full          (45+ comprehensive modules)"
+        "Full          (45+ modules)"
         "Logo-Only     (0 modules - media player mode)"
         "Back to Main Menu"
       )
@@ -16834,8 +17069,7 @@ tui_module_studio() {
           local new_m=""
           read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Module name to add (e.g. os, title, cpu, colors, battery): ")" new_m </dev/tty
           if [ -n "$new_m" ]; then
-            add_module "$new_m" >/dev/null 2>&1 || true
-            toast="Added: ${new_m}"
+            add_module "$new_m" >/dev/null 2>&1 && toast="Added: ${new_m}" || toast="Unknown module: ${new_m}"
             dirty=1
           fi
           printf '\033[2J\033[H' ;;
@@ -16947,7 +17181,7 @@ tui_module_studio() {
   done
 }
 
-# ── TUI Workspace, Profiles, .ffpack, Snapshot & Shell Hub ───
+# Workspace menu
 tui_workspace_hub() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -17040,7 +17274,7 @@ tui_workspace_hub() {
       _f_menu_item 4 "$sel" "5" "Export Clean Dotfiles"   "strip local caches to a dir"      "$C_YELLOW_B"
       _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     else
-      _f_menu_item 0 "$sel" "1" "Shell Autostart: On"     "guarded interactive ff on login"  "$C_GREEN_B"
+      _f_menu_item 0 "$sel" "1" "Shell Autostart: On"     "runs ff in new shells"  "$C_GREEN_B"
       _f_menu_item 1 "$sel" "2" "Shell Autostart: Off"    "remove startup block cleanly"     "$C_YELLOW_B"
       _f_menu_item 2 "$sel" "3" "Copy Output (Clipboard)" "plain/md via wl-copy/xclip/OSC52" "$C_CYAN_B"
       _f_blank
@@ -17206,7 +17440,7 @@ tui_workspace_hub() {
   done
 }
 
-# ── TUI Unified System, Health, Profiler & Recovery Hub ───────
+# System menu
 tui_system_hub() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -17256,7 +17490,7 @@ tui_system_hub() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}System, Health & Recovery Hub${C_RST}   ${C_DIM}${VERSION}${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}System${C_RST}   ${C_DIM}${VERSION}${C_RST}"
     _f_center "${C_DIM}logo: ${C_WHITE}${st_logo}${C_DIM} (${st_img})  |  mods: ${st_mcnt}  |  undo: ${st_undo}  redo: ${st_redo}${C_RST}"
     _f_blank
     _f_sep
@@ -17313,7 +17547,7 @@ tui_system_hub() {
     else
       _f_menu_item 0 "$sel" "1" "Undo Previous Step"      "${st_undo} step(s) in history"    "$C_CYAN_B"
       _f_menu_item 1 "$sel" "2" "Redo Next Step"          "${st_redo} step(s) available"     "$C_GREEN_B"
-      _f_menu_item 2 "$sel" "3" "Undo Time-Machine"       "browse, diff & restore snapshots" "$C_YELLOW_B"
+      _f_menu_item 2 "$sel" "3" "Undo History"       "browse, diff & restore snapshots" "$C_YELLOW_B"
       _f_blank
       _f_menu_item 3 "$sel" "4" "Reset Single Module"     "restore one module to auto"       "$C_YELLOW_B"
       _f_menu_item 4 "$sel" "5" "Reset Default Modules"   "restore 18 default modules"       "$C_YELLOW_B"
@@ -17399,7 +17633,7 @@ tui_system_hub() {
           if [ "$b_total" -gt 0 ]; then
             _cursor_show; printf '\033[2J\033[H'
             local bn="${b_files[$sel]##*/}"; bn="${bn%.jsonc}"
-            diff_config "$bn"; echo ""; _tui_pause; printf '\033[2J\033[H'
+            diff_config "$bn" || true; echo ""; _tui_pause; printf '\033[2J\033[H'
           fi ;;
         x|X|DELETE|BACKSPACE)
           if [ "$b_total" -gt 0 ]; then
@@ -17436,7 +17670,7 @@ tui_system_hub() {
   done
 }
 
-# ── TUI Interactive Display, Bars & OS Header Studio ─────────
+# Display menu
 tui_display() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -17525,7 +17759,7 @@ tui_display() {
       _f_menu_item 5 "$sel" "6" "Logo-Only Mode"          "hide all info rows"              "$C_MAGENTA_B"
       _f_menu_item 6 "$sel" "0" "Back to Main Menu"       ""                                "$C_RED_B"
     else
-      _f_gpad "${C_DIM}One-click curated look (theme + preset + frame + bars, 1 undo step)${C_RST}"
+      _f_gpad "${C_DIM}Theme, preset, frame and bars together (1 undo step)${C_RST}"
       _f_blank
       local ri=0
       for ((ri=0; ri<${#recipes[@]}; ri++)); do
@@ -17690,7 +17924,7 @@ tui_display() {
   done
 }
 
-# ── TUI Unified Logo, Media & Renderer Hub ──────────────────
+# Logo menu
 tui_logo() {
   local sel=0 count=11 dirty=1 toast=""
   local ltype="auto" lsrc="auto" lpos="left" cur_img="disabled" cap_proto="ansi"
@@ -17711,7 +17945,7 @@ tui_logo() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_ACC_B}${C_BOLD}Logo, ASCII & Remote Fetch Hub${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Logo${C_RST}"
     _f_center "${C_DIM}logo: ${C_WHITE}${ldisp}${C_DIM} (${ltype}, ${lpos})  ·  caps: ${C_ACC}${cap_proto}${C_RST}"
     _f_blank
     _f_sep
@@ -17855,7 +18089,7 @@ tui_logo() {
   done
 }
 
-# ── TUI Unified Color & Theme Studio (18 Themes + Sync + WCAG Audit) ────
+# Color menu
 tui_colors() {
   local -a themes=() swatches=() pre_sw=() pre_pad=()
   local _tn="" _tc="" _c="" _sw="" _pad=""
@@ -17909,7 +18143,7 @@ tui_colors() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}Color & Theme Studio${C_RST}   ${C_DIM}(${count} themes, $((sel + 1))/${count})${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Colors & Themes${C_RST}   ${C_DIM}(${count} themes, $((sel + 1))/${count})${C_RST}"
     _f_center "${C_DIM}Slots:${C_RST} ${cur_slots}  ${C_DIM}Keys:${C_RST} ${C_CYAN}${cur_dcol}${C_RST}"
     _f_blank
     _f_sep
@@ -17988,7 +18222,7 @@ tui_colors() {
         _cursor_show
         local dc=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display key/title color (name, hex, or 'reset'): ")" dc </dev/tty
-        [ -n "$dc" ] && { manage_display color "$dc" >/dev/null 2>&1 || true; toast="Key/title color -> ${dc}"; dirty=1; }
+        [ -n "$dc" ] && { manage_display color "$dc" >/dev/null 2>&1 && toast="Key/title color -> ${dc}" || toast="Unknown color: ${dc}"; dirty=1; }
         printf '\033[2J\033[H' ;;
       s|S|1|2|3|4|5|6|7|8|9)
         _cursor_show
@@ -17997,7 +18231,7 @@ tui_colors() {
         else read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color slot (1-9): ")" slot </dev/tty; fi
         if [ -n "$slot" ] && [ "$slot" != "q" ]; then
           read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color for slot ${slot} (name, hex, or ANSI): ")" color </dev/tty
-          [ -n "$color" ] && { set_color "$slot" "$color" >/dev/null 2>&1 || true; toast="Slot ${slot} -> ${color}"; dirty=1; }
+          [ -n "$color" ] && { set_color "$slot" "$color" >/dev/null 2>&1 && toast="Slot ${slot} -> ${color}" || toast="Can't use '${color}' for slot ${slot}"; dirty=1; }
         fi
         printf '\033[2J\033[H' ;;
       "/")
@@ -18018,7 +18252,7 @@ tui_colors() {
   done
 }
 
-# ── TUI Interactive Live Preview Sandbox ────────────────────
+# Live preview
 tui_live_preview() {
   local -a preview_themes=()
   local _tn=""
@@ -18151,7 +18385,7 @@ tui_live_preview() {
   done
 }
 
-# ── Quick Tools Submenu (Spec Card, Clock, Clipboard, Watch) ──
+# Quick tools menu
 tui_quick_tools() {
   local sel=0 count=6 toast=""
   printf '\033[2J\033[H'
@@ -18160,16 +18394,15 @@ tui_quick_tools() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_ACC_B}${C_BOLD}Spec Card, Clock & Instant Tools${C_RST}"
-    _f_center "${C_DIM}Zero-bloat native terminal utilities${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Quick Tools${C_RST}"
     _f_blank
     _f_sep
     _f_blank
-    _f_menu_item 0 "$sel" "1" "Instant Spec Card"       "live CPU/RAM/Disk bars + palette" "$C_ACC_B"
+    _f_menu_item 0 "$sel" "1" "Spec Card"       "live CPU/RAM/Disk bars + palette" "$C_ACC_B"
     _f_menu_item 1 "$sel" "2" "Big-Font Digital Clock"  "clean centered clock + sys strip" "$C_MAGENTA_B"
     _f_menu_item 2 "$sel" "3" "Copy Snapshot (Plain)"   "clipboard via wl-copy/xclip/OSC52" "$C_GREEN_B"
     _f_menu_item 3 "$sel" "4" "Copy Snapshot (Markdown)" "fenced code block for GitHub/chat" "$C_GREEN_B"
-    _f_menu_item 4 "$sel" "5" "Watch Mode (2s Sidebar)" "zero-flicker auto-refresh view"   "$C_YELLOW_B"
+    _f_menu_item 4 "$sel" "5" "Watch Mode (2s Sidebar)" "refreshes every 2 seconds"   "$C_YELLOW_B"
     _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     _f_blank
     _f_bot
@@ -18213,7 +18446,7 @@ tui_quick_tools() {
   done
 }
 
-# ── TUI Fetch (3D Spinning) & Neofetch Hub (`N` in main TUI) ─
+# fetch and neofetch menu
 tui_other_fetchers() {
   local sel=0 count=6 toast=""
   local has_fetch="" has_nf=""
@@ -18284,7 +18517,7 @@ tui_other_fetchers() {
   done
 }
 
-# ── TUI Tabbed Arcade, 3D & Interactive FX Studio (`G` in main TUI) ─
+# Effects and games menu
 tui_fx_studio() {
   local tab="${1:-1}" sel=0 toast="" own_alt=0
   if [ "$_ALT_ACTIVE" -eq 0 ]; then
@@ -18312,7 +18545,7 @@ tui_fx_studio() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_MAGENTA_B}${C_BOLD}Interactive FX & Arcade Studio${C_RST}"
+    _f_center "${C_MAGENTA_B}${C_BOLD}Effects & Games${C_RST}"
     if [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ]; then
       _f_center "${C_DIM}FX on 'ff': ${C_GREEN_B}ON (${cur_fx})${C_DIM}   ·   [t] Toggle   [Tab] Switch Tab${C_RST}"
     else
@@ -18536,15 +18769,15 @@ _tui_command_palette() {
     $'P_AUDIT\tWCAG Contrast Audit | audit contrast accessibility readability colors fix\tWCAG Contrast Audit\tcontrast ratio audit auto-fix'
     $'P_SYNC_THEME\tAuto-Sync Theme Palette | sync-theme wallpaper thumbnail contrast colors\tAuto-Sync Theme Palette\twallpaper thumbnail palette'
     $'4\tDisplay, Recipes & Header | display style recipe minimal-mac cyberpunk nordic retro-crt bars frame responsive\tDisplay & Recipes\t7 style recipes bars frames'
-    $'P_RECIPES\tCurated Style Recipes | style recipe minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass\tCurated Style Recipes\tone-click cohesive looks'
+    $'P_RECIPES\tStyles | style recipe minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass\tStyles\ttheme modules frame together'
     $'5\tYouTube Media | youtube yt search video audio download stream\tYouTube Media\tyoutube search video audio'
-    $'6\tFX & Arcade Studio | fx studio hand 3d laser chomp gravity pulse game doom snake\tFX & Arcade Studio\t3d fx shaders arcade games'
+    $'6\tEffects & Games | fx studio hand 3d laser chomp gravity pulse game doom snake\tEffects & Games\t3d fx shaders arcade games'
     $'P_ARCADE\tPlay Logo Arcade Games | game doom snake tetris breakout invaders pong 2048 flappy life\tPlay Logo Arcade Games\tdoom snake tetris pong 2048'
     $'P_PULSE\tPulse System Monitor FX | fx pulse sysmon monitor cpu ram load sparkline\tPulse System Monitor\tpulse telemetry sparkline'
     $'P_3D\t3D Extruded Spinning Logo | fx 3d spin holo shader depth zoom\t3D Extruded Spinning Logo\t3d extruded logo spin'
-    $'i\tUnified Interactive Canvas | interact sandbox edit output\tUnified Interactive Canvas\tinteract sandbox'
+    $'i\tEdit on Screen | interact sandbox edit output\tEdit on Screen\tinteract sandbox'
     $'7\tSpec Card, Clock & Tools | card flex clock copy clipboard watch\tSpec Card & Clock\tinstant card big clock copy'
-    $'P_CARD\tInstant Spec Card | card flex cpu ram disk battery top procs palette\tInstant Spec Card\trounded hardware card'
+    $'P_CARD\tSpec Card | card flex cpu ram disk battery top procs palette\tSpec Card\trounded hardware card'
     $'P_CLOCK\tBig-Font Digital Clock | clock time date 12h 24h\tBig-Font Digital Clock\tcentered digital clock'
     $'P_COPY\tCopy Snapshot to Clipboard | copy clip clipboard txt md osc52\tCopy to Clipboard\twl-copy xclip pbcopy osc52'
     $'8\tWorkspace, Profiles & Export | workspace profile clone rename diff ffpack svg dotfiles\tWorkspace & Export\tprofiles ffpack svg autostart'
@@ -18553,13 +18786,13 @@ _tui_command_palette() {
     $'P_FFPACK\tExport Portable .ffpack Bundle | export ffpack bundle archive share\tExport .ffpack Bundle\tportable bundle archive'
     $'P_DOTFILES\tExport Clean Dotfiles Folder | dotfiles export stow git repo\tExport Clean Dotfiles\tclean git stow export'
     $'P_AUTOSTART\tShell Autostart Manager | autostart bashrc zshrc fish startup login\tShell Autostart Manager\tbashrc zshrc fish startup'
-    $'P_WATCH\tWatch Mode Sidebar | watch monitor loop refresh interval\tWatch Mode Sidebar\tzero-flicker watch loop'
-    $'9\tSystem, Linter & History | system lint profiler bench cache backups undo redo history doctor\tSystem & History\tlint profiler time-machine'
-    $'P_HISTORY\tUndo Time-Machine | history timeline undo snapshots restore diff\tUndo Time-Machine\tbrowse diff restore history'
-    $'P_LINT\tConfig Linter & Health Score | lint check validate score fix broken\tConfig Linter (0-100)\tcheck syntax paths caps fix'
+    $'P_WATCH\tWatch Mode Sidebar | watch monitor loop refresh interval\tWatch Mode Sidebar\trefresh every 2s'
+    $'9\tSystem, Linter & History | system lint profiler bench cache backups undo redo history doctor\tSystem & History\tlint profiler history'
+    $'P_HISTORY\tUndo History | history timeline undo snapshots restore diff\tUndo History\tbrowse diff restore history'
+    $'P_LINT\tConfig Check | lint check validate score fix broken\tConfig Linter (0-100)\tcheck syntax paths caps fix'
     $'P_PROF\tModule Latency Profiler | bench benchmark modules speed slow ms profile\tModule Latency Profiler\tper-module ms benchmark'
     $'P_CACHE\tCache & Storage Manager | cache disk usage prune clean temp backups\tCache & Storage Manager\tdisk usage safe prune'
-    $'P_CAPS\tTerminal Capability Matrix | caps kitty sixel iterm truecolor ssh fallback\tTerminal Capabilities\tkitty sixel truecolor ssh'
+    $'P_CAPS\tTerminal Capabilities | caps kitty sixel iterm truecolor ssh fallback\tTerminal Capabilities\tkitty sixel truecolor ssh'
     $'b\tBackups & Cache | backup restore reset config cache\tBackups & Cache\tbackup restore cache prune'
     $'0\tFetch 3D & Neofetch | fetch neofetch gallery import\tFetch 3D & Neofetch\tfetch 3d neofetch import'
     $'M\tCreate & Automate | anim animation record card rules log alias selftest\tCreate & Automate\tanimations cards rules journal'
@@ -18621,14 +18854,13 @@ _tui_command_palette() {
   return 1
 }
 
-# ── Main Breathable Centered TUI Menu ────────────────────────
-# ── Create & Automate Hub (animations, share cards, rules, journal, shortcuts) ──
+# Main menu, and the Create & Automate menu
 _TUI_ANSWER=""
 _tui_prompt() {
   _TUI_ANSWER=""
   _alt_leave
   _cursor_show
-  printf '%s%s%s ' "$C_ACC_B" "${1:-Input:}" "$C_RST"
+  printf '%b%s%b ' "$C_ACC_B" "${1:-Input:}" "$C_RST"
   IFS= read -r _TUI_ANSWER || _TUI_ANSWER=""
   _alt_enter
   _cursor_hide
@@ -18984,17 +19216,17 @@ tui_menu() {
     _f_section "APPEARANCE"
     _f_menu_item 0 "$sel" "1" "Modules & Presets"   "Edit, custom/cmd, presets"    "$C_ACC_B"
     _f_menu_item 1 "$sel" "2" "Logo, ASCII & Fetch" "Gallery, ASCII, gh:user, vid" "$C_ACC_B"
-    _f_menu_item 2 "$sel" "3" "Colors & Gradients"  "18 themes, RGB grad, WCAG"    "$C_ACC_B"
+    _f_menu_item 2 "$sel" "3" "Colors & Gradients"  "18 themes, gradients, audit"    "$C_ACC_B"
     _f_menu_item 3 "$sel" "4" "Display & Recipes"   "7 style recipes, bars, auto"  "$C_ACC_B"
 
     _f_section "MEDIA & TOOLS"
     _f_menu_item 4 "$sel" "5" "YouTube Media"       "Search, video loop & audio"   "$C_YELLOW_B"
-    _f_menu_item 5 "$sel" "6" "FX & Arcade Studio"  "3D shaders, sandbox & games"  "$C_MAGENTA_B"
-    _f_menu_item 6 "$sel" "7" "Spec Card & Clock"   "Instant card, clock & copy"   "$C_GREEN_B"
+    _f_menu_item 5 "$sel" "6" "Effects & Games"  "3D shaders, sandbox & games"  "$C_MAGENTA_B"
+    _f_menu_item 6 "$sel" "7" "Spec Card & Clock"   "Card, clock & copy"   "$C_GREEN_B"
 
     _f_section "WORKSPACE & SYSTEM"
     _f_menu_item 7 "$sel" "8" "Workspace & Export"  "Profiles, .ffpack, SVG, clip" "$C_GREEN_B"
-    _f_menu_item 8 "$sel" "9" "System & History"    "Linter, profiler, Time-Machine" "$C_GREEN_B"
+    _f_menu_item 8 "$sel" "9" "System & History"    "Lint, benchmark, undo history" "$C_GREEN_B"
 
     _f_section "CREATE & AUTOMATE"
     _f_menu_item 9 "$sel" "10" "Create & Automate"  "Anims, cards, rules, log"     "$C_MAGENTA_B"
@@ -19014,7 +19246,7 @@ tui_menu() {
     if [ -n "$toast" ]; then
       _frame_add "  ${C_GREEN_B}${toast}${C_RST}"
     else
-      _frame_add "  ${C_DIM}[Enter/Click] Open  [R] Redo  [E] Edit  [T] FX  [0] Fetch/Neo  [M] Create  [A] Help${C_RST}"
+      _frame_add "  ${C_DIM}[R]Redo  [E]Edit  [T]FX  [0]Fetch/Neo  [M]Create  [A]Help${C_RST}"
     fi
     _frame_flush
 
@@ -19152,7 +19384,7 @@ tui_menu() {
   _cursor_show
 }
 
-# ── Built-in logos (Cached & Single-Pass) ────────────────────
+# Built-in logos (Cached & Single-Pass)
 list_builtin_logos() {
   local ff_ver=""
   IFS= read -r ff_ver < <(fastfetch --version 2>/dev/null || true)
@@ -19196,7 +19428,7 @@ set_random_logo() {
   set_logo "$name"
 }
 
-# ── Logos Gallery (Zero-Fork, Cached, Built-in + Custom, Flip Previews) ─
+# Logo gallery
 gallery() {
   local mode="builtin"
   local logos=() builtin_orig=() custom_orig=() orig=()
@@ -19579,7 +19811,7 @@ gallery() {
   return 0
 }
 
-# ── Change Journal (ff log) ───────────────────────────────────
+# ff log
 # One small line per successful config write, so you can see what changed and why.
 _journal_add() {
   local who="${1:-cli}" what="${2:-}" stamp=""
@@ -19640,7 +19872,7 @@ journal_cmd() {
   esac
 }
 
-# ── Personal Shortcuts (ff alias) ─────────────────────────────
+# ff alias
 _alias_lookup() {
   local want="${1:-}" line="" name=""
   [ -f "$ALIAS_FILE" ] || return 1
@@ -19682,6 +19914,7 @@ alias_cmd() {
       fi
       _safe_slug "$name" >/dev/null 2>&1 || { err "Invalid shortcut name (letters, numbers, dot, dash, underscore)"; return 1; }
       _canonical_module "$name" >/dev/null 2>&1 && { err "'$name' is already a module name"; return 1; }
+      _is_command "$name" && { err "'$name' is already a command, so the shortcut would never run"; return 1; }
       local cmdline="$*"
       local tmp="$ALIAS_FILE.tmp.$$"
       mkdir -p "$CONFIG_DIR"
@@ -19710,7 +19943,7 @@ alias_cmd() {
   esac
 }
 
-# ── Context Rules (ff rules): switch profile/theme/logo by place or time ──
+# ff rules
 _trim_str() {
   local s="${1:-}"
   s="${s#"${s%%[![:space:]]*}"}"
@@ -19722,7 +19955,7 @@ _rules_cond_match() {
   local cond="" pat="" val="" cols=0 now="" day=""
   cond=$(_trim_str "${1:-}")
   case "$cond" in
-    ""|always|any|*) return 0 ;;
+    ""|always|any|'*') return 0 ;;
     host:*)
       pat="${cond#host:}"; pat="${pat,,}"
       val="${HOSTNAME:-}"; [ -n "$val" ] || val=$(uname -n 2>/dev/null || echo "")
@@ -19895,9 +20128,9 @@ rules_cmd() {
         [ -z "$when" ] && continue
         any=1
         if _rules_cond_match "$when"; then
-          printf '  %sMATCH%s  %-28s -> %s\n' "$C_GREEN_B" "$C_RST" "$when" "$then"
+          printf '  %bMATCH%b  %-28s -> %s\n' "$C_GREEN_B" "$C_RST" "$when" "$then"
         else
-          printf '  %s  no %s  %-28s -> %s\n' "$C_DIM" "$C_RST" "$when" "$then"
+          printf '  %b  no %b  %-28s -> %s\n' "$C_DIM" "$C_RST" "$when" "$then"
         fi
       done < <(_rules_each)
       [ "$any" -eq 0 ] && echo "  (no valid rules)"
@@ -20373,7 +20606,7 @@ anim_cmd() {
   esac
 }
 
-# ── Share Card Recorder (ff record) ──────────────────────────
+# ff record
 _record_im() {
   if command -v convert >/dev/null 2>&1; then
     printf 'convert'
@@ -20537,7 +20770,7 @@ record_card() {
   return 0
 }
 
-# ── Self Test (ff selftest): non-interactive smoke test in a throwaway HOME ──
+# ff selftest
 selftest_usage() {
   cat <<'STHELP'
 ff selftest - check the whole tool without touching your real config
@@ -20567,7 +20800,7 @@ selftest_run() {
     esac
   done
   command -v jq >/dev/null 2>&1 || { err "jq is required for selftest"; return 1; }
-  local self="" sb="" st_pass=0 st_fail=0
+  local self="" sb="" st_pass=0 st_fail=0 good=0
   self="${BASH_SOURCE[0]:-$0}"
   if [ ! -f "$self" ]; then
     self=$(command -v fastfetch-config 2>/dev/null || true)
@@ -20658,6 +20891,61 @@ selftest_run() {
   _st_check "diag runs"                   ok   "Animations:"  diag
   _st_check "lint runs"                   any  ""             lint
 
+  _st_check "unknown command is caught"   fail "Did you mean 'tetris'" tetriss
+  _st_check "unknown module is refused"   fail "Unknown module" module add bogus
+  _st_check "unknown color is refused"    fail "Unknown color" color 1 notacolor
+  _st_check "bare hex color works"        ok   "#ff8800"      color 1 ff8800
+  _st_check "help filters by word"        ok   "alias set"    help alias
+  _st_check "alias can't shadow a command" fail "already a command" alias set logo "preset minimal"
+  _st_check "diff rejects missing backup" fail "not found"    diff nope
+
+  # Rules that must not match, next to ones that must.
+  _st_rule() {
+    local want="$1" cond="$2" got=0 out=""
+    rm -f "$sb/.config/fastfetch/rules.conf"
+    _st_run rules add "$cond" "preset:minimal" >/dev/null || true
+    out=$(COLUMNS=100 USER=kid FF_ST_VAR=yes _st_run rules apply) || true
+    case "$out" in *"Applied 1 rule"*) got=1 ;; esac
+    good=0; [ "$got" -eq "$want" ] && good=1
+    _st_report "rule $cond $([ "$want" -eq 1 ] && echo matches || echo "doesn't match")" "$good"
+  }
+  _st_rule 1 "always"
+  _st_rule 1 "user:kid"
+  _st_rule 0 "user:someone-else"
+  _st_rule 0 "host:no-such-host"
+  _st_rule 1 "width:>80"
+  _st_rule 0 "width:<80"
+  _st_rule 1 "time:00:00-23:59"
+  _st_rule 0 "day:nope"
+  _st_rule 1 "env:FF_ST_VAR=yes"
+  _st_rule 0 "env:FF_ST_VAR=no"
+  rm -f "$sb/.config/fastfetch/rules.conf"
+
+  # These compare the config file itself, since the messages can lie.
+  local cfg="$sb/.config/fastfetch/config.jsonc" before="" dry=""
+  _st_run preset minimal >/dev/null || true
+  _st_run color 1 blue >/dev/null || true
+  before=$(cat "$cfg")
+  for dry in "reset" "undo" "redo" "restore nope" "import /nope" "random" "profile load nope" "clean 0"; do
+    # shellcheck disable=SC2086
+    _st_run --dry-run $dry >/dev/null || true
+    good=0; [ "$before" = "$(cat "$cfg")" ] && good=1
+    _st_report "--dry-run $dry changes nothing" "$good"
+  done
+  _st_run reset >/dev/null || true
+  _st_run undo >/dev/null || true
+  good=0; [ "$before" = "$(cat "$cfg")" ] && good=1
+  _st_report "undo reverts a reset" "$good"
+
+  # A symlinked rc file (stow, chezmoi) has to stay a symlink.
+  mkdir -p "$sb/dotrepo"
+  printf '# mine\n' > "$sb/dotrepo/bashrc"
+  ln -sf "$sb/dotrepo/bashrc" "$sb/.bashrc"
+  SHELL=/bin/bash _st_run autostart on >/dev/null || true
+  SHELL=/bin/bash _st_run autostart off >/dev/null || true
+  good=0; [ -L "$sb/.bashrc" ] && [ "$(sed '/^$/d' "$sb/dotrepo/bashrc")" = "# mine" ] && good=1
+  _st_report "autostart keeps a symlinked rc file" "$good"
+
   # Compose: dotfiles must carry animations
   local dotdir="$sb/dots" rc=0 out=""
   out=$(_st_run dotfiles export "$dotdir") || rc=$?
@@ -20710,6 +20998,17 @@ selftest_run() {
     fi
   fi
 
+  # Uninstall a copy, never the script under test.
+  cp "$self" "$sb/.local/bin/fastfetch-config"
+  printf '#!/usr/bin/env bash\nexec "$(dirname "$0")/fastfetch-config" "$@"\n' > "$sb/.local/bin/ff"
+  printf '#!/bin/sh\necho real neofetch\n' > "$sb/.local/bin/neofetch"
+  chmod +x "$sb/.local/bin/"*
+  HOME="$sb" XDG_CONFIG_HOME="$sb/.config" bash "$sb/.local/bin/ff" uninstall --yes >/dev/null 2>&1 || true
+  good=0; [ ! -e "$sb/.local/bin/ff" ] && [ ! -e "$sb/.local/bin/fastfetch-config" ] && [ -f "$cfg" ] && good=1
+  _st_report "uninstall removes commands, keeps config" "$good"
+  good=0; [ -e "$sb/.local/bin/neofetch" ] && good=1
+  _st_report "uninstall leaves other programs alone" "$good"
+
   local total=$((st_pass + st_fail))
   printf '\n'
   if [ "$st_fail" -eq 0 ]; then
@@ -20722,17 +21021,44 @@ selftest_run() {
   return 1
 }
 
-# ── Main dispatch ────────────────────────────────────────────
+# Main dispatch
+# Only commands whose writes go through jq_apply, or that check FF_DRY_RUN
+# themselves. Anything else is refused rather than run for real.
+_dry_run_supported() {
+  case "${1:-}" in
+    logo)
+      case "${2:-}" in
+        remove|rm|delete|del|install|ascii|art|blocks|braille|fetch|dl|download|url) return 1 ;;
+        */*) return 1 ;; # would copy the file or download it
+      esac ;;
+    color)
+      [ "${2:-}" != "audit" ] ;;
+    backup|--backup)
+      case "${2:-}" in remove|rm) return 1 ;; esac ;;
+    chafa|kitty|image)
+      case "${3:-}" in */*) return 1 ;; esac ;;
+    osname-logo|os|osname|display|preset|style|recipe|recipes|\
+    set|get|undo|redo|reset|restore|--restore|--restore=*|--backup=*|\
+    module|modules|var|variable|logo-only|status|diff|uninstall) ;;
+    *) _canonical_module "${1:-}" >/dev/null ;;
+  esac
+}
+
 main() {
   if [ "${1:-}" = "--dry-run" ]; then
     FF_DRY_RUN=1
     shift
+    if ! _dry_run_supported "$@"; then
+      err "--dry-run can't preview 'ff $*', so nothing was run"
+      return 1
+    fi
   fi
   case "${1:-}" in
     version|--version|-V) echo "fastfetch-config $VERSION"; return 0 ;;
     print-default-config|--print-default-config) gen_default_config; return 0 ;;
-    help|--help|-h)       usage; return 0 ;;
+    help|--help|-h)       show_help "${2:-}"; return $? ;;
     completions|completion) print_completions "${2:-}" "${3:-}"; return 0 ;;
+    uninstall)            shift; uninstall_ff "$@"; return $? ;;
     selftest|self-test|smoke)
       shift; selftest_run "$@"; return $? ;;
     config-path|configpath) echo "$CONFIG_FILE"; return 0 ;;
@@ -20778,7 +21104,7 @@ main() {
     neofetch)
       shift; run_neofetch_compat "$@" ;;
     osname-logo)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config osname-logo <name> [logoname]"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff osname-logo <name> [logoname]"; exit 1; }
       [ -z "${3:-}" ] && { set_osname "$2"; set_logo "$2"; } || { set_osname "$2"; set_logo "$3"; } ;;
     list-logos|list|ls)
       fastfetch --print-logos 2>&1 | head -100 || true; echo
@@ -20814,11 +21140,11 @@ main() {
           apply_color_gradient "${3:-list}" "${4:-}" ;;
         audit)
           shift 2; audit_colors "$@" ;;
-        search) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color search <term>"; exit 1; }
+        search) [ -z "${3:-}" ] && { echo "Usage: ff color search <term>"; exit 1; }
                 search_colors "$3" ;;
         reset) reset_colors ;;
         *)
-          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color off|on|toggle  (hide/show color blocks)"; echo "       fastfetch-config color theme <name|list|random>"; echo "       fastfetch-config color gradient <preset|c1> [c2]"; echo "       fastfetch-config color audit [--fix] [--light|--dark]"; echo "       fastfetch-config color list | reset"; exit 1; }
+          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: ff color <slot(1-9)> <color>"; echo "       ff color off|on|toggle  (hide/show color blocks)"; echo "       ff color theme <name|list|random>"; echo "       ff color gradient <preset|c1> [c2]"; echo "       ff color audit [--fix] [--light|--dark]"; echo "       ff color list | reset"; exit 1; }
           set_color "$2" "$3" ;;
       esac ;;
     display)
@@ -20838,12 +21164,12 @@ main() {
         off|disable|auto) set_chafa off ;;
         "")
           echo "Image: $(get_image)"
-          echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [file]" ;;
+          echo "Usage: ff chafa [on|off|raw|fit|size] [file]" ;;
         *)
           if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_chafa on "$2"
           else
-            echo "Unknown option: $2"; echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [file]"
+            echo "Unknown option: $2"; echo "Usage: ff chafa [on|off|raw|fit|size] [file]"
           fi ;;
       esac ;;
     kitty)
@@ -20856,13 +21182,13 @@ main() {
         off|disable|auto)    set_kitty off ;;
         "")
           echo "Kitty: $(get_kitty)"
-          echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [file]" ;;
+          echo "Usage: ff kitty [on|icat|direct|protocol|off|size] [file]" ;;
         *)
           if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_kitty on "$2"
           else
             echo "Unknown option: $2"
-            echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [file]"
+            echo "Usage: ff kitty [on|icat|direct|protocol|off|size] [file]"
           fi ;;
       esac ;;
     gif|video)
@@ -20902,7 +21228,7 @@ main() {
           if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_logo "$2"
           else
-            echo "Unknown option: $2"; echo "Usage: fastfetch-config image [on|raw|off|<file>]"
+            echo "Unknown option: $2"; echo "Usage: ff image [on|raw|off|<file>]"
           fi ;;
       esac ;;
     status)
@@ -20932,7 +21258,7 @@ main() {
     diff)
       diff_config "${2:-}" ;;
     search)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config search <term>"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff search <term>"; exit 1; }
       search_config "$2" ;;
     undo) undo_last "${2:-}" ;;
     redo) redo_last ;;
@@ -20944,7 +21270,7 @@ main() {
     tui-theme|accent) set_tui_accent "${2:-status}" ;;
     get)  get_config_path "${2:-.}" ;;
     set)
-      [ -z "${2:-}" ] || [ $# -lt 3 ] && { echo "Usage: fastfetch-config set <dot.path> <value>"; exit 1; }
+      [ -z "${2:-}" ] || [ $# -lt 3 ] && { echo "Usage: ff set <dot.path> <value>"; exit 1; }
       local _set_p="$2"; shift 2
       set_config_path "$_set_p" "$*" ;;
     snapshot|snap) export_snapshot "${2:-svg}" "${3:-}" ;;
@@ -20962,26 +21288,26 @@ main() {
         clear|none|empty|off)
           clear_all_modules ;;
         add)
-          [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module add <name>"; exit 1; }
+          [ -z "${3:-}" ] && { echo "Usage: ff module add <name>"; exit 1; }
           shift 2; add_module "$*" ;;
         custom)
-          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: fastfetch-config module custom <label> <text>"; exit 1; }
+          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: ff module custom <label> <text>"; exit 1; }
           local _mc_lbl="$3"; shift 3
           add_custom_module "$_mc_lbl" "$*" ;;
         cmd|command)
-          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: fastfetch-config module cmd <label> \"<shell-command>\""; exit 1; }
+          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: ff module cmd <label> \"<shell-command>\""; exit 1; }
           local _md_lbl="$3"; shift 3
           add_command_module "$_md_lbl" "$*" ;;
         remove|rm|hide)
-          [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module remove <name|all>"; exit 1; }
+          [ -z "${3:-}" ] && { echo "Usage: ff module remove <name|all>"; exit 1; }
           shift 2; remove_module "$*" ;;
         move|mv|reorder)
-          [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: fastfetch-config module move <name> <position>"; exit 1; }
+          [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: ff module move <name> <position>"; exit 1; }
           is_numeric "$4" || { echo "Error: position must be a positive integer"; exit 1; }
           move_module "$3" "$4" ;;
-        set)   [ -z "${3:-}" ] || [ -z "${4:-}" ] || [ -z "${5:-}" ] && { echo "Usage: fastfetch-config module set <name> <key> <value>"; exit 1; }
+        set)   [ -z "${3:-}" ] || [ -z "${4:-}" ] || [ -z "${5:-}" ] && { echo "Usage: ff module set <name> <key> <value>"; exit 1; }
                set_module "$3" "$4" "$5" ;;
-        eset)  [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: fastfetch-config module eset <keyname> <formatname>"; exit 1; }
+        eset)  [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: ff module eset <keyname> <formatname>"; exit 1; }
                local nlow; nlow=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
                [ "$(module_exists "$nlow")" -eq 0 ] && { echo "Module '$3' not found"; exit 1; }
                set_module "$nlow" "key" "$3"
@@ -20992,12 +21318,12 @@ main() {
             apply_preset default
           elif [ -n "${3:-}" ]; then
             shift 2; reset_module "$*"
-          else echo "Usage: fastfetch-config module reset <all|module-name>"; fi ;;
-        show|get) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module show <name>"; exit 1; }
+          else echo "Usage: ff module reset <all|module-name>"; fi ;;
+        show|get) [ -z "${3:-}" ] && { echo "Usage: ff module show <name>"; exit 1; }
                   shift 2; show_module "$*" ;;
-        toggle)  [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module toggle <name>"; exit 1; }
+        toggle)  [ -z "${3:-}" ] && { echo "Usage: ff module toggle <name>"; exit 1; }
                  shift 2; toggle_module "$*" ;;
-        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: fastfetch-config module [list|add|custom|cmd|remove|clear|toggle|move|set|eset|show|reset]"; exit 1 ;;
+        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: ff module [list|add|custom|cmd|remove|clear|toggle|move|set|eset|show|reset]"; exit 1 ;;
       esac ;;
     reset)
       if [ -n "${2:-}" ]; then
@@ -21017,13 +21343,13 @@ main() {
     --backup=*)
       backup_config "${1#--backup=}" ;;
     restore|--restore)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config restore <name>"; echo "       fastfetch-config restore list"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff restore <name>"; echo "       ff restore list"; exit 1; }
       case "${2:-}" in list) list_backups ;; *) restore_config "$2" ;; esac ;;
     --restore=*)
       case "${1#--restore=}" in list) list_backups ;; *) restore_config "${1#--restore=}" ;; esac ;;
     export|export-config) export_config "${2:-}" ;;
     import|import-config)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config import <file>"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff import <file>"; exit 1; }
       import_config "$2" ;;
     diag|diagnostics) show_diag ;;
     update)
@@ -21172,6 +21498,14 @@ main() {
           return $?
         fi
       fi
+      # fastfetch only takes options, so any other word is a typo.
+      if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then
+        local _guess=""
+        _guess=$(_suggest_command "$1")
+        err "Unknown command '$1'.${_guess:+ Did you mean '$_guess'?}"
+        echo "Run 'ff help' to see what's available." >&2
+        return 1
+      fi
       # Context rules switch profile/theme/logo when the place or time changes.
       _rules_autorun
       # An active animation replaces the logo on a plain `ff` run.
@@ -21276,7 +21610,7 @@ NFALIAS
   ok "Installed neofetch config wrapper -> $BIN_DIR/neofetch"
 }
 
-# ── Config setup ────────────────────────────────────────────
+# Config setup
 setup_config() {
   mkdir -p "$CONFIG_DIR" "$LOGOS_DIR" "$CONFIG_DIR/backups"
   rm -f "$CONFIG_DIR/.scaled_logo_cache" "$CONFIG_DIR/.scaled_logo_meta" "$CONFIG_DIR/.fast_meta" 2>/dev/null || true
@@ -21349,7 +21683,7 @@ setup_path() {
   fi
 }
 
-# ── Main ────────────────────────────────────────────────────
+# Main
 for _arg in "$@"; do
   case "$_arg" in
     -h|--help)
@@ -21372,10 +21706,7 @@ EOF
 done
 
 echo ""
-echo -e "${CYAN}╔═══════════════════════════════════════╗${NC}"
-echo -e "${CYAN}║   fastfetch-config $VERSION             ║${NC}"
-echo -e "${CYAN}║   by aaronYTDev & Madrinth            ║${NC}"
-echo -e "${CYAN}╚═══════════════════════════════════════╝${NC}"
+echo -e "  ${BOLD}fastfetch-config $VERSION${NC} by aaronYTDev & Madrinth"
 echo ""
 
 detect_distro
@@ -21383,59 +21714,13 @@ install_deps "$@"
 install_scripts
 setup_config "$@"
 
-ok "Image rendering disabled by default (use 'ff chafa on' or 'ff kitty on' to enable)"
-
 setup_path
 
 echo ""
-echo -e "${GREEN}╔═══════════════════════════════════════╗${NC}"
-echo -e "${GREEN}║   Installation complete!              ║${NC}"
-echo -e "${GREEN}╚═══════════════════════════════════════╝${NC}"
+echo -e "${GREEN}Done.${NC} Open a new shell, or run: source ${RC_FILE:-~/.bashrc}"
 echo ""
-echo -e "  ${CYAN}Commands:${NC}"
-echo -e "    ff                      Run fastfetch with your config (zero-overhead responsive layout)"
-echo -e "    ff tui                  Centered truecolor TUI menu (mouse + keyboard + [/] palette + [C] accent)"
-echo -e "    ff style <recipe|list>  One-command curated styles (minimal-mac, cyberpunk, nordic, ...)"
-echo -e "    ff card                 Instant truecolor hardware spec card (CPU/RAM/Disk/Battery/Top Procs)"
-echo -e "    ff record out.gif       Save your fetch as an animated GIF/MP4 share card"
-echo -e "    ff anim new <name>      Build and play your own animated ASCII logo"
-echo -e "    ff clock [12h|24h]      Centered big-font digital clock with live system mini-strip"
-echo -e "    ff copy [txt|md|ansi]   Copy fastfetch output directly to clipboard (native + OSC 52 SSH)"
-echo -e "    ff color gradient <p>   Smooth 6-stop truecolor RGB gradient across logo, keys & 3D FX"
-echo -e "    ff logo ascii|fetch     Convert images to terminal art or fetch GitHub/URL logos"
-echo -e "    ff history              Interactive Undo Time-Machine browser (preview, diff & restore)"
-echo -e "    ff tui-theme <accent>   Switch TUI accent theme (cyan/lavender/emerald/amber/rose/mono)"
-echo -e "    ff lint [--fix]         Config health score (0-100) with auto-repair"
-echo -e "    ff bench --modules      Per-module millisecond latency profiler"
-echo -e "    ff snapshot svg         Render a shareable truecolor SVG terminal card"
-echo -e "    ff display bars|frame|icons|responsive  Customize bars, frames, icons & auto-layout"
-echo -e "    ff color theme <name>   Apply 1 of 18 themes (+ WCAG 'color audit --fix')"
-echo -e "    ff --sync-theme         Auto-sync contrast-checked theme from wallpaper/thumbnail"
-echo -e "    ff export/import .ffpack Portable config + asset + FX + YouTube bundle"
-echo -e "    ff profile <save|load|clone|rename|diff|export>  Full profile workflow"
-echo -e "    ff undo [list|N] / redo 20-step config undo & redo history"
-echo -e "    ff get/set <path> [val] Read or edit any JSONC dot-path directly"
-echo -e "    ff autostart on|off     Guarded interactive shell startup hook"
-echo -e "    ff watch [sec]          Zero-flicker auto-refreshing monitor"
-echo -e "    ff cache [status|prune] Inspect disk usage & safely prune stale caches"
-echo -e "    ff dotfiles export      Export clean git/stow-ready config + lightweight logos"
-echo -e "    ff caps                 Inspect Terminal Capability & Auto-Fallback Matrix"
-echo -e "    ff preset <name>        default/minimal/dev/laptop/compact-nerd/hardware/server/full"
-echo -e "    ff module custom|cmd    Add custom text or dynamic shell command modules"
-echo -e "    ff cpu \"custom text\"    Quick-set any module (gpu, ram, kernel, host, ...)"
-echo -e "    ff gallery              Browse built-in & custom logos (mouse + arrow keys)"
-echo -e "    ff youtube search [q]   Interactive YouTube Search TUI"
-echo -e "    ff completions install  Install bash, zsh, or fish tab completions"
-echo -e "    ff update [check|testing]  Update stable or testing builds"
-echo ""
-echo -e "  ${YELLOW}To get started:${NC}"
-echo -e "    source ${RC_FILE:-~/.bashrc}     # reload PATH"
-echo -e "    ff tui               # open the interactive TUI"
-echo -e "    ff lint              # check config health"
-echo -e "    ff logo arch         # set a built-in logo"
-echo ""
-if [ -t 0 ]; then
-  echo "Press enter to exit..."
-  read -r _ </dev/tty 2>/dev/null || true
-fi
+echo "  ff             run fastfetch"
+echo "  ff tui         change things from a menu"
+echo "  ff help        the main commands"
+echo "  ff uninstall   if you hate it"
 echo ""

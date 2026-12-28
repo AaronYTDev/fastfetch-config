@@ -1,4 +1,4 @@
-# ── TUI Workspace, Profiles, .ffpack, Snapshot & Shell Hub ───
+# Workspace menu
 tui_workspace_hub() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -91,7 +91,7 @@ tui_workspace_hub() {
       _f_menu_item 4 "$sel" "5" "Export Clean Dotfiles"   "strip local caches to a dir"      "$C_YELLOW_B"
       _f_menu_item 5 "$sel" "0" "Back to Main Menu"       ""                                 "$C_RED_B"
     else
-      _f_menu_item 0 "$sel" "1" "Shell Autostart: On"     "guarded interactive ff on login"  "$C_GREEN_B"
+      _f_menu_item 0 "$sel" "1" "Shell Autostart: On"     "runs ff in new shells"  "$C_GREEN_B"
       _f_menu_item 1 "$sel" "2" "Shell Autostart: Off"    "remove startup block cleanly"     "$C_YELLOW_B"
       _f_menu_item 2 "$sel" "3" "Copy Output (Clipboard)" "plain/md via wl-copy/xclip/OSC52" "$C_CYAN_B"
       _f_blank

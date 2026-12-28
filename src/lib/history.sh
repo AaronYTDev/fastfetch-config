@@ -1,4 +1,4 @@
-# ── Interactive Undo Time-Machine Browser (`ff history`) ───────
+# ff history
 tui_history_browser() {
   mkdir -p "$HISTORY_DIR" "$REDO_DIR"
   shopt -s nullglob
@@ -31,7 +31,7 @@ tui_history_browser() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_ACC_B}${C_BOLD}Undo Time-Machine${C_RST}  ${C_DIM}(${n} snapshots)${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Undo History${C_RST}  ${C_DIM}(${n} snapshots)${C_RST}"
     _f_center "${C_DIM}Browse & restore any point in your config history${C_RST}"
     _f_blank
     _f_sep

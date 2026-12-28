@@ -1,4 +1,4 @@
-# ── Color Map (175+ named colors) ───────────────────────────
+# Color Map (175+ named colors)
 # Feel free to add your own!
 # Plain "name hex" lines so it works on Linux bash AND macOS bash 3.2.
 color_map() {

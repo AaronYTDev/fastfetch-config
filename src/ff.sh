@@ -63,6 +63,7 @@ JOURNAL_FILE="$CONFIG_DIR/.journal"
 #@include src/lib/bundled-logos.sh
 #@include src/lib/completions.sh
 #@include src/lib/help.sh
+#@include src/lib/uninstall.sh
 #@include src/lib/tui-modules.sh
 #@include src/lib/tui-workspace.sh
 #@include src/lib/tui-system.sh

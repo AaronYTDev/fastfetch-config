@@ -1,4 +1,4 @@
-# ── Quick stats ────────────────────────────────────────────────
+# Quick stats
 show_stats() {
   echo -e "${C_BORDER}╭────────────────────────────────────────────────────────╮${C_RST}"
   echo -e "${C_BORDER}│${C_RST}  ${C_ACC_B}${C_BOLD}System & Config Overview${C_RST}                              ${C_BORDER}│${C_RST}"
@@ -11,10 +11,10 @@ show_stats() {
   _print_config_summary
 }
 
-# ── Search config ──────────────────────────────────────────────
+# Search config
 search_config() {
   local term="${1:-}"
-  [ -z "$term" ] && { echo "Usage: fastfetch-config search <term>"; return 0; }
+  [ -z "$term" ] && { echo "Usage: ff search <term>"; return 0; }
   local found=0 exact_m="" fuzzy_m=""
   local -a mods_all=()
   while IFS= read -r mod; do
@@ -87,7 +87,7 @@ search_config() {
   fi
 }
 
-# ── Open config in $EDITOR with post-edit validation & auto-revert ─────────
+# Open config in $EDITOR with post-edit validation & auto-revert
 edit_config() {
   local ed="${VISUAL:-${EDITOR:-}}"
   if [ -z "$ed" ]; then

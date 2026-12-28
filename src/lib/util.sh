@@ -1,4 +1,4 @@
-# ── Utility & Cleanup ────────────────────────────────────────
+# Utility & Cleanup
 CLEANUP_FILES=()
 _CURSOR_HIDDEN=0
 _ALT_ACTIVE=0
@@ -73,6 +73,12 @@ _cursor_show() {
 }
 
 die() { _alt_leave; _cursor_show; echo -e "${C_RED}::${C_RST} $1" >&2; exit 1; }
+# Swap in new contents without replacing the file itself, so symlinks (stow,
+# chezmoi) and permissions survive.
+_overwrite_file() {
+  cat "$1" > "$2" && rm -f "$1"
+}
+
 need_jq() {
   if ! command -v jq &>/dev/null; then
     if [ -f /etc/NIXOS ]; then
@@ -110,7 +116,7 @@ _safe_slug() {
   printf '%s' "$raw"
 }
 
-# ── JSONC Comment & Trailing-Comma Stripper (preserves URLs/strings) ───
+# JSONC Comment & Trailing-Comma Stripper (preserves URLs/strings)
 strip_jsonc() {
   awk '
     BEGIN { in_str=0; in_block=0; buf="" }
@@ -328,7 +334,7 @@ undo_last() {
     if is_numeric "$arg" && [ "$arg" -ge 1 ]; then
       steps="$arg"
     else
-      echo "Usage: fastfetch-config undo [list|N]"
+      echo "Usage: ff undo [list|N]"
       return 1
     fi
   fi
@@ -336,6 +342,11 @@ undo_last() {
     [ "$steps" -gt "${#all[@]}" ] && steps="${#all[@]}"
     local target_idx=$(( ${#all[@]} - steps ))
     local target="${all[$target_idx]}"
+    if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+      echo "[dry-run] Would undo $steps step(s):"
+      diff -u "$CONFIG_FILE" "$target" || true
+      return 0
+    fi
     local stamp=""
     stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo "0")
     local rsnap=""
@@ -352,7 +363,7 @@ undo_last() {
     ok "Undid ${steps} step(s) (${rem} remaining; run 'ff redo' to restore)"
     return 0
   fi
-  if [ ! -f "$UNDO_FILE" ]; then
+  if [ ! -f "$UNDO_FILE" ] || [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
     echo "Nothing to undo yet."
     return 0
   fi
@@ -376,6 +387,11 @@ redo_last() {
     return 0
   fi
   local target="${rfiles[${#rfiles[@]}-1]}"
+  if [ "${FF_DRY_RUN:-0}" -eq 1 ]; then
+    echo "[dry-run] Would redo:"
+    diff -u "$CONFIG_FILE" "$target" || true
+    return 0
+  fi
   local stamp=""
   stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo "0")
   local hsnap=""

@@ -1,4 +1,4 @@
-# ── Doctor (with --fix auto-repair) ─────────────────────────
+# Doctor (with --fix auto-repair)
 _doctor_nix_install() {
   local pkgs=("$@")
   [ ${#pkgs[@]} -eq 0 ] && return 0

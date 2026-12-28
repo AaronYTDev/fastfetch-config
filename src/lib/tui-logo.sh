@@ -1,4 +1,4 @@
-# ── TUI Unified Logo, Media & Renderer Hub ──────────────────
+# Logo menu
 tui_logo() {
   local sel=0 count=11 dirty=1 toast=""
   local ltype="auto" lsrc="auto" lpos="left" cur_img="disabled" cap_proto="ansi"
@@ -19,7 +19,7 @@ tui_logo() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_ACC_B}${C_BOLD}Logo, ASCII & Remote Fetch Hub${C_RST}"
+    _f_center "${C_ACC_B}${C_BOLD}Logo${C_RST}"
     _f_center "${C_DIM}logo: ${C_WHITE}${ldisp}${C_DIM} (${ltype}, ${lpos})  ·  caps: ${C_ACC}${cap_proto}${C_RST}"
     _f_blank
     _f_sep

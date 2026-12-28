@@ -1,4 +1,4 @@
-# ── TUI Tabbed Arcade, 3D & Interactive FX Studio (`G` in main TUI) ─
+# Effects and games menu
 tui_fx_studio() {
   local tab="${1:-1}" sel=0 toast="" own_alt=0
   if [ "$_ALT_ACTIVE" -eq 0 ]; then
@@ -26,7 +26,7 @@ tui_fx_studio() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_MAGENTA_B}${C_BOLD}Interactive FX & Arcade Studio${C_RST}"
+    _f_center "${C_MAGENTA_B}${C_BOLD}Effects & Games${C_RST}"
     if [ "$cur_fx" != "off" ] && [ "$cur_fx" != "none" ]; then
       _f_center "${C_DIM}FX on 'ff': ${C_GREEN_B}ON (${cur_fx})${C_DIM}   ·   [t] Toggle   [Tab] Switch Tab${C_RST}"
     else
@@ -250,15 +250,15 @@ _tui_command_palette() {
     $'P_AUDIT\tWCAG Contrast Audit | audit contrast accessibility readability colors fix\tWCAG Contrast Audit\tcontrast ratio audit auto-fix'
     $'P_SYNC_THEME\tAuto-Sync Theme Palette | sync-theme wallpaper thumbnail contrast colors\tAuto-Sync Theme Palette\twallpaper thumbnail palette'
     $'4\tDisplay, Recipes & Header | display style recipe minimal-mac cyberpunk nordic retro-crt bars frame responsive\tDisplay & Recipes\t7 style recipes bars frames'
-    $'P_RECIPES\tCurated Style Recipes | style recipe minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass\tCurated Style Recipes\tone-click cohesive looks'
+    $'P_RECIPES\tStyles | style recipe minimal-mac cyberpunk nordic retro-crt clean-dev ultra-minimal tokyo-glass\tStyles\ttheme modules frame together'
     $'5\tYouTube Media | youtube yt search video audio download stream\tYouTube Media\tyoutube search video audio'
-    $'6\tFX & Arcade Studio | fx studio hand 3d laser chomp gravity pulse game doom snake\tFX & Arcade Studio\t3d fx shaders arcade games'
+    $'6\tEffects & Games | fx studio hand 3d laser chomp gravity pulse game doom snake\tEffects & Games\t3d fx shaders arcade games'
     $'P_ARCADE\tPlay Logo Arcade Games | game doom snake tetris breakout invaders pong 2048 flappy life\tPlay Logo Arcade Games\tdoom snake tetris pong 2048'
     $'P_PULSE\tPulse System Monitor FX | fx pulse sysmon monitor cpu ram load sparkline\tPulse System Monitor\tpulse telemetry sparkline'
     $'P_3D\t3D Extruded Spinning Logo | fx 3d spin holo shader depth zoom\t3D Extruded Spinning Logo\t3d extruded logo spin'
-    $'i\tUnified Interactive Canvas | interact sandbox edit output\tUnified Interactive Canvas\tinteract sandbox'
+    $'i\tEdit on Screen | interact sandbox edit output\tEdit on Screen\tinteract sandbox'
     $'7\tSpec Card, Clock & Tools | card flex clock copy clipboard watch\tSpec Card & Clock\tinstant card big clock copy'
-    $'P_CARD\tInstant Spec Card | card flex cpu ram disk battery top procs palette\tInstant Spec Card\trounded hardware card'
+    $'P_CARD\tSpec Card | card flex cpu ram disk battery top procs palette\tSpec Card\trounded hardware card'
     $'P_CLOCK\tBig-Font Digital Clock | clock time date 12h 24h\tBig-Font Digital Clock\tcentered digital clock'
     $'P_COPY\tCopy Snapshot to Clipboard | copy clip clipboard txt md osc52\tCopy to Clipboard\twl-copy xclip pbcopy osc52'
     $'8\tWorkspace, Profiles & Export | workspace profile clone rename diff ffpack svg dotfiles\tWorkspace & Export\tprofiles ffpack svg autostart'
@@ -267,13 +267,13 @@ _tui_command_palette() {
     $'P_FFPACK\tExport Portable .ffpack Bundle | export ffpack bundle archive share\tExport .ffpack Bundle\tportable bundle archive'
     $'P_DOTFILES\tExport Clean Dotfiles Folder | dotfiles export stow git repo\tExport Clean Dotfiles\tclean git stow export'
     $'P_AUTOSTART\tShell Autostart Manager | autostart bashrc zshrc fish startup login\tShell Autostart Manager\tbashrc zshrc fish startup'
-    $'P_WATCH\tWatch Mode Sidebar | watch monitor loop refresh interval\tWatch Mode Sidebar\tzero-flicker watch loop'
-    $'9\tSystem, Linter & History | system lint profiler bench cache backups undo redo history doctor\tSystem & History\tlint profiler time-machine'
-    $'P_HISTORY\tUndo Time-Machine | history timeline undo snapshots restore diff\tUndo Time-Machine\tbrowse diff restore history'
-    $'P_LINT\tConfig Linter & Health Score | lint check validate score fix broken\tConfig Linter (0-100)\tcheck syntax paths caps fix'
+    $'P_WATCH\tWatch Mode Sidebar | watch monitor loop refresh interval\tWatch Mode Sidebar\trefresh every 2s'
+    $'9\tSystem, Linter & History | system lint profiler bench cache backups undo redo history doctor\tSystem & History\tlint profiler history'
+    $'P_HISTORY\tUndo History | history timeline undo snapshots restore diff\tUndo History\tbrowse diff restore history'
+    $'P_LINT\tConfig Check | lint check validate score fix broken\tConfig Linter (0-100)\tcheck syntax paths caps fix'
     $'P_PROF\tModule Latency Profiler | bench benchmark modules speed slow ms profile\tModule Latency Profiler\tper-module ms benchmark'
     $'P_CACHE\tCache & Storage Manager | cache disk usage prune clean temp backups\tCache & Storage Manager\tdisk usage safe prune'
-    $'P_CAPS\tTerminal Capability Matrix | caps kitty sixel iterm truecolor ssh fallback\tTerminal Capabilities\tkitty sixel truecolor ssh'
+    $'P_CAPS\tTerminal Capabilities | caps kitty sixel iterm truecolor ssh fallback\tTerminal Capabilities\tkitty sixel truecolor ssh'
     $'b\tBackups & Cache | backup restore reset config cache\tBackups & Cache\tbackup restore cache prune'
     $'0\tFetch 3D & Neofetch | fetch neofetch gallery import\tFetch 3D & Neofetch\tfetch 3d neofetch import'
     $'M\tCreate & Automate | anim animation record card rules log alias selftest\tCreate & Automate\tanimations cards rules journal'

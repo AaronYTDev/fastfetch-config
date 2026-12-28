@@ -1,4 +1,4 @@
-import json, math, os, queue, random, re, select, signal, shutil, struct, subprocess, sys, termios, threading, time, tty, unicodedata
+import json, math, os, random, re, select, signal, shutil, subprocess, sys, termios, time, tty, unicodedata
 
 category = sys.argv[1]
 mode = sys.argv[2].lower()
@@ -560,7 +560,7 @@ def prompt_inline_text(prompt_label, default_val=""):
                     buf.append(k)
     return None
 
-# ── MODE 1: INTERACTIVE GRABBER HAND (`ff fx hand` / `ff grab`) ──
+# ff fx hand
 def run_hand_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -754,7 +754,7 @@ def run_hand_fx():
         if dt < 0.025:
             time.sleep(0.025 - dt)
 
-# ── MODE 2: INTERACTIVE 3D EXTRUDED LOGO (`ff 3d` / `ff fx 3d`) ──
+# ff 3d
 def run_3d_fx():
     clear_mode_screen()
     pts_raw = []
@@ -954,7 +954,7 @@ def run_3d_fx():
     finally:
         persist_3d()
 
-# ── MODE 3: CHOMP / PAC-MAN EATING YOUR OUTPUT (`ff chomp` / `ff fx chomp`) ──
+# ff chomp
 def run_chomp_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -1059,7 +1059,7 @@ def run_chomp_fx():
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── MODE 4: LOGO LASER CANNON (`ff laser` / `ff fx laser`) ──
+# ff laser
 def run_laser_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -1174,7 +1174,7 @@ def run_laser_fx():
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── MODE 5: 2D RIGID-BODY / PARTICLE GRAVITY PHYSICS (`ff gravity` / `ff fx gravity`) ──
+# ff gravity
 def run_gravity_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -1358,7 +1358,7 @@ def run_gravity_fx():
         write_tty("".join(out))
         time.sleep(0.024)
 
-# ── MODE 5B: BLACK HOLE VORTEX (`ff vortex` / `ff fx vortex`) ──
+# ff vortex
 def run_vortex_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -1454,7 +1454,7 @@ def run_vortex_fx():
         write_tty("".join(out))
         time.sleep(0.025)
 
-# ── MODE 5C: LOGO FIREWORKS SHOW (`ff fireworks` / `ff fx fireworks`) ──
+# ff fireworks
 def run_fireworks_fx():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -1537,7 +1537,7 @@ def run_fireworks_fx():
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── MODE 5D: LIVE SYSTEM TELEMETRY PULSE (`ff pulse` / `ff fx pulse`) ──
+# ff pulse
 def read_pulse_metrics(prev_stat):
     cpu_pct = 0.0
     cur_stat = prev_stat
@@ -1664,7 +1664,7 @@ def run_pulse_fx():
         finish_frame(out, body_h + extra_rows, rows, footer)
         time.sleep(0.05)
 
-# ── MODE 6: MULTI-SHADER ENGINE (MATRIX / RAINBOW / GLITCH / WAVE / FIRE) ──
+# ff matrix, rainbow, glitch, wave and fire
 def run_shader_fx(kind):
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -1805,7 +1805,7 @@ def run_shader_fx(kind):
         finish_frame(out, max_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 1: PLAYABLE SNAKE INSIDE LOGO + UNBOUNDED OUTPUT-EATING MODE (`ff game snake`) ──
+# ff game snake
 def run_snake_game():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -1999,7 +1999,7 @@ def run_snake_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.062 if dx != 0 else 0.08)
 
-# ── GAME 2: LOGO BRICK-BREAKER / BREAKOUT (`ff game breakout`) ──
+# ff game breakout
 def run_breakout_game():
     clear_mode_screen()
     cols, rows = get_term_size()
@@ -2182,7 +2182,7 @@ def run_breakout_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 3: PLAYABLE TETRIS INSIDE THE LOGO AREA (`ff game tetris`) ──
+# ff game tetris
 def run_tetris_game():
     clear_mode_screen()
     W, H = 10, 18
@@ -2372,7 +2372,7 @@ def run_tetris_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 4: 3D RAYCASTER (DOOM / WOLF3D) INSIDE THE LOGO AREA (`ff game doom`) ──
+# ff game doom
 def run_doom_game():
     clear_mode_screen()
     world_map = [
@@ -2750,7 +2750,7 @@ def run_doom_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 5: FLAPPY LOGO (`ff game flappy`) & GAME 6: CONWAY'S LIFE (`ff game life`) ──
+# ff game flappy
 def run_flappy_game():
     clear_mode_screen()
     bw, bh = 36, 16
@@ -2916,7 +2916,7 @@ def run_life_game():
         write_tty("".join(out))
         time.sleep(0.055)
 
-# ── GAME 7: SPACE INVADERS INSIDE LOGO (`ff game invaders` / `ff invaders`) ──
+# ff game invaders
 def run_invaders_game():
     clear_mode_screen()
     bw, bh = 38, 17
@@ -3103,7 +3103,7 @@ def run_invaders_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.03)
 
-# ── GAME 8: NEON ARCADE PONG INSIDE LOGO (`ff game pong` / `ff pong`) ──
+# ff game pong
 def run_pong_game():
     clear_mode_screen()
     bw, bh = 38, 17
@@ -3226,7 +3226,7 @@ def run_pong_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.025)
 
-# ── GAME 9: 2048 PUZZLE INSIDE LOGO (`ff game 2048` / `ff 2048`) ──
+# ff game 2048
 def run_2048_game():
     clear_mode_screen()
     board = [[0] * 4 for _ in range(4)]
@@ -3355,7 +3355,7 @@ def run_2048_game():
         finish_frame(out, total_h, rows, footer)
         time.sleep(0.03)
 
-# ── MODE 10: UNIFIED INTERACTIVE CANVAS & MULTI-FX STAGE (`ff interact` / `ff sandbox`) ──
+# ff interact
 _MOD_KEY_ALIASES = {
     "os": "os", "osname": "os", "distro": "os",
     "host": "host", "kernel": "kernel", "uptime": "uptime",
@@ -3423,7 +3423,7 @@ def run_interact_sandbox():
     overlays = ["none", "rainbow", "matrix", "glitch", "fire", "wave"]
     cur_active = read_active_fx()
     ov_idx = overlays.index(cur_active) if cur_active in overlays else 0
-    toast = "Unified Canvas: Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [a]Toggle ffFX [Tab]FX"
+    toast = "Click/↑↓ line [Enter]Edit [+]Add [x]Del [s]Shader [a]Toggle ffFX [Tab]FX"
     drops = [random.randint(-15, 30) for _ in range(250)]
     glyphs = "0123456789ABCDEF@#$%&*+"
     sparks = []
@@ -3624,7 +3624,7 @@ def run_interact_sandbox():
             ov_tag = f"  \x1b[1;35m[Shader: {ov.upper()}]\x1b[0m" if ov != "none" else ""
             ff_cur = read_active_fx()
             ff_tag = f"  \x1b[1;32m[ff FX: {ff_cur.upper()}]\x1b[0m" if ff_cur != "none" else "  \x1b[2m[ff FX: OFF]\x1b[0m"
-            out.append(f" \x1b[1;36mFASTFETCH UNIFIED INTERACTIVE CANVAS\x1b[0m{ov_tag}{ff_tag}\x1b[K\r\n")
+            out.append(f" \x1b[1;36mEDIT ON SCREEN\x1b[0m{ov_tag}{ff_tag}\x1b[K\r\n")
             out.append("\x1b[36m" + ("─" * min(cols - 1, 96)) + "\x1b[0m\x1b[K\r\n")
 
         for r in range(max_h):

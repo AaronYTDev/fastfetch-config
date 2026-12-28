@@ -1,12 +1,13 @@
-# ── Logo Colors & Themes ────────────────────────────────────
+# Logo Colors & Themes
 get_colors() {
   jq_read -r '(.logo.color // {}) | to_entries[] | select(.value != "") | "\(.key): \(.value)"' "$CONFIG_FILE" 2>/dev/null || true
 }
 
 set_color() {
   local slot="${1:-}" raw_c="${2:-}"
-  [ -z "$slot" ] || [ -z "$raw_c" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>" >&2; return 1; }
+  [ -z "$slot" ] || [ -z "$raw_c" ] && { echo "Usage: ff color <slot(1-9)> <color>" >&2; return 1; }
   local color_val; color_val=$(resolve_color "$raw_c")
+  _check_color "$color_val" || return 1
   case "$slot" in
     ''|*[!0-9]*) echo "Warning: slot '$slot' is not a number" >&2; return 1 ;;
     *) if [ "$slot" -lt 1 ] || [ "$slot" -gt 9 ] 2>/dev/null; then
@@ -18,7 +19,7 @@ set_color() {
   echo -e "Logo color $slot set to: $(_hex_swatch "$color_val") $color_val"
 }
 
-# Unified Color Theme Registry (single source of truth for CLI, TUI, and Live Preview)
+# Color themes
 # Format: name<TAB>c1 c2 c3 c4 c5 c6
 _theme_registry() {
   cat <<'THEMES'
@@ -45,6 +46,7 @@ THEMES
 
 _sync_fx_theme_accents() {
   local hex1="$1" hex2="${2:-$1}" tname="${3:-}"
+  [ "${FF_DRY_RUN:-0}" -eq 1 ] && return 0
   command -v python3 &>/dev/null || return 0
   python3 - "$CONFIG_DIR/.fx_prefs.json" "$hex1" "$hex2" "$tname" << 'PYFXSYNC' 2>/dev/null || true
 import json, os, sys
@@ -183,7 +185,7 @@ PYGRAD
   echo -e "Applied smooth gradient ${C_BOLD}${gname}${C_RST}: $(_hex_swatch "$s1")$(_hex_swatch "$s2")$(_hex_swatch "$s3")$(_hex_swatch "$s4")$(_hex_swatch "$s5")$(_hex_swatch "$s6")"
 }
 
-# WCAG 2.1 Terminal Contrast Auditor & Auto-Fixer
+# ff color audit (WCAG 2.1 contrast)
 audit_colors() {
   local fix=0 bg_mode="auto" arg=""
   for arg in "$@"; do
@@ -205,7 +207,7 @@ PYAUDIT
     _push_undo_snapshot
     printf '%s\n' "$fixed_json" > "$CONFIG_FILE"
     rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
-    ok "Harmonized low-contrast colors (run 'ff undo' to revert)"
+    ok "Fixed the low-contrast colors (run 'ff undo' to revert)"
   fi
 }
 

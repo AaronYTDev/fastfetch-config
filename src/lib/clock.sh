@@ -1,4 +1,4 @@
-# ── Crisp Big-Font Digital Clock (`ff clock [12h|24h] [--once]`) ──
+# ff clock
 run_clock_mode() {
   command -v python3 &>/dev/null || { date; return 0; }
   local mode24="1" once="0" arg=""

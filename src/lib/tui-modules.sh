@@ -1,11 +1,10 @@
-# ── TUI Helpers (Flicker-Free Buffered Frames + Arrow Keys) ─
 _tui_pause() {
   _cursor_show
   echo -n "Press enter..."
   read -r _ </dev/tty 2>/dev/null || true
 }
 
-# ── TUI Unified 3-Tab Module, Catalog & Preset Studio ─────────
+# Module menu
 tui_module_studio() {
   local tab="${1:-1}"
   [[ "$tab" =~ ^[123]$ ]] || tab=1
@@ -104,7 +103,7 @@ tui_module_studio() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}Module, Catalog & Layout Studio${C_RST}   ${C_DIM}(${active_total} active)${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Modules${C_RST}   ${C_DIM}(${active_total} active)${C_RST}"
     _f_blank
     _f_sep
     local tab_row="$_FRAME_ROW"
@@ -199,16 +198,16 @@ tui_module_studio() {
     else
       local -a p_keys=("1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "0")
       local -a p_lbls=(
-        "Default       (18 balanced modules)"
-        "Minimal       (11 core essentials)"
+        "Default       (18 modules)"
+        "Minimal       (11 modules)"
         "Dev           (editor, shell, terminal, CPU/GPU/RAM)"
         "Laptop        (battery, power, brightness, Wi-Fi/BT)"
-        "Compact Nerd  (crisp Nerd Font icons & tight alignment)"
+        "Compact Nerd  (Nerd Font icons, tight spacing)"
         "Pfetch        (ultra-compact 6 lines)"
         "Neofetch      (classic neofetch layout)"
         "Hardware      (CPU, GPU, Vulkan, disks, power)"
         "Server        (IP, loadavg, procs, users)"
-        "Full          (45+ comprehensive modules)"
+        "Full          (45+ modules)"
         "Logo-Only     (0 modules - media player mode)"
         "Back to Main Menu"
       )
@@ -346,8 +345,7 @@ tui_module_studio() {
           local new_m=""
           read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Module name to add (e.g. os, title, cpu, colors, battery): ")" new_m </dev/tty
           if [ -n "$new_m" ]; then
-            add_module "$new_m" >/dev/null 2>&1 || true
-            toast="Added: ${new_m}"
+            add_module "$new_m" >/dev/null 2>&1 && toast="Added: ${new_m}" || toast="Unknown module: ${new_m}"
             dirty=1
           fi
           printf '\033[2J\033[H' ;;

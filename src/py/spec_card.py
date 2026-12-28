@@ -1,4 +1,4 @@
-import getpass, json, os, platform, shutil, socket, subprocess, sys, time
+import getpass, json, os, platform, socket, subprocess, time
 
 acc_map = {
     "cyan":     ((56, 189, 248), (125, 242, 255)),

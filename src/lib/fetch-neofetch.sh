@@ -1,4 +1,4 @@
-# ── Real Binary Lookup (skips ~/.local/bin wrapper) ─────────
+# Real Binary Lookup (skips ~/.local/bin wrapper)
 _find_real_bin() {
   local target="$1" self_dir="$HOME/.local/bin" p=""
   local script_dir=""
@@ -16,7 +16,7 @@ _find_real_bin() {
   return 1
 }
 
-# ── One-shot Fastfetch Preset Styles ─────────────────────────
+# One-shot Fastfetch Preset Styles
 run_fetch_style() {
   local style="${1:-}"
   case "$style" in
@@ -53,10 +53,8 @@ run_fetch_style() {
   return "$rc"
 }
 
-# ═════════════════════════════════════════════════════════════
 # fetch (areofyl/fetch 3D Spinning Logo) Config Editor & TUI
 # Edits ~/.config/fetch/config and ~/.config/fetch/logo.txt
-# ═════════════════════════════════════════════════════════════
 FETCH_CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fetch"
 FETCH_CFG_FILE="$FETCH_CFG_DIR/config"
 FETCH_LOGO_FILE="$FETCH_CFG_DIR/logo.txt"
@@ -970,10 +968,8 @@ manage_fetch_cmd() {
   esac
 }
 
-# ═════════════════════════════════════════════════════════════
 # Neofetch Config Editor, Logo Gallery, TUI & Fastfetch Import
 # Directly edits ~/.config/neofetch/config.conf when installed
-# ═════════════════════════════════════════════════════════════
 NF_CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/neofetch"
 NF_CFG_FILE="$NF_CFG_DIR/config.conf"
 NF_UNDO_FILE="$NF_CFG_DIR/.undo_config.conf"
@@ -1942,7 +1938,7 @@ run_neofetch_compat() {
   run_fetch_style neofetch "${ff_args[@]}"
 }
 
-# Portable unified diff helper (safe on GNU diff, BSD/macOS diff, and busybox)
+# diff -u for GNU, BSD and busybox
 _safe_diff() {
   local f1="$1" f2="$2"
   if command -v diff &>/dev/null; then

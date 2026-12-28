@@ -1,4 +1,4 @@
-# ── Named Profiles (save, load, clone, rename, diff, export, delete) ────
+# Named Profiles (save, load, clone, rename, diff, export, delete)
 manage_profile() {
   local sub="${1:-}" name="${2:-}" arg3="${3:-}"
   mkdir -p "$PROFILES_DIR"
@@ -17,13 +17,13 @@ manage_profile() {
         printf '  %-24s  (%2s mods, %s)\n' "$(basename "$f" .jsonc)" "$pmods" "$(stat_mtime_str "$f")"
       done ;;
     save|create)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile save <name>"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile save <name>"; return 1; }
       local slug=""
       slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
       cp -f "$CONFIG_FILE" "$PROFILES_DIR/$slug.jsonc"
       ok "Saved profile '$slug'" ;;
     load|use|apply)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile load <name>"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile load <name>"; return 1; }
       local slug=""
       slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
       local src="$PROFILES_DIR/$slug.jsonc"
@@ -33,7 +33,7 @@ manage_profile() {
       rm -f "$FIT_CACHE" "$SCALED_META" "$FAST_META" 2>/dev/null || true
       ok "Loaded profile '$slug'" ;;
     clone|cp|copy)
-      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: fastfetch-config profile clone <src> <dest>"; return 1; }
+      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: ff profile clone <src> <dest>"; return 1; }
       local s1="" s2=""
       s1=$(_safe_slug "$name") || { err "Invalid source profile name"; return 1; }
       s2=$(_safe_slug "$arg3") || { err "Invalid destination profile name"; return 1; }
@@ -41,7 +41,7 @@ manage_profile() {
       cp -f "$PROFILES_DIR/$s1.jsonc" "$PROFILES_DIR/$s2.jsonc"
       ok "Cloned profile '$s1' -> '$s2'" ;;
     rename|mv)
-      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: fastfetch-config profile rename <old> <new>"; return 1; }
+      [ -z "$name" ] || [ -z "$arg3" ] && { echo "Usage: ff profile rename <old> <new>"; return 1; }
       local s1="" s2=""
       s1=$(_safe_slug "$name") || { err "Invalid source profile name"; return 1; }
       s2=$(_safe_slug "$arg3") || { err "Invalid new profile name"; return 1; }
@@ -49,7 +49,7 @@ manage_profile() {
       mv -f "$PROFILES_DIR/$s1.jsonc" "$PROFILES_DIR/$s2.jsonc"
       ok "Renamed profile '$s1' -> '$s2'" ;;
     diff)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile diff <name> [other]"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile diff <name> [other]"; return 1; }
       local s1="" s2="" f1="" f2="$CONFIG_FILE"
       s1=$(_safe_slug "$name") || { err "Invalid profile name"; return 1; }
       f1="$PROFILES_DIR/$s1.jsonc"
@@ -61,7 +61,7 @@ manage_profile() {
       fi
       _safe_diff "$f1" "$f2" ;;
     export)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile export <name> [out.ffpack]"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile export <name> [out.ffpack]"; return 1; }
       local s1=""
       s1=$(_safe_slug "$name") || { err "Invalid profile name"; return 1; }
       local src="$PROFILES_DIR/$s1.jsonc"
@@ -74,7 +74,7 @@ manage_profile() {
       CONFIG_FILE="$saved_cfg"
       return "$rc" ;;
     delete|remove|rm)
-      [ -z "$name" ] && { echo "Usage: fastfetch-config profile delete <name>"; return 1; }
+      [ -z "$name" ] && { echo "Usage: ff profile delete <name>"; return 1; }
       local slug=""
       slug=$(_safe_slug "$name") || { err "Invalid profile name: '$name'"; return 1; }
       local src="$PROFILES_DIR/$slug.jsonc"
@@ -82,7 +82,7 @@ manage_profile() {
       rm -f "$src"
       echo "Deleted profile '$slug'" ;;
     *)
-      echo "Usage: fastfetch-config profile <list|save|load|clone|rename|diff|export|delete> [name] [arg]" ;;
+      echo "Usage: ff profile <list|save|load|clone|rename|diff|export|delete> [name] [arg]" ;;
   esac
 }
 

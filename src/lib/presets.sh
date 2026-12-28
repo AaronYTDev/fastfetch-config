@@ -1,4 +1,4 @@
-# ── Module presets ───────────────────────────────────────────
+# Module presets
 preset_modules() {
   case "$1" in
     default) gen_default_config | jq -c '.modules' ;;
@@ -40,7 +40,7 @@ apply_preset() {
   local name="${1:-}" mods count
   case "$name" in
     default|minimal|pfetch|neofetch|dev|developer|laptop|mobile|compact-nerd|nerd|hardware|server|full|none|empty|logo|logo-only|logoonly|player|youtube|clean) ;;
-    "") echo "Usage: fastfetch-config preset <default|minimal|pfetch|neofetch|dev|laptop|compact-nerd|hardware|server|full|logo-only>"; return 1 ;;
+    "") echo "Usage: ff preset <default|minimal|pfetch|neofetch|dev|laptop|compact-nerd|hardware|server|full|logo-only>"; return 1 ;;
     *) echo "Unknown preset: $name"; echo "Presets: default, minimal, pfetch, neofetch, dev, laptop, compact-nerd, hardware, server, full, logo-only"; return 1 ;;
   esac
   mods=$(preset_modules "$name")
@@ -56,23 +56,23 @@ apply_preset() {
   fi
 }
 
-# ── Curated Cohesive Style Recipes (`ff style <name|list>`) ──
+# ff style
 apply_style_recipe() {
   local name="${1:-list}"
   case "${name,,}" in
     ""|list|ls)
-      echo -e "${C_ACC_B}${C_BOLD}Curated Style Recipes${C_RST} (one-command theme + layout + frame + bars):"
-      echo "  minimal-mac    Sleek macOS minimal layout, soft slate palette, clean spacing"
-      echo "  cyberpunk      Synthwave neon gradient, sharp frame, pill bars, dev modules"
+      echo -e "${C_ACC_B}${C_BOLD}Styles${C_RST} (theme, modules, frame and bars in one go):"
+      echo "  minimal-mac    few modules, slate colors, no bars"
+      echo "  cyberpunk      synthwave gradient, sharp frame, pill bars"
       echo "  nordic         Nord ice palette, rounded frame, slim line bars, laptop modules"
-      echo "  retro-crt      Phosphor Matrix green, double border, block bars, neofetch layout"
+      echo "  retro-crt      green on black, double border, neofetch layout"
       echo "  clean-dev      Tokyo Night palette, aligned 12-col keys, slim bars, dev modules"
-      echo "  ultra-minimal  Pfetch 6-line ultra-fast layout, Catppuccin palette, minimal frame"
-      echo "  tokyo-glass    Rose-Pine pastel glass look, dots bars, icon-only keys, compact-nerd"
+      echo "  ultra-minimal  six lines like pfetch, Catppuccin colors"
+      echo "  tokyo-glass    Rose Pine pastels, dotted bars, icons only"
       return 0 ;;
     minimal-mac|cyberpunk|nordic|retro-crt|clean-dev|ultra-minimal|tokyo-glass) ;;
     *)
-      warn "Unknown style recipe: '$name'"
+      warn "Unknown style: '$name'"
       echo "Available: minimal-mac, cyberpunk, nordic, retro-crt, clean-dev, ultra-minimal, tokyo-glass"
       return 1 ;;
   esac
@@ -131,6 +131,6 @@ apply_style_recipe() {
       manage_display icons icon-only >/dev/null 2>&1 || true ;;
   esac
   _SKIP_UNDO=0
-  ok "Applied curated style recipe: ${C_BOLD}${name,,}${C_RST} (single undo step saved - run 'ff' to see it)"
+  ok "Applied style: ${C_BOLD}${name,,}${C_RST} ('ff undo' reverts it)"
 }
 

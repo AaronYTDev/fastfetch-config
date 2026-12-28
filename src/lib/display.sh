@@ -1,4 +1,4 @@
-# ── Display settings ─────────────────────────────────────────
+# Display settings
 manage_display() {
   local sub="${1:-}" val="${2:-}" val2="${3:-}"
   case "$sub" in
@@ -33,11 +33,11 @@ manage_display() {
             echo "Responsive auto-layout: OFF"
           fi ;;
         *)
-          echo "Usage: fastfetch-config display responsive <on|off|toggle|status>"
+          echo "Usage: ff display responsive <on|off|toggle|status>"
           return 1 ;;
       esac ;;
     separator|sep)
-      [ -z "$val" ] && { echo "Usage: fastfetch-config display separator <str|reset>"; return 1; }
+      [ -z "$val" ] && { echo "Usage: ff display separator <str|reset>"; return 1; }
       if [ "$val" = "reset" ] || [ "$val" = "auto" ]; then
         jq_apply 'del(.display.separator)'
         echo "Display separator reset to default"
@@ -46,7 +46,7 @@ manage_display() {
         echo "Display separator set to: '$val'"
       fi ;;
     color|keycolor)
-      [ -z "$val" ] && { echo "Usage: fastfetch-config display color <color|reset> [title-color]"; return 1; }
+      [ -z "$val" ] && { echo "Usage: ff display color <color|reset> [title-color]"; return 1; }
       if [ "$val" = "reset" ] || [ "$val" = "auto" ]; then
         jq_apply 'del(.display.color)'
         echo "Display colors reset to default"
@@ -55,6 +55,7 @@ manage_display() {
         hex=$(resolve_color "$val")
         thex="$hex"
         [ -n "$val2" ] && thex=$(resolve_color "$val2")
+        _check_color "$hex" && _check_color "$thex" || return 1
         jq_apply --arg c "$hex" --arg t "$thex" '.display = ((.display // {}) + {color: ((.display.color // {}) + {keys: $c, title: $t})})'
         echo "Display colors set: keys=$hex title=$thex"
       fi ;;
@@ -67,7 +68,7 @@ manage_display() {
           jq_apply 'del(.display.separator, .display.disableLinewrap) | .logo.padding = {right: 4}'
           echo "Compact display mode disabled" ;;
         *)
-          echo "Usage: fastfetch-config display compact <on|off>" ;;
+          echo "Usage: ff display compact <on|off>" ;;
       esac ;;
     bars|bar)
       case "$val" in
@@ -84,14 +85,14 @@ manage_display() {
           jq_apply '.display = ((.display // {}) + {percent: {type: 3}, bar: {char: {elapsed: "●", total: "○"}, width: 10}})'
           ok "Progress bars enabled (dots: ●○, width 10)" ;;
         width)
-          is_numeric "$val2" && [ "$val2" -ge 4 ] && [ "$val2" -le 30 ] || { echo "Usage: fastfetch-config display bars width <4-30>"; return 1; }
+          is_numeric "$val2" && [ "$val2" -ge 4 ] && [ "$val2" -le 30 ] || { echo "Usage: ff display bars width <4-30>"; return 1; }
           jq_apply --argjson w "$val2" '.display = ((.display // {}) + {percent: {type: 3}, bar: ((.display.bar // {}) + {width: $w})})'
           ok "Progress bar width set to $val2" ;;
         off|none|reset)
           jq_apply 'del(.display.percent, .display.bar)'
           ok "Progress bars disabled" ;;
         *)
-          echo "Usage: fastfetch-config display bars <on|blocks|line|pill|dots|width N|off>" ;;
+          echo "Usage: ff display bars <on|blocks|line|pill|dots|width N|off>" ;;
       esac ;;
     keywidth|kw)
       if [ "$val" = "auto" ] || [ "$val" = "reset" ]; then
@@ -101,7 +102,7 @@ manage_display() {
         jq_apply --argjson w "$val" '.display = ((.display // {}) + {key: ((.display.key // {}) + {width: $w})})'
         ok "Key column width aligned to $val cols"
       else
-        echo "Usage: fastfetch-config display keywidth <4-40|auto>"
+        echo "Usage: ff display keywidth <4-40|auto>"
         return 1
       fi ;;
     icons|icon)
@@ -119,7 +120,7 @@ manage_display() {
           jq_apply '.display = ((.display // {}) + {key: ((.display.key // {}) + {type: "none"})})'
           ok "Module key labels hidden" ;;
         *)
-          echo "Usage: fastfetch-config display icons <nerd|icon-only|ascii|none>"
+          echo "Usage: ff display icons <nerd|icon-only|ascii|none>"
           return 1 ;;
       esac ;;
     frame)
@@ -145,7 +146,7 @@ manage_display() {
           set_module_text separator "auto" >/dev/null 2>&1 || true
           ok "Reset display frame style to default" ;;
         *)
-          echo "Usage: fastfetch-config display frame <rounded|sharp|double|minimal|none>"
+          echo "Usage: ff display frame <rounded|sharp|double|minimal|none>"
           return 1 ;;
       esac ;;
     reset)
@@ -153,7 +154,7 @@ manage_display() {
       rm -f "$CONFIG_DIR/.responsive_mode" 2>/dev/null || true
       echo "All display settings reset to default" ;;
     *)
-      echo "Usage: fastfetch-config display <show|separator|color|compact|bars|keywidth|icons|frame|responsive|reset> [value]" ;;
+      echo "Usage: ff display <show|separator|color|compact|bars|keywidth|icons|frame|responsive|reset> [value]" ;;
   esac
 }
 

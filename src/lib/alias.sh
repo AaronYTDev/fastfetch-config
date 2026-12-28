@@ -1,4 +1,4 @@
-# ── Personal Shortcuts (ff alias) ─────────────────────────────
+# ff alias
 _alias_lookup() {
   local want="${1:-}" line="" name=""
   [ -f "$ALIAS_FILE" ] || return 1
@@ -40,6 +40,7 @@ alias_cmd() {
       fi
       _safe_slug "$name" >/dev/null 2>&1 || { err "Invalid shortcut name (letters, numbers, dot, dash, underscore)"; return 1; }
       _canonical_module "$name" >/dev/null 2>&1 && { err "'$name' is already a module name"; return 1; }
+      _is_command "$name" && { err "'$name' is already a command, so the shortcut would never run"; return 1; }
       local cmdline="$*"
       local tmp="$ALIAS_FILE.tmp.$$"
       mkdir -p "$CONFIG_DIR"

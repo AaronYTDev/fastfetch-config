@@ -1,6 +1,6 @@
-# ── Randomize logo + theme combo & Benchmark ────────────────
+# Randomize logo + theme combo & Benchmark
 shuffle_setup() {
-  cp -f "$CONFIG_FILE" "$UNDO_FILE" 2>/dev/null || true
+  _push_undo_snapshot
   _SKIP_UNDO=1
   set_random_logo || { _SKIP_UNDO=0; return 1; }
   apply_color_theme random || true

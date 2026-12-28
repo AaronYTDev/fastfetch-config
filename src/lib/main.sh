@@ -1,14 +1,41 @@
-# ── Main dispatch ────────────────────────────────────────────
+# Main dispatch
+# Only commands whose writes go through jq_apply, or that check FF_DRY_RUN
+# themselves. Anything else is refused rather than run for real.
+_dry_run_supported() {
+  case "${1:-}" in
+    logo)
+      case "${2:-}" in
+        remove|rm|delete|del|install|ascii|art|blocks|braille|fetch|dl|download|url) return 1 ;;
+        */*) return 1 ;; # would copy the file or download it
+      esac ;;
+    color)
+      [ "${2:-}" != "audit" ] ;;
+    backup|--backup)
+      case "${2:-}" in remove|rm) return 1 ;; esac ;;
+    chafa|kitty|image)
+      case "${3:-}" in */*) return 1 ;; esac ;;
+    osname-logo|os|osname|display|preset|style|recipe|recipes|\
+    set|get|undo|redo|reset|restore|--restore|--restore=*|--backup=*|\
+    module|modules|var|variable|logo-only|status|diff|uninstall) ;;
+    *) _canonical_module "${1:-}" >/dev/null ;;
+  esac
+}
+
 main() {
   if [ "${1:-}" = "--dry-run" ]; then
     FF_DRY_RUN=1
     shift
+    if ! _dry_run_supported "$@"; then
+      err "--dry-run can't preview 'ff $*', so nothing was run"
+      return 1
+    fi
   fi
   case "${1:-}" in
     version|--version|-V) echo "fastfetch-config $VERSION"; return 0 ;;
     print-default-config|--print-default-config) gen_default_config; return 0 ;;
-    help|--help|-h)       usage; return 0 ;;
+    help|--help|-h)       show_help "${2:-}"; return $? ;;
     completions|completion) print_completions "${2:-}" "${3:-}"; return 0 ;;
+    uninstall)            shift; uninstall_ff "$@"; return $? ;;
     selftest|self-test|smoke)
       shift; selftest_run "$@"; return $? ;;
     config-path|configpath) echo "$CONFIG_FILE"; return 0 ;;
@@ -54,7 +81,7 @@ main() {
     neofetch)
       shift; run_neofetch_compat "$@" ;;
     osname-logo)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config osname-logo <name> [logoname]"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff osname-logo <name> [logoname]"; exit 1; }
       [ -z "${3:-}" ] && { set_osname "$2"; set_logo "$2"; } || { set_osname "$2"; set_logo "$3"; } ;;
     list-logos|list|ls)
       fastfetch --print-logos 2>&1 | head -100 || true; echo
@@ -90,11 +117,11 @@ main() {
           apply_color_gradient "${3:-list}" "${4:-}" ;;
         audit)
           shift 2; audit_colors "$@" ;;
-        search) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color search <term>"; exit 1; }
+        search) [ -z "${3:-}" ] && { echo "Usage: ff color search <term>"; exit 1; }
                 search_colors "$3" ;;
         reset) reset_colors ;;
         *)
-          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: fastfetch-config color <slot(1-9)> <color>"; echo "       fastfetch-config color off|on|toggle  (hide/show color blocks)"; echo "       fastfetch-config color theme <name|list|random>"; echo "       fastfetch-config color gradient <preset|c1> [c2]"; echo "       fastfetch-config color audit [--fix] [--light|--dark]"; echo "       fastfetch-config color list | reset"; exit 1; }
+          [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: ff color <slot(1-9)> <color>"; echo "       ff color off|on|toggle  (hide/show color blocks)"; echo "       ff color theme <name|list|random>"; echo "       ff color gradient <preset|c1> [c2]"; echo "       ff color audit [--fix] [--light|--dark]"; echo "       ff color list | reset"; exit 1; }
           set_color "$2" "$3" ;;
       esac ;;
     display)
@@ -114,12 +141,12 @@ main() {
         off|disable|auto) set_chafa off ;;
         "")
           echo "Image: $(get_image)"
-          echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [file]" ;;
+          echo "Usage: ff chafa [on|off|raw|fit|size] [file]" ;;
         *)
           if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_chafa on "$2"
           else
-            echo "Unknown option: $2"; echo "Usage: fastfetch-config chafa [on|off|raw|fit|size] [file]"
+            echo "Unknown option: $2"; echo "Usage: ff chafa [on|off|raw|fit|size] [file]"
           fi ;;
       esac ;;
     kitty)
@@ -132,13 +159,13 @@ main() {
         off|disable|auto)    set_kitty off ;;
         "")
           echo "Kitty: $(get_kitty)"
-          echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [file]" ;;
+          echo "Usage: ff kitty [on|icat|direct|protocol|off|size] [file]" ;;
         *)
           if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_kitty on "$2"
           else
             echo "Unknown option: $2"
-            echo "Usage: fastfetch-config kitty [on|icat|direct|protocol|off|size] [file]"
+            echo "Usage: ff kitty [on|icat|direct|protocol|off|size] [file]"
           fi ;;
       esac ;;
     gif|video)
@@ -178,7 +205,7 @@ main() {
           if _resolve_logo_file "$2" 1 >/dev/null 2>&1; then
             set_logo "$2"
           else
-            echo "Unknown option: $2"; echo "Usage: fastfetch-config image [on|raw|off|<file>]"
+            echo "Unknown option: $2"; echo "Usage: ff image [on|raw|off|<file>]"
           fi ;;
       esac ;;
     status)
@@ -208,7 +235,7 @@ main() {
     diff)
       diff_config "${2:-}" ;;
     search)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config search <term>"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff search <term>"; exit 1; }
       search_config "$2" ;;
     undo) undo_last "${2:-}" ;;
     redo) redo_last ;;
@@ -220,7 +247,7 @@ main() {
     tui-theme|accent) set_tui_accent "${2:-status}" ;;
     get)  get_config_path "${2:-.}" ;;
     set)
-      [ -z "${2:-}" ] || [ $# -lt 3 ] && { echo "Usage: fastfetch-config set <dot.path> <value>"; exit 1; }
+      [ -z "${2:-}" ] || [ $# -lt 3 ] && { echo "Usage: ff set <dot.path> <value>"; exit 1; }
       local _set_p="$2"; shift 2
       set_config_path "$_set_p" "$*" ;;
     snapshot|snap) export_snapshot "${2:-svg}" "${3:-}" ;;
@@ -238,26 +265,26 @@ main() {
         clear|none|empty|off)
           clear_all_modules ;;
         add)
-          [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module add <name>"; exit 1; }
+          [ -z "${3:-}" ] && { echo "Usage: ff module add <name>"; exit 1; }
           shift 2; add_module "$*" ;;
         custom)
-          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: fastfetch-config module custom <label> <text>"; exit 1; }
+          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: ff module custom <label> <text>"; exit 1; }
           local _mc_lbl="$3"; shift 3
           add_custom_module "$_mc_lbl" "$*" ;;
         cmd|command)
-          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: fastfetch-config module cmd <label> \"<shell-command>\""; exit 1; }
+          [ -z "${3:-}" ] || [ $# -lt 4 ] && { echo "Usage: ff module cmd <label> \"<shell-command>\""; exit 1; }
           local _md_lbl="$3"; shift 3
           add_command_module "$_md_lbl" "$*" ;;
         remove|rm|hide)
-          [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module remove <name|all>"; exit 1; }
+          [ -z "${3:-}" ] && { echo "Usage: ff module remove <name|all>"; exit 1; }
           shift 2; remove_module "$*" ;;
         move|mv|reorder)
-          [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: fastfetch-config module move <name> <position>"; exit 1; }
+          [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: ff module move <name> <position>"; exit 1; }
           is_numeric "$4" || { echo "Error: position must be a positive integer"; exit 1; }
           move_module "$3" "$4" ;;
-        set)   [ -z "${3:-}" ] || [ -z "${4:-}" ] || [ -z "${5:-}" ] && { echo "Usage: fastfetch-config module set <name> <key> <value>"; exit 1; }
+        set)   [ -z "${3:-}" ] || [ -z "${4:-}" ] || [ -z "${5:-}" ] && { echo "Usage: ff module set <name> <key> <value>"; exit 1; }
                set_module "$3" "$4" "$5" ;;
-        eset)  [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: fastfetch-config module eset <keyname> <formatname>"; exit 1; }
+        eset)  [ -z "${3:-}" ] || [ -z "${4:-}" ] && { echo "Usage: ff module eset <keyname> <formatname>"; exit 1; }
                local nlow; nlow=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
                [ "$(module_exists "$nlow")" -eq 0 ] && { echo "Module '$3' not found"; exit 1; }
                set_module "$nlow" "key" "$3"
@@ -268,12 +295,12 @@ main() {
             apply_preset default
           elif [ -n "${3:-}" ]; then
             shift 2; reset_module "$*"
-          else echo "Usage: fastfetch-config module reset <all|module-name>"; fi ;;
-        show|get) [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module show <name>"; exit 1; }
+          else echo "Usage: ff module reset <all|module-name>"; fi ;;
+        show|get) [ -z "${3:-}" ] && { echo "Usage: ff module show <name>"; exit 1; }
                   shift 2; show_module "$*" ;;
-        toggle)  [ -z "${3:-}" ] && { echo "Usage: fastfetch-config module toggle <name>"; exit 1; }
+        toggle)  [ -z "${3:-}" ] && { echo "Usage: ff module toggle <name>"; exit 1; }
                  shift 2; toggle_module "$*" ;;
-        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: fastfetch-config module [list|add|custom|cmd|remove|clear|toggle|move|set|eset|show|reset]"; exit 1 ;;
+        *) echo "Unknown subcommand: ${2:-}"; echo "Usage: ff module [list|add|custom|cmd|remove|clear|toggle|move|set|eset|show|reset]"; exit 1 ;;
       esac ;;
     reset)
       if [ -n "${2:-}" ]; then
@@ -293,13 +320,13 @@ main() {
     --backup=*)
       backup_config "${1#--backup=}" ;;
     restore|--restore)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config restore <name>"; echo "       fastfetch-config restore list"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff restore <name>"; echo "       ff restore list"; exit 1; }
       case "${2:-}" in list) list_backups ;; *) restore_config "$2" ;; esac ;;
     --restore=*)
       case "${1#--restore=}" in list) list_backups ;; *) restore_config "${1#--restore=}" ;; esac ;;
     export|export-config) export_config "${2:-}" ;;
     import|import-config)
-      [ -z "${2:-}" ] && { echo "Usage: fastfetch-config import <file>"; exit 1; }
+      [ -z "${2:-}" ] && { echo "Usage: ff import <file>"; exit 1; }
       import_config "$2" ;;
     diag|diagnostics) show_diag ;;
     update)
@@ -447,6 +474,14 @@ main() {
           FF_ALIAS_DEPTH=$(( ${FF_ALIAS_DEPTH:-0} + 1 )) main "${_aw[@]}" "$@"
           return $?
         fi
+      fi
+      # fastfetch only takes options, so any other word is a typo.
+      if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then
+        local _guess=""
+        _guess=$(_suggest_command "$1")
+        err "Unknown command '$1'.${_guess:+ Did you mean '$_guess'?}"
+        echo "Run 'ff help' to see what's available." >&2
+        return 1
       fi
       # Context rules switch profile/theme/logo when the place or time changes.
       _rules_autorun

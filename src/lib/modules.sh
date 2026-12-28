@@ -1,4 +1,4 @@
-# ── Modules ──────────────────────────────────────────────────
+# Modules
 get_default_pos() {
   case "$1" in
     title) echo 0 ;; separator) echo 1 ;; os) echo 2 ;; host) echo 3 ;;
@@ -25,11 +25,24 @@ module_exists() {
   jq_read -r --arg n "$name" '[.modules[] | select(if type == "string" then . == $n elif ($n == "os" and .type == "custom" and .key == "OS") then true else .type == $n end)] | length' "$CONFIG_FILE"
 }
 
+# An unknown name in .modules makes every fastfetch run fail, so check first.
+_known_module() {
+  local list=""
+  list=$(fastfetch --list-modules 2>/dev/null | sed -n 's/^[0-9]*) *\([A-Za-z]*\).*/\1/p' | tr '[:upper:]' '[:lower:]')
+  [ -z "$list" ] && return 0
+  grep -qxF -- "$1" <<< "$list"
+}
+
 add_module() {
   local name="${1:-}" cmod=""
   [ -z "$name" ] && return 0
   if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
   [ "$(module_exists "$name")" -gt 0 ] && { echo "Module '$name' already exists"; return 0; }
+  name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
+  if ! _known_module "$name"; then
+    err "Unknown module '$name' ('fastfetch --list-modules' prints them all)"
+    return 1
+  fi
   local pos; pos=$(get_default_pos "$name")
   if [ "$name" = "title" ]; then
     if [ "$(module_exists separator)" -eq 0 ]; then
@@ -62,7 +75,7 @@ add_module() {
 add_custom_module() {
   local key="${1:-}" fmt="${2:-}"
   if [ -z "$key" ] || [ -z "$fmt" ]; then
-    echo "Usage: fastfetch-config module custom <label> <text>"
+    echo "Usage: ff module custom <label> <text>"
     return 1
   fi
   jq_apply --arg k "$key" --arg f "$fmt" '.modules += [{type: "custom", key: $k, format: $f}]'
@@ -73,7 +86,7 @@ add_custom_module() {
 add_command_module() {
   local key="${1:-}" cmd_text="${2:-}"
   if [ -z "$key" ] || [ -z "$cmd_text" ]; then
-    echo "Usage: fastfetch-config module cmd <label> \"<shell-command>\""
+    echo "Usage: ff module cmd <label> \"<shell-command>\""
     return 1
   fi
   jq_apply --arg k "$key" --arg t "$cmd_text" '.modules += [{type: "command", key: $k, text: $t}]'
@@ -89,7 +102,7 @@ get_config_path() {
 set_config_path() {
   local path="${1:-}" val="${2:-}" expr="" rc=1
   if [ -z "$path" ] || [ $# -lt 2 ]; then
-    echo "Usage: fastfetch-config set <dot.path> <value>"
+    echo "Usage: ff set <dot.path> <value>"
     return 1
   fi
   expr=$(_jq_path_expr "$path")
@@ -142,7 +155,7 @@ remove_module() {
   echo "Removed module: $name"
 }
 
-# Smart typed property setter: preserves booleans, null, and integers
+# Set a property, keeping booleans, null and integers as they are
 set_module() {
   local name="$1" key="$2" value="$3" cmod=""
   if cmod=$(_canonical_module "$name"); then name="$cmod"; fi
@@ -220,7 +233,7 @@ toggle_module() {
   fi
 }
 
-# ── Shorthand Module Setters (e.g. `ff cpu "butt"`, `ff os off`, `ff colors off`) ─
+# Shorthand Module Setters (e.g. `ff cpu "butt"`, `ff os off`, `ff colors off`)
 _canonical_module() {
   local raw="${1:-}"
   [ -z "$raw" ] && return 1

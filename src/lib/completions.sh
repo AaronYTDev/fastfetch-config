@@ -1,9 +1,9 @@
-# ── Shell completions ────────────────────────────────────────
+# Shell completions
 print_completions() {
   local shell="${1:-}"
   case "$shell" in
     bash)
-      cat <<'EOF'
+      sed "s/@COMMANDS@/$FF_COMMANDS/" <<'EOF'
 # ff completions for bash. Load it with:
 #   eval "$(ff completions bash)"
 # or install automatically with: ff completions install bash
@@ -55,11 +55,16 @@ _ff_complete() {
     undo)      COMPREPLY=( $(compgen -W "list 1 2 3 5" -- "$cur") ); return ;;
     completions|completion) COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") ); return ;;
     update)    COMPREPLY=( $(compgen -W "check testing --force" -- "$cur") ); return ;;
+    uninstall) COMPREPLY=( $(compgen -W "--purge --yes" -- "$cur") ); return ;;
+    rules)     COMPREPLY=( $(compgen -W "list add remove test apply on off" -- "$cur") ); return ;;
+    anim)      COMPREPLY=( $(compgen -W "list new add import show play render set off remove" -- "$cur") ); return ;;
+    alias)     COMPREPLY=( $(compgen -W "list set remove" -- "$cur") ); return ;;
+    log)       COMPREPLY=( $(compgen -W "list note clear" -- "$cur") ); return ;;
     doctor|check) COMPREPLY=( $(compgen -W "--fix" -- "$cur") ); return ;;
     fx|effect|effects) COMPREPLY=( $(compgen -W "tui list toggle on off set status canvas hand grab 3d spin chomp pacman laser gravity physics vortex blackhole fireworks pulse sysmon matrix glitch wave rainbow fire random" -- "$cur") ); return ;;
     game|games|play|arcade) COMPREPLY=( $(compgen -W "tui list doom raycaster snake breakout tetris invaders pong 2048 flappy life random" -- "$cur") ); return ;;
   esac
-  COMPREPLY=( $(compgen -W "--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card record anim rules log alias selftest flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx effect grab hand 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game play arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui create gallery help completions" -- "$cur") )
+  COMPREPLY=( $(compgen -W "@COMMANDS@ --dry-run --start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title" -- "$cur") )
 }
 complete -F _ff_complete ff
 complete -F _ff_complete fetch
@@ -68,13 +73,13 @@ complete -F _ff_complete fastfetch-config
 EOF
       ;;
     zsh)
-      cat <<'EOF'
+      sed "s/@COMMANDS@/$FF_COMMANDS/" <<'EOF'
 #compdef ff fetch neofetch fastfetch-config
 # ff completions for zsh. Save it on your $fpath as _ff, or run:
 #   ff completions install zsh
 _ff() {
   local -a cmds
-  cmds=(--start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact style recipe card record anim rules log alias selftest flex clock copy history tui-theme accent sync-theme caps lint cache autostart watch snapshot snap dotfiles workspace get set undo redo logo logo-only player fx grab 3d chomp laser gravity vortex fireworks pulse sysmon matrix glitch wave rainbow fire game arcade doom snake breakout tetris invaders pong 2048 flappy life interact sandbox studio os osname osname-logo youtube yt fetch neofetch cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title list-logos color display chafa kitty gif video image status stats info clean diff search module preset profile random shuffle bench edit preview reset backup restore export import config-path doctor diag version update tui create gallery help completions)
+  cmds=(@COMMANDS@ --dry-run --start --duration --sync-theme --watch --audio --once --no-loop --volume --speed --static --chafa --fps --fx --game --interact cpu gpu ram memory host kernel uptime shell packages de wm disk battery terminal localip wifi weather font separator colors title)
   if (( CURRENT == 2 )); then
     _describe 'command' cmds
     return
@@ -110,6 +115,11 @@ _ff() {
     game|games|play|arcade) _values 'game' tui list doom snake breakout tetris invaders pong 2048 flappy life random ;;
     completions|completion) _values 'shell' bash zsh fish install ;;
     update)    _values 'update' check testing --force ;;
+    uninstall) _values 'uninstall' --purge --yes ;;
+    rules)     _values 'rules' list add remove test apply on off ;;
+    anim)      _values 'anim' list new add import show play render set off remove ;;
+    alias)     _values 'alias' list set remove ;;
+    log)       _values 'log' list note clear ;;
     doctor|check) _values 'doctor' --fix ;;
   esac
 }
@@ -127,6 +137,8 @@ complete -c ff -n '__fish_use_subcommand' -a os -d 'Set the OS name'
 complete -c ff -n '__fish_use_subcommand' -a osname -d 'Set the OS name'
 complete -c ff -n '__fish_use_subcommand' -a youtube -d 'Set logo & OS name from a YouTube URL'
 complete -c ff -n '__fish_use_subcommand' -a yt -d 'Alias for youtube'
+complete -c ff -n '__fish_use_subcommand' -a uninstall -d 'Remove ff'
+complete -c ff -n '__fish_seen_subcommand_from uninstall' -a '--purge --yes'
 complete -c ff -n '__fish_use_subcommand' -a fetch -d 'One-shot fetch in a preset style'
 complete -c ff -n '__fish_use_subcommand' -a neofetch -d 'Neofetch layout, flags & config import'
 complete -c ff -n '__fish_use_subcommand' -a cpu -d 'Set or reset CPU output'
@@ -138,7 +150,7 @@ complete -c ff -n '__fish_use_subcommand' -a kernel -d 'Set or reset Kernel outp
 complete -c ff -n '__fish_use_subcommand' -a uptime -d 'Set or reset Uptime output'
 complete -c ff -n '__fish_use_subcommand' -a shell -d 'Set or reset Shell output'
 complete -c ff -n '__fish_use_subcommand' -a list-logos -d 'List built-in logos'
-complete -c ff -n '__fish_use_subcommand' -a color -d 'Logo colors, 18 themes & WCAG contrast audit'
+complete -c ff -n '__fish_use_subcommand' -a color -d 'Logo colors and themes'
 complete -c ff -n '__fish_use_subcommand' -a display -d 'Bars, frames, icons, key width, separator, colors'
 complete -c ff -n '__fish_use_subcommand' -a chafa -d 'chafa image mode'
 complete -c ff -n '__fish_use_subcommand' -a kitty -d 'Kitty image mode'
@@ -149,12 +161,12 @@ complete -c ff -n '__fish_use_subcommand' -a status -d 'Show current settings'
 complete -c ff -n '__fish_use_subcommand' -a stats -d 'Quick system info'
 complete -c ff -n '__fish_use_subcommand' -a lint -d 'Lint config with 0-100 health score & --fix'
 complete -c ff -n '__fish_use_subcommand' -a cache -d 'Inspect or prune cache & old backups'
-complete -c ff -n '__fish_use_subcommand' -a autostart -d 'Configure guarded interactive shell startup'
-complete -c ff -n '__fish_use_subcommand' -a watch -d 'Zero-flicker auto-refreshing fetch monitor'
+complete -c ff -n '__fish_use_subcommand' -a autostart -d 'Run ff when a shell opens'
+complete -c ff -n '__fish_use_subcommand' -a watch -d 'Run fastfetch every few seconds'
 complete -c ff -n '__fish_use_subcommand' -a snapshot -d 'Export SVG terminal card, ANSI, Markdown, or text'
 complete -c ff -n '__fish_use_subcommand' -a snap -d 'Alias for snapshot'
 complete -c ff -n '__fish_use_subcommand' -a dotfiles -d 'Export clean git/stow dotfiles folder'
-complete -c ff -n '__fish_use_subcommand' -a workspace -d 'Open Workspace, Profiles & Export Hub'
+complete -c ff -n '__fish_use_subcommand' -a workspace -d 'Profiles and export menu'
 complete -c ff -n '__fish_use_subcommand' -a get -d 'Read any dot-path value from config.jsonc'
 complete -c ff -n '__fish_use_subcommand' -a set -d 'Set any dot-path value in config.jsonc'
 complete -c ff -n '__fish_use_subcommand' -a clean -d 'Remove old backups'
@@ -181,22 +193,22 @@ complete -c ff -n '__fish_use_subcommand' -a version -d 'Show the version'
 complete -c ff -n '__fish_use_subcommand' -a update -d 'Check for updates'
 complete -c ff -n '__fish_use_subcommand' -a tui -d 'Open the interactive TUI'
 complete -c ff -n '__fish_use_subcommand' -a gallery -d 'Browse built-in & custom logos'
-complete -c ff -n '__fish_use_subcommand' -a fx -d 'Interactive FX studio or startup effect'
+complete -c ff -n '__fish_use_subcommand' -a fx -d 'Logo effects'
 complete -c ff -n '__fish_use_subcommand' -a toggle-fx -d 'Toggle interactive FX on normal ff'
-complete -c ff -n '__fish_use_subcommand' -a style -d 'Apply a curated one-command style recipe'
+complete -c ff -n '__fish_use_subcommand' -a style -d 'Theme, modules and frame in one go'
 complete -c ff -n '__fish_use_subcommand' -a recipe -d 'Alias for style'
-complete -c ff -n '__fish_use_subcommand' -a card -d 'Instant truecolor hardware spec card'
+complete -c ff -n '__fish_use_subcommand' -a card -d 'Hardware summary'
 complete -c ff -n '__fish_use_subcommand' -a flex -d 'Alias for card'
 complete -c ff -n '__fish_use_subcommand' -a clock -d 'Centered big-font digital clock screen'
 complete -c ff -n '__fish_use_subcommand' -a copy -d 'Copy fastfetch output to clipboard (OSC 52 fallback)'
-complete -c ff -n '__fish_use_subcommand' -a history -d 'Interactive Undo Time-Machine browser'
+complete -c ff -n '__fish_use_subcommand' -a history -d 'Browse old versions of the config'
 complete -c ff -n '__fish_use_subcommand' -a tui-theme -d 'Switch TUI accent theme (cyan/lavender/emerald/amber/rose/mono)'
 complete -c ff -n '__fish_use_subcommand' -a sync-theme -d 'Auto-extract contrast-checked palette from wallpaper/thumbnail'
-complete -c ff -n '__fish_use_subcommand' -a caps -d 'Inspect Terminal Capability & Auto-Fallback Matrix'
-complete -c ff -n '__fish_use_subcommand' -a interact -d 'Open Unified Interactive Canvas'
+complete -c ff -n '__fish_use_subcommand' -a caps -d 'What this terminal can display'
+complete -c ff -n '__fish_use_subcommand' -a interact -d 'Click on the output to edit it'
 complete -c ff -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c ff -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
-complete -c ff -n '__fish_use_subcommand' -l watch -d 'Zero-flicker auto-refreshing fetch monitor'
+complete -c ff -n '__fish_use_subcommand' -l watch -d 'Run fastfetch every few seconds'
 complete -c ff -n '__fish_use_subcommand' -l start -d 'Trim/start timestamp for video playback (sec or MM:SS)'
 complete -c ff -n '__fish_use_subcommand' -l duration -d 'Loop duration for video playback (seconds)'
 complete -c ff -n '__fish_use_subcommand' -l sync-theme -d 'Sync palette from wallpaper, terminal, or YouTube thumbnail'
@@ -269,7 +281,7 @@ EOF
           return 1 ;;
       esac ;;
     *)
-      echo "Usage: fastfetch-config completions <bash|zsh|fish|install [shell]>"
+      echo "Usage: ff completions <bash|zsh|fish|install [shell]>"
       echo "  bash     Print a bash completion script (eval it or source it)"
       echo "  zsh      Print a zsh completion script (save as _ff on your fpath)"
       echo "  fish     Print fish completions (source it or save to completions/)"

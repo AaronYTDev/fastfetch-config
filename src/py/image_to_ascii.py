@@ -1,4 +1,4 @@
-import os, struct, subprocess, sys, zlib
+import struct, subprocess, sys, zlib
 
 src, dst, target_w, style = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 

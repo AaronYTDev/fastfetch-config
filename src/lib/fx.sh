@@ -1,4 +1,4 @@
-# ── Interactive Logo FX, 3D Extrusion, Logo Arcade Games & Interactive Output Sandbox ──
+# Effects, games and ff interact. The drawing is all in src/py/fx_engine.py.
 _capture_ff_logo_ascii() {
   local t="" src="" resolved="" art=""
   IFS=$'\t' read -r t src < <(jq_read -r '[.logo.type // "auto", .logo.source // ""] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'auto\t')
@@ -140,7 +140,7 @@ run_ff_fx() {
       echo "  chomp      Animated Pac-Man chomper charges out of the logo and eats your specs"
       echo "  fireworks  24-bit particle fireworks launching from your logo and illuminating specs"
       echo "  pulse      Live CPU/RAM/Load telemetry meters, sparkline & logo pulse monitor"
-      echo "  matrix     Matrix digital rain cascading & live-decoding your hardware specs"
+      echo "  matrix     digital rain that decodes your specs"
       echo "  rainbow    60fps 24-bit diagonal HSV prism rainbow wave (press [m] to cycle shaders)"
       echo "  glitch     Cyberpunk CRT scanline & RGB chromatic aberration glitching"
       echo "  fire       Rising thermal plasma fire shader"

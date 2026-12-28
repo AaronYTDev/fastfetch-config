@@ -1,4 +1,4 @@
-# ── Image & Animated GIF rendering (Kitty / Chafa) ───────────
+# Image & Animated GIF rendering (Kitty / Chafa)
 get_kitty() {
   local t; t=$(jq_read -r '.logo.type // "auto"' "$CONFIG_FILE")
   case "$t" in
@@ -50,7 +50,7 @@ set_kitty() {
 
 set_gif() {
   local raw="${1:-}" path=""
-  [ -z "$raw" ] && { echo "Usage: fastfetch-config gif <file|play [--audio] [file]>"; return 1; }
+  [ -z "$raw" ] && { echo "Usage: ff gif <file|play [--audio] [file]>"; return 1; }
   if ! path=$(_resolve_logo_file "$raw" 1); then
     echo "File not found: $raw"
     return 1
@@ -440,7 +440,7 @@ _stop_video_audio() {
   FF_AUDIO_PIDS=()
 }
 
-# Detect native source video FPS (capped to 60 for smooth zero-waste 60fps streaming)
+# Detect native source video FPS (capped at 60)
 _video_fps() {
   local src="$1" rate=""
   if command -v ffprobe &>/dev/null; then
@@ -463,8 +463,8 @@ _video_fps() {
   echo 60
 }
 
-# Ultra-smooth 60fps direct Kitty Graphics Protocol RGB24 streamer (Python 3 + /dev/shm RAM double-buffer).
-# Works in Kitty, Ghostty, WezTerm, Konsole, and Warp with ZERO kitten forks and locked monotonic A/V sync.
+# Streams video frames over the Kitty graphics protocol, double-buffered in /dev/shm.
+# Works in Kitty, Ghostty, WezTerm, Konsole, and Warp without calling kitten.
 _stream_video_kitty_60fps() {
   local src="$1" bw="$2" bh="$3" logo_row="$4" logo_col="$5" fps="$6" play_audio="$7" stream_dir="$8" hint_row="${9:-0}"
   command -v python3 &>/dev/null || return 1

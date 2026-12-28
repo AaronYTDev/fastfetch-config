@@ -1,4 +1,4 @@
-# ── TUI Fetch (3D Spinning) & Neofetch Hub (`N` in main TUI) ─
+# fetch and neofetch menu
 tui_other_fetchers() {
   local sel=0 count=6 toast=""
   local has_fetch="" has_nf=""

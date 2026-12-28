@@ -1,4 +1,4 @@
-# ── Instant Spec Card (`ff card` / `ff flex`) ──────────────────
+# ff card
 show_spec_card() {
   command -v python3 &>/dev/null || { show_stats; return 0; }
   local cfg_raw=""

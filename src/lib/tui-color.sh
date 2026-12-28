@@ -1,4 +1,4 @@
-# ── TUI Unified Color & Theme Studio (18 Themes + Sync + WCAG Audit) ────
+# Color menu
 tui_colors() {
   local -a themes=() swatches=() pre_sw=() pre_pad=()
   local _tn="" _tc="" _c="" _sw="" _pad=""
@@ -52,7 +52,7 @@ tui_colors() {
     _frame_begin
     _f_top
     _f_blank
-    _f_center "${C_CYAN_B}${C_BOLD}Color & Theme Studio${C_RST}   ${C_DIM}(${count} themes, $((sel + 1))/${count})${C_RST}"
+    _f_center "${C_CYAN_B}${C_BOLD}Colors & Themes${C_RST}   ${C_DIM}(${count} themes, $((sel + 1))/${count})${C_RST}"
     _f_center "${C_DIM}Slots:${C_RST} ${cur_slots}  ${C_DIM}Keys:${C_RST} ${C_CYAN}${cur_dcol}${C_RST}"
     _f_blank
     _f_sep
@@ -131,7 +131,7 @@ tui_colors() {
         _cursor_show
         local dc=""
         read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Display key/title color (name, hex, or 'reset'): ")" dc </dev/tty
-        [ -n "$dc" ] && { manage_display color "$dc" >/dev/null 2>&1 || true; toast="Key/title color -> ${dc}"; dirty=1; }
+        [ -n "$dc" ] && { manage_display color "$dc" >/dev/null 2>&1 && toast="Key/title color -> ${dc}" || toast="Unknown color: ${dc}"; dirty=1; }
         printf '\033[2J\033[H' ;;
       s|S|1|2|3|4|5|6|7|8|9)
         _cursor_show
@@ -140,7 +140,7 @@ tui_colors() {
         else read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color slot (1-9): ")" slot </dev/tty; fi
         if [ -n "$slot" ] && [ "$slot" != "q" ]; then
           read -r -p "$(echo -e "${C_CYAN_B}▸${C_RST} Color for slot ${slot} (name, hex, or ANSI): ")" color </dev/tty
-          [ -n "$color" ] && { set_color "$slot" "$color" >/dev/null 2>&1 || true; toast="Slot ${slot} -> ${color}"; dirty=1; }
+          [ -n "$color" ] && { set_color "$slot" "$color" >/dev/null 2>&1 && toast="Slot ${slot} -> ${color}" || toast="Can't use '${color}' for slot ${slot}"; dirty=1; }
         fi
         printf '\033[2J\033[H' ;;
       "/")

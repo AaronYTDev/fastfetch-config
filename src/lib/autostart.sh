@@ -1,4 +1,4 @@
-# ── Shell Startup Integration Manager (Interactive-Safe, NixOS-Safe) ──
+# ff autostart
 manage_autostart() {
   local sub="${1:-status}"
   local sh_name="${SHELL##*/}" rc_file=""
@@ -38,7 +38,7 @@ manage_autostart() {
           $0 == s { skip=1; next }
           $0 == e { skip=0; next }
           !skip { print }
-        ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
+        ' "$rc_file" > "$tmp_rc" && _overwrite_file "$tmp_rc" "$rc_file"
       fi
       local ff_cmd="ff"
       {
@@ -55,7 +55,7 @@ manage_autostart() {
         fi
         echo "$mark_end"
       } >> "$rc_file"
-      ok "Enabled guarded interactive autostart ('$ff_cmd') in $rc_file" ;;
+      ok "ff now runs when you open a shell. Added to $rc_file" ;;
     off|disable|remove)
       if [ ! -f "$rc_file" ] || ! grep -qF "$mark_start" "$rc_file" 2>/dev/null; then
         info "Shell autostart is already off in $rc_file"
@@ -69,10 +69,10 @@ manage_autostart() {
         $0 == s { skip=1; next }
         $0 == e { skip=0; next }
         !skip { print }
-      ' "$rc_file" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"
+      ' "$rc_file" > "$tmp_rc" && _overwrite_file "$tmp_rc" "$rc_file"
       ok "Removed autostart block from $rc_file" ;;
     *)
-      echo "Usage: fastfetch-config autostart <status|on|off>"
+      echo "Usage: ff autostart <status|on|off>"
       return 1 ;;
   esac
 }

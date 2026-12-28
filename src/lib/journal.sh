@@ -1,4 +1,4 @@
-# ── Change Journal (ff log) ───────────────────────────────────
+# ff log
 # One small line per successful config write, so you can see what changed and why.
 _journal_add() {
   local who="${1:-cli}" what="${2:-}" stamp=""

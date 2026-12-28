@@ -1,4 +1,4 @@
-# ── TUI Interactive Live Preview Sandbox ────────────────────
+# Live preview
 tui_live_preview() {
   local -a preview_themes=()
   local _tn=""
